@@ -1,43 +1,21 @@
 //! A write refused for falling outside the set names the vista, not the
 //! physical table the shell reads: the vista's name is the key a caller knows.
 
-use vantage_core::{Context, ErrorKind, Result, VantageError};
+use vantage_core::{Result, VantageError};
 
 use super::Vista;
 
 impl Vista {
-    /// `result`, its error naming this vista when it carries `outside_set`.
-    /// An error that carries it itself has its `outside_set` and `table`
-    /// context set to the vista's name in place. One that carries it deeper
-    /// in its source chain is re-raised with the same kind and message,
-    /// the original as its source.
+    /// `result`, its error naming this vista when it, or an error in its
+    /// source chain, carries `outside_set`: the outer error's `outside_set`
+    /// and `table` context are set to the vista's name in place, so its kind
+    /// (`Forbidden` included) and its source chain stay as they were.
     pub(super) fn naming_set<T>(&self, result: Result<T>) -> Result<T> {
         result.map_err(|mut error| {
-            let quoted = format!("{:?}", self.name());
-            if error.context.contains_key("outside_set") {
-                rename(&mut error, quoted);
-                return error;
+            if error.context.contains_key("outside_set") || deeper_marker(&error) {
+                rename(&mut error, format!("{:?}", self.name()));
             }
-            if !deeper_marker(&error) {
-                return error;
-            }
-            let mut named = VantageError::new(
-                error.message(),
-                error.location().unwrap_or_default().to_string(),
-            );
-            named.context = error.context.clone();
-            named
-                .context
-                .insert("outside_set".to_string(), quoted.clone());
-            if named.context.contains_key("table") {
-                named.context.insert("table".to_string(), quoted);
-            }
-            named = match error.kind() {
-                ErrorKind::NotFound => named.mark_not_found(),
-                ErrorKind::Conflict => named.mark_conflict(),
-                _ => named,
-            };
-            Err::<(), _>(error).context(named).unwrap_err()
+            error
         })
     }
 }
