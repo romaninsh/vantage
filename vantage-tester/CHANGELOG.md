@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 — 2026-11-28
+
+- Breaking: `ClockUnit` gains `Seconds`, so exhaustive matches need an arm. The scenario clock
+  takes seconds (`+15s`). An unquoted `assert:` item
+  containing `: ` (which YAML reads as a map) is refused with a hint to quote the assert.
+
 ## 0.1.0 — 2026-11-14
 
 - Scenario file model: `load(root, path)`, `parse`, `ScenarioFile`, `Scenario`, `Step`, `VarDef`,

@@ -46,7 +46,7 @@ where
         let mut record = record.clone();
         self.before_write(self.before_insert_hooks(), &mut record, None)
             .await?;
-        enforce_invariants(&mut record, &self.typed_invariants())?;
+        enforce_invariants(&mut record, &self.typed_invariants(), self.table_name())?;
         Ok(record)
     }
 

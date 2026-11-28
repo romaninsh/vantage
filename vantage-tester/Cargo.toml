@@ -1,6 +1,6 @@
 [package]
 name = "vantage-tester"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "What-if scenario tests: parses scenario YAML, plans the what-if tree and walks it through a host"

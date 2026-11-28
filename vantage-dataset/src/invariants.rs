@@ -26,7 +26,8 @@ pub fn conform<V: InvariantValue>(
             Some(_) => {
                 return Err(error!(
                     "value conflicts with the set it is written into",
-                    column = column.as_str()
+                    column = column.as_str(),
+                    outside_set = ""
                 )
                 .mark_conflict());
             }
@@ -48,7 +49,8 @@ pub fn validate<V: InvariantValue>(
         {
             return Err(error!(
                 "patch would move the row out of the set",
-                column = column.as_str()
+                column = column.as_str(),
+                outside_set = ""
             )
             .mark_conflict());
         }

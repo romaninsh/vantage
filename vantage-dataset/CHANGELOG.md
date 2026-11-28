@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.2 — 2026-11-28
+
+- The errors `invariants::conform` and `invariants::validate` raise for a value outside the set carry an `outside_set` context, empty here because the set's table is unknown at this layer; the table layers that call them fill in its name.
+
 ## 2.0.1 — 2026-11-23
 
 - `insert_return_id_value` documents that a table whose id is an expression is retry-safe.

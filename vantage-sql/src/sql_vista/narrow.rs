@@ -121,14 +121,11 @@ where
         if field.contains('.') {
             return Err(condition_column_error(&self.metadata, field));
         }
-        let column = self
-            .table
-            .columns()
-            .get(field)
-            .ok_or_else(|| error!("Unknown column for condition", field = field))?
-            .clone();
+        if !self.table.columns().contains_key(field) {
+            return Err(error!("Unknown column for condition", field = field));
+        }
         let value = &condition.value;
-        let subject = where_subject(&self.table, field, T::column_expr(&column))?;
+        let subject = where_subject(&self.table, field, T::quoted(field))?;
         if let Some(template) = comparison(condition.op) {
             let cell = self.operand(field, value)?;
             self.table
@@ -163,7 +160,6 @@ where
             // one column.
             FilterOp::Like => {
                 let pattern = crate::like_pattern(value);
-                let subject = where_subject(&self.table, field, T::quoted(field))?;
                 self.table.add_condition(T::like(subject, pattern));
             }
             _ => return unsupported(Capability::FilterOps),

@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.0 — 2026-11-28
+
+- A write through a `Vista` that fails because it falls outside the set (the error carries `outside_set` anywhere in its source chain) is re-raised naming the vista: the same kind and message, with the `outside_set` and `table` context set to the vista's name, and the original error as its source. A vista built from a spec named `todo` over a table `project_task` reports `todo`.
+- `where(|t| …)` takes a closure: on data handles it is `where_expr(|t| …)` under its own name, and `where_expr` stays as an alias. On a rule script's table, `register_rule_vocab` registers `where(|t| …)` as a refusal ("`where(|t| …)` needs a backend that takes relation rules; this table's doesn't"), which a backend's rule vocabulary registered after it replaces.
+- `rhai::null_token_hook(engine)`: lets a script parse `null` (Rhai reserves it as a keyword) without registering `null()`, for syntax checks. `register_null` uses it.
+
 ## 3.2.0 — 2026-11-26
 - `BuildContext`: what a load gives every table a factory builds, reference targets and `base:` tables included. `with_script_host(host)` (`rhai` feature) makes `lazy:` columns compile on that host instead of the fixed one with only the date functions. The script compiles self-contained, its `import`s resolved at the build, so a module the host can't resolve fails the load rather than the first read; an unknown function still fails the first read, naming the column.
 - `VistaFactory::build_from_spec_in(spec, ctx)`, provided: a factory that builds `lazy:` columns overrides it. The default builds through `build_from_spec`, and refuses a spec with a `lazy:` column when `ctx` has a script host: "this factory ignores the build context".

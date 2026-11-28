@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use ciborium::Value as CborValue;
-use vantage_core::Result;
+use vantage_core::{Result, VantageError};
 use vantage_dataset::traits::WritableValueSet;
 use vantage_diorama::{Cache, ChangeFlash, Dio, FlashKind, FlashOutcome, Lens};
 use vantage_types::Record;
@@ -70,6 +70,79 @@ async fn derived_writes_are_refused_outside_the_residual() -> Result<()> {
         CborValue::Text("red".into())
     );
     assert!(shell.get_record("3").is_some());
+    Ok(())
+}
+
+/// The `outside_set` context of the first error in `err`'s source chain that
+/// carries one, unquoted.
+fn outside_set(err: &VantageError) -> Option<String> {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = current {
+        if let Some(value) = e
+            .downcast_ref::<VantageError>()
+            .and_then(|v| v.context.get("outside_set"))
+        {
+            return Some(value.trim_matches('"').to_string());
+        }
+        current = e.source();
+    }
+    None
+}
+
+/// Every refusal to write outside the set carries the `outside_set` marker,
+/// the Dio's table, whether the residual or an invariant found the record out.
+#[tokio::test]
+async fn outside_set_errors_carry_the_marker() -> Result<()> {
+    let (not_blue, _) = not_blue().await?;
+    let facade = not_blue.cached();
+    let (red, _) = routed_red().await?;
+
+    let errors = [
+        (
+            "insert outside the residual",
+            facade
+                .insert_value("4", &record(&[("id", "4"), ("team", "blue")]))
+                .await
+                .map(drop),
+        ),
+        (
+            "patch that leaves the residual",
+            not_blue
+                .flash(ChangeFlash::partial("1", record(&[("team", "blue")])))
+                .await
+                .map(drop),
+        ),
+        (
+            "replace over a row outside",
+            not_blue
+                .flash(ChangeFlash::replace(
+                    "3",
+                    record(&[("id", "3"), ("team", "red")]),
+                ))
+                .await
+                .map(drop),
+        ),
+        (
+            "insert against an invariant",
+            red.flash(ChangeFlash::insert(
+                "4",
+                record(&[("id", "4"), ("team", "blue")]),
+            ))
+            .await
+            .map(drop),
+        ),
+        (
+            "patch against an invariant",
+            red.flash(ChangeFlash::partial("1", record(&[("team", "blue")])))
+                .await
+                .map(drop),
+        ),
+    ];
+    for (what, result) in errors {
+        let err = result.expect_err(what);
+        let table = outside_set(&err).unwrap_or_default();
+        assert!(!table.is_empty(), "{what}: {err}");
+    }
     Ok(())
 }
 

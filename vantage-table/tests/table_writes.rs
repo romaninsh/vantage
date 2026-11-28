@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use vantage_core::Priority;
+use vantage_core::{Context, Priority, VantageError, error};
 use vantage_dataset::prelude::*;
 use vantage_table::prelude::*;
 use vantage_table::table::{
@@ -204,6 +204,69 @@ async fn patch_hidden_row_refused_before_hooks() {
     assert!(log.lock().unwrap().is_empty(), "{:?}", log.lock().unwrap());
     let out1 = all.get_value("out1").await.unwrap().unwrap();
     assert_eq!(out1["name"], json!("b"));
+}
+
+/// The `outside_set` context of the first error in `err`'s source chain
+/// that carries one, unquoted.
+fn outside_set(err: &VantageError) -> Option<String> {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = current {
+        if let Some(value) = e
+            .downcast_ref::<VantageError>()
+            .and_then(|v| v.context.get("outside_set"))
+        {
+            return Some(value.trim_matches('"').to_string());
+        }
+        current = e.source();
+    }
+    None
+}
+
+#[tokio::test]
+async fn outside_set_errors_carry_the_marker() {
+    let (_, set) = sets().await;
+    let hooked = set.clone().with_hook(Hook::BeforeUpdate(
+        Phase::Validate,
+        recording_before("before-update", Log::default()),
+    ));
+    let hidden = hooked
+        .patch_value("out1", &rec(json!({"name": "x"})))
+        .await
+        .unwrap_err();
+    assert_eq!(outside_set(&hidden).as_deref(), Some("t"), "{hidden}");
+
+    let (all, _) = sets().await;
+    let all = all.with_hook(Hook::BeforeUpdate(
+        Phase::Validate,
+        recording_before("before-update", Log::default()),
+    ));
+    let missing = all
+        .patch_value("ghost", &rec(json!({"name": "x"})))
+        .await
+        .unwrap_err();
+    assert!(missing.is_not_found(), "{missing}");
+    assert_eq!(outside_set(&missing), None, "a bad id is no refusal");
+
+    let moved = set
+        .patch_value("in1", &rec(json!({"parent": "p2"})))
+        .await
+        .unwrap_err();
+    assert_eq!(outside_set(&moved).as_deref(), Some("t"), "{moved}");
+
+    let inserted = set
+        .insert_return_id_value(&rec(json!({"name": "n", "parent": "p2"})))
+        .await
+        .unwrap_err();
+    assert_eq!(outside_set(&inserted).as_deref(), Some("t"), "{inserted}");
+
+    let replaced = set
+        .replace_value("in1", &rec(json!({"name": "r", "parent": "p2"})))
+        .await
+        .unwrap_err();
+    assert_eq!(outside_set(&replaced).as_deref(), Some("t"), "{replaced}");
+
+    let wrapped = Err::<(), _>(hidden).context(error!("outer")).unwrap_err();
+    assert_eq!(outside_set(&wrapped).as_deref(), Some("t"), "{wrapped}");
 }
 
 #[tokio::test]

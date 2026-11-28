@@ -745,6 +745,7 @@ pub fn vantage_vista::rhai::eval_modify_script(&vantage_rhai::host::Host, &str, 
 pub fn vantage_vista::rhai::eval_ref_script(&vantage_rhai::host::Host, &str, vantage_rhai::compiled::Env, &vantage_types::record::Record<ciborium::value::Value>) -> vantage_core::util::error::Result<vantage_vista::Vista>
 pub fn vantage_vista::rhai::eval_rule_script(&vantage_rhai::host::Host, &str, vantage_rhai::compiled::Env, &vantage_vista::rhai::RuleHandle) -> vantage_core::util::error::Result<()>
 pub fn vantage_vista::rhai::map_to_record(rhai::Map) -> core::result::Result<vantage_types::record::Record<ciborium::value::Value>, alloc::boxed::Box<rhai::types::error::EvalAltResult>>
+pub fn vantage_vista::rhai::null_token_hook(&mut rhai::engine::Engine)
 pub fn vantage_vista::rhai::preview_script(alloc::string::String, alloc::rcs::arc::Arc<dyn vantage_vista::VistaResolver>) -> core::result::Result<serde_json::value::Value, alloc::string::String>
 pub fn vantage_vista::rhai::record_to_dynamic(&vantage_types::record::Record<ciborium::value::Value>) -> rhai::types::dynamic::Dynamic
 pub fn vantage_vista::rhai::record_to_map(&vantage_types::record::Record<ciborium::value::Value>) -> rhai::Map

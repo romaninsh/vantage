@@ -1,5 +1,5 @@
 //! The pieces of a SQL vista's script verbs every dialect shares:
-//! `with_condition(<expr>)` and `where_expr(|t| …)` on data handles and rule
+//! `with_condition(<expr>)` and `where(|t| …)` on data handles and rule
 //! tables, and the native condition they narrow by.
 
 use std::fmt::{Debug, Display};
@@ -74,9 +74,9 @@ where
     );
 }
 
-/// `table.where_expr(|t| …)` on a rule script's table: the closure gets the
-/// table as narrowed so far, with the relation vocabulary, and returns the
-/// boolean expression the rule narrows by.
+/// `table.where(|t| …)` (alias `where_expr`) on a rule script's table: the
+/// closure gets the table as narrowed so far, with the relation vocabulary,
+/// and returns the boolean expression the rule narrows by.
 pub(crate) fn register_rule_where_expr<T>(engine: &mut Engine)
 where
     T: SqlShellDialect + SelectableDataSource<T::Value, T::Condition> + Send + Sync + 'static,
@@ -88,21 +88,27 @@ where
     Identifier: Expressive<T::Value>,
 {
     register_relations::<T>(engine);
-    engine.register_fn(
-        "where_expr",
-        |ctx: NativeCallContext, h: &mut RuleHandle, f: FnPtr| -> Rhai<RuleHandle> {
-            let table = h
-                .native_table()
-                .and_then(|t| t.downcast::<Table<T, EmptyEntity>>().ok())
-                .ok_or("`where_expr` needs a backend that takes native conditions")?;
-            let expr: Dynamic = f.call_within_context(&ctx, (RhaiTable::new(*table),))?;
-            let expr = expr.try_cast::<RhaiExpr<T::Value>>().ok_or(
-                "a `where_expr` closure returns a query expression, such as `t.ref(…).exists()`",
-            )?;
-            let key = expr.0.preview();
-            h.native_condition(Box::new(T::Condition::from(expr.0)), key)
-                .map_err(|e| e.to_string())?;
-            Ok(h.clone())
-        },
-    );
+    for verb in ["where", "where_expr"] {
+        engine.register_fn(
+            verb,
+            move |ctx: NativeCallContext, h: &mut RuleHandle, f: FnPtr| -> Rhai<RuleHandle> {
+                let table = h
+                    .native_table()
+                    .and_then(|t| t.downcast::<Table<T, EmptyEntity>>().ok())
+                    .ok_or_else(|| {
+                        format!("`{verb}` needs a backend that takes native conditions")
+                    })?;
+                let expr: Dynamic = f.call_within_context(&ctx, (RhaiTable::new(*table),))?;
+                let expr = expr.try_cast::<RhaiExpr<T::Value>>().ok_or_else(|| {
+                    format!(
+                        "a `{verb}` closure returns a query expression, such as `t.ref(…).exists()`"
+                    )
+                })?;
+                let key = expr.0.preview();
+                h.native_condition(Box::new(T::Condition::from(expr.0)), key)
+                    .map_err(|e| e.to_string())?;
+                Ok(h.clone())
+            },
+        );
+    }
 }

@@ -105,11 +105,15 @@ impl<'a> SetRule<'a> {
     /// by the clauses a written record can carry.
     pub(crate) fn conform(&self, record: &Record<CborValue>) -> Result<Record<CborValue>> {
         let mut out = record.clone();
-        vantage_dataset::invariants::conform(&mut out, &self.invariants())?;
+        vantage_dataset::invariants::conform(&mut out, &self.invariants())
+            .map_err(|e| self.in_set(e))?;
         if !self.written.matches(&out, self.metadata)? {
-            return Err(
-                error!("record does not belong to this set", table = self.table).mark_conflict(),
-            );
+            return Err(error!(
+                "record does not belong to this set",
+                table = self.table,
+                outside_set = self.table
+            )
+            .mark_conflict());
         }
         Ok(out)
     }
@@ -123,14 +127,16 @@ impl<'a> SetRule<'a> {
         before: &Record<CborValue>,
         fields: &Record<CborValue>,
     ) -> Result<()> {
-        vantage_dataset::invariants::validate(fields, &self.invariants())?;
+        vantage_dataset::invariants::validate(fields, &self.invariants())
+            .map_err(|e| self.in_set(e))?;
         let mut merged = before.clone();
         merged.extend(fields.iter().map(|(k, v)| (k.clone(), v.clone())));
         if !self.admits(&merged)? {
             return Err(error!(
                 "patch would move the row out of the set",
                 table = self.table,
-                id = id
+                id = id,
+                outside_set = self.table
             )
             .mark_conflict());
         }
@@ -151,11 +157,20 @@ impl<'a> SetRule<'a> {
         }
     }
 
+    /// `error`, an invariant refusal, naming this set.
+    fn in_set(&self, mut error: VantageError) -> VantageError {
+        error
+            .context
+            .insert("outside_set".to_string(), format!("{:?}", self.table));
+        error
+    }
+
     fn outside(&self, id: &str) -> VantageError {
         error!(
             "id is held by a row outside this set",
             table = self.table,
-            id = id
+            id = id,
+            outside_set = self.table
         )
         .mark_conflict()
     }

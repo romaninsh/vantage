@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.2 — 2026-11-28
+
+- A write refused because it falls outside a Dio's set carries the context `outside_set` with the table's name, whichever rule refuses it (the residual query or a literal condition). Kinds and messages are unchanged.
+
 ## 2.2.1 — 2026-11-26
 
 - Requires vantage-table 6.0.0. No code change.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 6.0.1 — 2026-11-28
+
+- A write refused because it falls outside the table's set (a patch of a row the set doesn't hold, a value that conflicts with the set's invariants) carries the context `outside_set` with the table's name, so a caller can tell a refusal from a failure by reading it anywhere in the error's source chain. Kinds and messages are unchanged.
+
 ## 6.0.0 — 2026-11-27
 
 - A nested column or dotted key saved as null removes its key from the contained record, so `name` keeps no `"de_DE": null`; `""` is stored as `""`. A patch of a key the host lacks adds it, and a patch on a NULL host creates the object. All nested columns of one host still merge into one host value, written by the record's single update (read-merge-write on every backend).

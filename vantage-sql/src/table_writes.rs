@@ -261,7 +261,8 @@ where
     error!(
         "id is held by a row outside this set",
         table = table.table_name(),
-        id = id
+        id = id,
+        outside_set = table.table_name()
     )
     .mark_conflict()
 }
@@ -276,7 +277,8 @@ where
     error!(
         "record does not belong to this set",
         table = table.table_name(),
-        id = id
+        id = id,
+        outside_set = table.table_name()
     )
     .mark_conflict()
 }
@@ -291,7 +293,8 @@ where
     error!(
         "patch would move the row out of this set",
         table = table.table_name(),
-        id = id
+        id = id,
+        outside_set = table.table_name()
     )
     .mark_conflict()
 }
@@ -303,7 +306,15 @@ where
     T::Id: Debug,
     E: Entity<T::Value>,
 {
-    error!("Row not found", table = table.table_name(), id = id).mark_not_found()
+    let mut error = error!("Row not found", table = table.table_name(), id = id).mark_not_found();
+    // Without conditions every row is inside the set: a missing one is a bad id.
+    if table.conditions().next().is_some() {
+        error.context.insert(
+            "outside_set".to_string(),
+            format!("{:?}", table.table_name()),
+        );
+    }
+    error
 }
 
 /// A record for a generated id that would not satisfy the table's conditions.
@@ -314,7 +325,8 @@ where
 {
     error!(
         "record does not belong to this set",
-        table = table.table_name()
+        table = table.table_name(),
+        outside_set = table.table_name()
     )
     .mark_conflict()
 }

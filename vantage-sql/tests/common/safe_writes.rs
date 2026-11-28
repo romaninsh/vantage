@@ -136,6 +136,79 @@ macro_rules! safe_writes_tests {
             assert!(all.get_value("nop").await.unwrap().is_none());
         }
 
+        /// The `outside_set` context of the first error in `err`'s source
+        /// chain that carries one, unquoted.
+        fn outside_set(err: &vantage_core::VantageError) -> Option<String> {
+            let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
+            while let Some(e) = current {
+                if let Some(value) = e
+                    .downcast_ref::<vantage_core::VantageError>()
+                    .and_then(|v| v.context.get("outside_set"))
+                {
+                    return Some(value.trim_matches('"').to_string());
+                }
+                current = e.source();
+            }
+            None
+        }
+
+        #[tokio::test]
+        async fn outside_set_errors_carry_the_marker() {
+            let (all, set) = fixture("outside_set_errors_carry_the_marker").await;
+            let key = all.table_name().to_string();
+            let outside = rec(&[("name", "z".into()), ("parent", "p2".into())]);
+            let cheap = {
+                let price = all["price"].clone();
+                all.clone().with_condition(price.gt(10i64))
+            };
+            let errors = [
+                (
+                    "patch of a row outside",
+                    set.patch_value("out1", &rec(&[("name", "z".into())]))
+                        .await
+                        .map(drop),
+                ),
+                (
+                    "patch that moves the row out",
+                    set.patch_value("in1", &rec(&[("parent", "p2".into())]))
+                        .await
+                        .map(drop),
+                ),
+                (
+                    "insert outside",
+                    set.insert_value("new1", &outside).await.map(drop),
+                ),
+                (
+                    "insert of a generated id outside",
+                    cheap
+                        .insert_return_id_value(&rec(&[("name", "n".into())]))
+                        .await
+                        .map(drop),
+                ),
+                (
+                    "replace of a row outside",
+                    set.replace_value("out1", &rec(&[("name", "z".into())]))
+                        .await
+                        .map(drop),
+                ),
+                (
+                    "replace that moves the row out",
+                    set.replace_value("in1", &outside).await.map(drop),
+                ),
+            ];
+            for (what, result) in errors {
+                let err = result.expect_err(what);
+                assert_eq!(outside_set(&err), Some(key.clone()), "{what}: {err}");
+            }
+
+            let missing = all
+                .patch_value("ghost", &rec(&[("name", "z".into())]))
+                .await
+                .expect_err("no such row");
+            assert!(missing.is_not_found(), "{missing}");
+            assert_eq!(outside_set(&missing), None, "a bad id is no refusal");
+        }
+
         type Seen = std::sync::Arc<std::sync::Mutex<Vec<(Option<$value>, Option<$value>)>>>;
 
         /// An after-update hook recording `(before.name, record.name)`.

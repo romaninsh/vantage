@@ -106,10 +106,18 @@ where
         // source would refuse the patch anyway, so the hooks don't see it.
         let read = !self.before_update_hooks().is_empty() || !self.after_update_hooks().is_empty();
         if read && former.is_none() {
-            return Err(
+            let mut error =
                 vantage_core::error!("row isn't in this set", table = self.table_name())
-                    .mark_not_found(),
-            );
+                    .mark_not_found();
+            // Without conditions every row is inside the set: a missing one
+            // is a bad id.
+            if self.conditions().next().is_some() {
+                error.context.insert(
+                    "outside_set".to_string(),
+                    format!("{:?}", self.table_name()),
+                );
+            }
+            return Err(error);
         }
         let update = UpdateOf {
             id: &id,
@@ -120,7 +128,7 @@ where
         // stored either way.
         self.before_write(self.before_update_hooks(), &mut partial, Some(update))
             .await?;
-        validate_invariants(&partial, &self.typed_invariants())?;
+        validate_invariants(&partial, &self.typed_invariants(), self.table_name())?;
         let result = self
             .retry_unavailable(|_| self.data_source().patch_table_value(self, &id, &partial))
             .await?;
@@ -368,7 +376,7 @@ where
             let value = self.data_source().coerce_column_value(self, &name, value)?;
             record.insert(name, value);
         }
-        enforce_invariants(&mut record, &self.typed_invariants())?;
+        enforce_invariants(&mut record, &self.typed_invariants(), self.table_name())?;
         let result = self
             .retry_unavailable(|_| self.data_source().replace_table_value(self, &id, &record))
             .await?;

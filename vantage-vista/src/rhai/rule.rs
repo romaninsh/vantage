@@ -231,7 +231,8 @@ fn refusal(err: EvalAltResult) -> String {
 }
 
 /// Register the rule handle (Rhai type name `Table`) and its verbs:
-/// `where(column, value)`, `where(column, op, value)`, `before_insert(fn)`,
+/// `where(column, value)`, `where(column, op, value)`, `where(|t| …)` (an
+/// error until a backend's vocabulary replaces it), `before_insert(fn)`,
 /// `before_update(fn)`, `before_save(fn)`, `before_delete(fn)` and
 /// `remove_column(name)`. Each returns the handle, so calls chain.
 pub fn register_rule_vocab(engine: &mut Engine) {
@@ -249,6 +250,17 @@ pub fn register_rule_vocab(engine: &mut Engine) {
         |h: &mut RuleHandle, column: &str, op: &str, value: Dynamic| -> RhaiResult<RuleHandle> {
             let op = FilterOp::parse(op).ok_or_else(|| unknown_operator(op))?;
             h.where_value(column, op, value)
+        },
+    );
+    // `where(|t| t.ref(rel)….exists())` reads the backend's table, so a
+    // backend's rule vocabulary registers it over this refusal.
+    engine.register_fn(
+        "where",
+        |_: &mut RuleHandle, _: FnPtr| -> RhaiResult<RuleHandle> {
+            Err(
+                "`where(|t| …)` needs a backend that takes relation rules; this table's doesn't"
+                    .into(),
+            )
         },
     );
     for (name, on) in [

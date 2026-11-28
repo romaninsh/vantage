@@ -4,7 +4,9 @@ mod values;
 
 use indexmap::IndexMap;
 use serde::Deserialize;
+use serde::de::Error as _;
 use serde_json::Value;
+use serde_yaml_ng::Value as Yaml;
 
 pub use clock::{ClockOffset, ClockUnit};
 pub use values::{Do, RecordSource, Session, VarDef, WhatIf};
@@ -51,6 +53,7 @@ pub struct Step {
     pub before: Option<String>,
     #[serde(rename = "do")]
     pub do_: Option<Do>,
+    #[serde(default, deserialize_with = "asserts")]
     pub assert: Option<OneOrMany<String>>,
     pub fails: Option<String>,
     #[serde(default)]
@@ -77,17 +80,51 @@ impl<T> std::ops::Deref for OneOrMany<T> {
     }
 }
 
+fn yaml_text(value: &Yaml) -> String {
+    match value {
+        Yaml::String(s) => s.clone(),
+        other => serde_yaml_ng::to_string(other)
+            .unwrap_or_default()
+            .trim_end()
+            .to_string(),
+    }
+}
+
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for OneOrMany<T> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Raw<T> {
-            Many(Vec<T>),
-            One(T),
-        }
-        Ok(match Raw::deserialize(d)? {
-            Raw::Many(v) => OneOrMany(v),
-            Raw::One(v) => OneOrMany(vec![v]),
-        })
+        items(Yaml::deserialize(d)?)
+            .into_iter()
+            .map(|item| T::deserialize(item).map_err(D::Error::custom))
+            .collect::<Result<_, _>>()
+            .map(OneOrMany)
     }
+}
+
+fn items(value: Yaml) -> Vec<Yaml> {
+    match value {
+        Yaml::Sequence(items) => items,
+        one => vec![one],
+    }
+}
+
+/// `assert:` items are Rhai text; an unquoted `: ` in one makes YAML read a map, so say so.
+fn asserts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<OneOrMany<String>>, D::Error> {
+    let value = Yaml::deserialize(d)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    for item in items(value.clone()) {
+        if let Yaml::Mapping(map) = &item
+            && let Some((k, v)) = map.iter().next().filter(|_| map.len() == 1)
+        {
+            return Err(D::Error::custom(format!(
+                "`{}: {}` was read as a map: in YAML `: ` makes a map; quote the assert",
+                yaml_text(k),
+                yaml_text(v)
+            )));
+        }
+    }
+    OneOrMany::deserialize(value)
+        .map(Some)
+        .map_err(D::Error::custom)
 }

@@ -96,7 +96,48 @@ async fn typed_events(_suffix: &str) -> (SqliteDB, String) {
     (db, "events".to_string())
 }
 
+async fn reserved_words(_suffix: &str) -> (SqliteDB, String) {
+    let db = SqliteDB::connect("sqlite::memory:").await.unwrap();
+    sqlx::query("CREATE TABLE flags (id TEXT PRIMARY KEY, \"default\" BOOLEAN)")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO flags VALUES ('on', 1), ('off', 0)")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    (db, "flags".to_string())
+}
+
 vista_tests!(SqliteVistaSpec, "sqlite");
+
+/// A write outside the set names the vista's key, not the table it reads.
+#[tokio::test]
+async fn set_errors_name_the_table_key() -> TestResult {
+    use ciborium::Value as CborValue;
+    use vantage_vista::FilterOp;
+
+    let db = SqliteDB::connect("sqlite::memory:").await?;
+    sqlx::query("CREATE TABLE project_task (id TEXT PRIMARY KEY, owner TEXT)")
+        .execute(db.pool())
+        .await?;
+    let mut todo = db.vista_factory().from_yaml(
+        "name: todo\ncolumns:\n  id: { type: string, flags: [id] }\n  owner: { type: string }\n\
+         sqlite:\n  table: project_task\n",
+    )?;
+    todo.add_condition("owner", FilterOp::Eq, CborValue::Text("a".into()))?;
+    let outside: vantage_types::Record<CborValue> =
+        [("owner".to_string(), CborValue::Text("b".into()))]
+            .into_iter()
+            .collect();
+
+    let err = todo.insert_value("t1", &outside).await.unwrap_err();
+    assert!(err.is_conflict(), "{err}");
+    assert!(err.to_string().contains("outside_set: \"todo\""), "{err}");
+    assert!(!err.to_string().contains("project_task"), "{err}");
+    assert_eq!(err.context["outside_set"], "\"todo\"");
+    Ok(())
+}
 
 pub(super) async fn setup_clients_orders() -> SqliteDB {
     let db = SqliteDB::connect("sqlite::memory:").await.unwrap();

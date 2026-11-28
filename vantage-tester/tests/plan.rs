@@ -301,6 +301,29 @@ fn an_extends_cycle_is_refused() {
 }
 
 #[test]
+fn clock_offset_in_seconds() {
+    let offset: ClockOffset = "+15s".parse().unwrap();
+    assert_eq!((offset.amount, offset.unit), (15, ClockUnit::Seconds));
+    assert_eq!(offset.to_string(), "+15s");
+    let refused = "+1m15s".parse::<ClockOffset>().unwrap_err().to_string();
+    assert!(refused.contains("`+<n><s|m|h|d|w|mo>`"), "{refused}");
+}
+
+#[test]
+fn assert_with_colon_gets_a_hint() {
+    let step = |assert: &str| {
+        format!(
+            "scenarios:\n  a:\n    steps:\n      - step: s\n        assert:\n          - {assert}\n"
+        )
+    };
+    let refused = err(&step(r#"result.subject == "Assigned to you: X""#));
+    assert!(refused.contains("quote the assert"), "{refused}");
+    plan_yaml(&step(r#"'result.subject == "Assigned to you: X"'"#)).unwrap();
+    let fixtures = err("fixtures:\n  - a: b\nscenarios:\n  a:\n    steps: [{ step: s }]\n");
+    assert!(!fixtures.contains("quote the assert"), "{fixtures}");
+}
+
+#[test]
 fn a_clock_offset_parses() {
     let parsed: Vec<ClockOffset> = ["+2d", "+1mo", "+90m", "+3h", "+1w"]
         .iter()

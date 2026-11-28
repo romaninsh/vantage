@@ -20,14 +20,20 @@ use crate::FilterOp;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Null;
 
-/// Register `null()` and its type `Null`. Rhai reserves `null` as a
-/// keyword, so the engine's token mapper reads it as a name.
-pub fn register_null(engine: &mut Engine) {
+/// Let a script parse `null`: Rhai reserves it as a keyword, so the engine's
+/// token mapper reads it as a name. Syntax checks that compile a script
+/// without registering `null()` call this alone.
+pub fn null_token_hook(engine: &mut Engine) {
     #[allow(deprecated)]
     engine.on_parse_token(|token, _, _| match token {
         Token::Reserved(name) if name.as_str() == "null" => Token::Identifier(name),
         token => token,
     });
+}
+
+/// Register `null()` and its type `Null`.
+pub fn register_null(engine: &mut Engine) {
+    null_token_hook(engine);
     engine.register_type_with_name::<Null>("Null");
     engine.register_fn("null", || Null);
 }
