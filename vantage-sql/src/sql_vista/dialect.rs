@@ -43,9 +43,6 @@ pub(crate) trait SqlShellDialect:
     /// error of an expression column that can't be built.
     fn preview<E: Entity<Self::Value>>(table: &Table<Self, E>) -> Result<String>;
 
-    /// A stored column as a condition's subject.
-    fn column_expr(column: &Self::Column<Self::AnyType>) -> Expression<Self::Value>;
-
     /// `subject <op> value`, `template` being the binary operator's
     /// `"{} = {}"`-style template. The subject is the column, or an
     /// expression column's expression ([`where_subject`](crate::where_subject)).

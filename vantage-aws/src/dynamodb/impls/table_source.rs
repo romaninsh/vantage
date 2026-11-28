@@ -96,6 +96,7 @@ fn item_map(
 
 /// Refuse a write whose row (record plus id) falls outside the set.
 async fn ensure_in_set(
+    table: &str,
     conditions: &[DynamoCondition],
     id_field: &str,
     id: &DynamoId,
@@ -106,7 +107,12 @@ async fn ensure_in_set(
     if row_in_set(conditions, &row).await? {
         Ok(())
     } else {
-        Err(error!("Row does not belong to this set", id = id.to_string()).mark_conflict())
+        Err(error!(
+            "Row does not belong to this set",
+            id = id.to_string(),
+            outside_set = table
+        )
+        .mark_conflict())
     }
 }
 
@@ -315,7 +321,7 @@ impl TableSource for DynamoDB {
         let id_field = table.id_field_name();
         let conditions: Vec<DynamoCondition> = table.conditions().cloned().collect();
         let item = item_map(&id_field, id, record)?;
-        ensure_in_set(&conditions, &id_field, id, record).await?;
+        ensure_in_set(table.table_name(), &conditions, &id_field, id, record).await?;
 
         let not_exists = ResolvedFilter {
             expression: "attribute_not_exists(#pk)".to_string(),
@@ -335,9 +341,12 @@ impl TableSource for DynamoDB {
                 "Inserted item not found by GetItem",
                 id = id.to_string()
             )),
-            (PutOutcome::ConditionFailed, None) => {
-                Err(error!("Item exists outside this set", id = id.to_string()).mark_conflict())
-            }
+            (PutOutcome::ConditionFailed, None) => Err(error!(
+                "Item exists outside this set",
+                id = id.to_string(),
+                outside_set = table.table_name()
+            )
+            .mark_conflict()),
         }
     }
 
@@ -353,7 +362,7 @@ impl TableSource for DynamoDB {
         let id_field = table.id_field_name();
         let conditions: Vec<DynamoCondition> = table.conditions().cloned().collect();
         let item = item_map(&id_field, id, record)?;
-        ensure_in_set(&conditions, &id_field, id, record).await?;
+        ensure_in_set(table.table_name(), &conditions, &id_field, id, record).await?;
 
         // Writes when the id is free or the stored item is inside the set.
         let filter = resolve_conditions(&conditions).await?;
@@ -367,9 +376,12 @@ impl TableSource for DynamoDB {
                 .get_table_value(table, id)
                 .await?
                 .ok_or_else(|| error!("Replaced item not found by GetItem", id = id.to_string())),
-            PutOutcome::ConditionFailed => {
-                Err(error!("Item exists outside this set", id = id.to_string()).mark_conflict())
-            }
+            PutOutcome::ConditionFailed => Err(error!(
+                "Item exists outside this set",
+                id = id.to_string(),
+                outside_set = table.table_name()
+            )
+            .mark_conflict()),
         }
     }
 

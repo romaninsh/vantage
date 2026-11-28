@@ -53,26 +53,26 @@ impl WritableValueSet for Vista {
         record: &Rec,
     ) -> Result<Inserted<CborValue>> {
         self.require_write(Capability::Insert, "insert")?;
-        self.insert_nested_value(&id.into(), record).await
+        self.naming_set(self.insert_nested_value(&id.into(), record).await)
     }
 
     async fn replace_value(&self, id: impl Into<String> + Send, record: &Rec) -> Result<Rec> {
         self.require_write(Capability::Update, "replace")?;
         let id = id.into();
         let record = self.whole_row(&id, record).await?;
-        self.shell().replace(&id, &record).await
+        self.naming_set(self.shell().replace(&id, &record).await)
     }
 
     async fn patch_value(&self, id: impl Into<String> + Send, partial: &Rec) -> Result<Rec> {
         self.require_write(Capability::Update, "patch")?;
         self.refuse_read_only(partial)?;
         let partial = self.without_computed(partial);
-        self.shell().patch(&id.into(), &partial).await
+        self.naming_set(self.shell().patch(&id.into(), &partial).await)
     }
 
     async fn delete(&self, id: impl Into<String> + Send) -> Result<()> {
         self.require_write(Capability::Delete, "delete")?;
-        self.shell().delete(&id.into()).await
+        self.naming_set(self.shell().delete(&id.into()).await)
     }
 
     /// Needs `Delete`, and `DeleteAll` not denied: a rule may refuse bulk
@@ -80,7 +80,7 @@ impl WritableValueSet for Vista {
     async fn delete_all(&self) -> Result<()> {
         self.require_write(Capability::Delete, "delete_all")?;
         self.require(Capability::DeleteAll)?;
-        self.shell().delete_all().await
+        self.naming_set(self.shell().delete_all().await)
     }
 }
 
@@ -88,7 +88,7 @@ impl WritableValueSet for Vista {
 impl InsertableValueSet for Vista {
     async fn insert_return_id_value(&self, record: &Rec) -> Result<String> {
         self.require_write(Capability::Insert, "insert")?;
-        self.insert_nested_return_id(record).await
+        self.naming_set(self.insert_nested_return_id(record).await)
     }
 }
 
@@ -106,7 +106,7 @@ impl Vista {
         }
         let id = id.into();
         let record = self.whole_row(&id, record).await?;
-        self.shell().upsert(&id, &record).await
+        self.naming_set(self.shell().upsert(&id, &record).await)
     }
 
     /// What a whole-row write of `id` stores: `record` without its computed

@@ -1,5 +1,10 @@
 # Changelog
 
+## 5.1.0 — 2026-11-28
+
+- A write refused because it falls outside a conditioned table's set (a record that doesn't belong, a patch that moves the row out, a patch of a row the set doesn't hold, an id held by a row outside it) carries the context `outside_set` with the table's name. Kinds and messages are unchanged.
+- `register_memory_rule_vocab(engine)` (`rhai` feature): rule scripts on memory tables take `table.where(|t| t.ref("members").where("user_id", "u1").exists())` and `!…exists()` (`where_expr` is an alias). The relation's target is built by its relation, so its own rules apply; the parent's key is matched `IN` / `NOT IN` the key of the target rows the `where`s leave, read when the condition resolves. Other aggregates (`count() > 1`, `sum`, …) fail with ``memory rules take `exists()` over a relation``. Register it after `register_rule_vocab`. The `rhai` feature now pulls in vantage-rhai.
+
 ## 5.0.1 — 2026-11-26
 
 - `build_from_spec_in(spec, cx)`: `lazy:` columns compile on the context's script host, on the root table and its reference targets. A `lazy:` script compiles once per build; the Vista metadata takes the table's computed column. Requires vantage-table 6.0.0.

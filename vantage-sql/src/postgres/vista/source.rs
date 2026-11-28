@@ -7,10 +7,9 @@ mod watch;
 
 use ciborium::Value as CborValue;
 use vantage_core::Result;
-use vantage_expressions::{Expression, Expressive};
+use vantage_expressions::Expression;
 #[cfg(feature = "rhai")]
 use vantage_rhai::rhai::{Engine, EvalAltResult};
-use vantage_table::column::core::Column;
 use vantage_table::sorting::{OrderBy, SortDirection};
 use vantage_table::table::Table;
 use vantage_types::{EmptyEntity, Entity};
@@ -84,10 +83,6 @@ impl SqlShellDialect for PostgresDB {
     /// The executed form binds the inline values as `$N` parameters.
     fn preview<E: Entity<AnyPostgresType>>(table: &Table<Self, E>) -> Result<String> {
         Ok(table.try_select()?.preview())
-    }
-
-    fn column_expr(column: &Column<AnyPostgresType>) -> Expression<AnyPostgresType> {
-        column.expr()
     }
 
     fn compare(

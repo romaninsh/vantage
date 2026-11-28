@@ -2,6 +2,8 @@
 //! Fast in-memory datasource for Vantage. See SPEC.md.
 
 pub mod eval;
+#[cfg(feature = "rhai")]
+mod rule_vocab;
 pub mod seed;
 pub mod store;
 mod tx;
@@ -10,6 +12,8 @@ pub mod types;
 mod vista;
 
 pub use eval::{MemoryCondition, Query};
+#[cfg(feature = "rhai")]
+pub use rule_vocab::register_memory_rule_vocab;
 pub use store::{
     MemoryChange, MemoryStore, MemoryTable, MemoryTableHandle, Row, TableDef, UpsertOutcome,
 };

@@ -15,6 +15,7 @@ use crate::{
 
 mod narrow;
 mod order;
+mod outside_set;
 mod read;
 mod value_set;
 

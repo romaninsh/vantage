@@ -279,6 +279,30 @@ macro_rules! relation_aggregates_tests {
             assert_eq!(ids, ["7"]);
         }
 
+        /// `where(|t| …)` is `where_expr(|t| …)` under its own name.
+        #[cfg(all(feature = "vista", feature = "rhai"))]
+        #[tokio::test]
+        async fn where_closure_matches_where_expr() {
+            use vantage_vista::rhai::{DataVocab, Terminals, eval_modify_script};
+            let db = setup().await;
+            let host = vantage_rhai::Host::builder(vantage_rhai::Limits::background())
+                .vocab_fn(vantage_sql::rhai_engine::relation::register_relation_vocab)
+                .vocab(DataVocab::new(Terminals::Describe))
+                .build();
+            let preview = |verb: &str| {
+                let projects = db.vista_factory().from_table(project(db.clone())).unwrap();
+                let script = format!(r#"self.{verb}(|t| t.ref("tags").where("b", 5).exists())"#);
+                eval_modify_script(&host, &script, projects)
+                    .unwrap()
+                    .preview()
+                    .query
+                    .unwrap()
+            };
+            let closure = preview("where");
+            assert!(closure.contains("EXISTS (SELECT 1"), "{closure}");
+            assert_eq!(closure, preview("where_expr"));
+        }
+
         /// Two levels of one self-relation: each level correlates to the
         /// row that encloses it. Task 1's grandchildren count is the sum of
         /// its subtasks' own counts (2 has 5, 3 has none).

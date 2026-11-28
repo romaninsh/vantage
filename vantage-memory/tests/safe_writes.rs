@@ -166,6 +166,72 @@ async fn typed_insert_return_id_misfit_is_conflict_without_empty_id() {
     assert!(!err.to_string().contains("id: \"\""), "{err}");
 }
 
+/// The `outside_set` context of the first error in `err`'s source chain that
+/// carries one, unquoted.
+fn outside_set(err: &vantage_core::VantageError) -> Option<String> {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = current {
+        if let Some(value) = e
+            .downcast_ref::<vantage_core::VantageError>()
+            .and_then(|v| v.context.get("outside_set"))
+        {
+            return Some(value.trim_matches('"').to_string());
+        }
+        current = e.source();
+    }
+    None
+}
+
+#[tokio::test]
+async fn outside_set_errors_carry_the_marker() {
+    use vantage_table::prelude::TableSource;
+
+    let db = MemoryDB::from_store(seeded());
+    let all = Table::<MemoryDB, EmptyEntity>::new("item", db.clone())
+        .with_id_column("id")
+        .with_column_of::<String>("name")
+        .with_column_of::<String>("parent");
+    let set = all.clone().with_condition(all["parent"].eq("p1"));
+    let outside: Record<AnyMemoryType> = [
+        ("name".to_string(), AnyMemoryType::from("z")),
+        ("parent".to_string(), AnyMemoryType::from("p2")),
+    ]
+    .into_iter()
+    .collect();
+    let rename: Record<AnyMemoryType> = [("name".to_string(), AnyMemoryType::from("z"))]
+        .into_iter()
+        .collect();
+
+    let errors = [
+        (
+            "generated id outside",
+            db.insert_table_return_id_value(&set, &outside)
+                .await
+                .map(drop),
+        ),
+        (
+            "insert outside",
+            set.insert_value("new1", &outside).await.map(drop),
+        ),
+        (
+            "replace of a row outside",
+            set.replace_value("out1", &rename).await.map(drop),
+        ),
+        (
+            "patch of a row outside",
+            set.patch_value("out1", &rename).await.map(drop),
+        ),
+        (
+            "patch that moves the row out",
+            set.patch_value("in1", &outside).await.map(drop),
+        ),
+    ];
+    for (what, result) in errors {
+        let err = result.expect_err(what);
+        assert_eq!(outside_set(&err).as_deref(), Some("item"), "{what}: {err}");
+    }
+}
+
 /// A set narrowed on a path into a map takes only rows that hold the value
 /// there, and stores no flat `"origin.country"` cell.
 #[tokio::test]

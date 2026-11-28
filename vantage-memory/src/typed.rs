@@ -177,13 +177,20 @@ impl MemoryDB {
         error!(
             "id is held by a row outside this set",
             table = table,
-            id = id
+            id = id,
+            outside_set = table
         )
         .mark_conflict()
     }
 
     pub(crate) fn misfit(table: &str, id: &str) -> VantageError {
-        error!("record does not belong to this set", table = table, id = id).mark_conflict()
+        error!(
+            "record does not belong to this set",
+            table = table,
+            id = id,
+            outside_set = table
+        )
+        .mark_conflict()
     }
 
     /// `record` as a store row for `id`: the id column set to `id`.

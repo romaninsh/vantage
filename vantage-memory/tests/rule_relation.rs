@@ -1,0 +1,114 @@
+//! Rule scripts over related rows: `table.where(|t| t.ref(rel)….exists())`
+//! narrows a memory table to the rows that have (or, with `!`, lack) a
+//! matching related row.
+
+use ciborium::Value as CborValue;
+use vantage_memory::prelude::*;
+use vantage_memory::register_memory_rule_vocab;
+use vantage_rhai::{Env, Host, Limits};
+use vantage_table::prelude::*;
+use vantage_table::rule::{RuleCodec, TableRuleTarget};
+use vantage_types::{EmptyEntity, Record};
+use vantage_vista::rhai::{RuleHandle, eval_rule_script, register_rule_vocab};
+
+type T = Table<MemoryDB, EmptyEntity>;
+
+const ON_U1: &str = r#"table.where(|t| t.ref("members").where("user_id", "u1").exists());"#;
+
+fn ruled(table: T, script: &str) -> vantage_core::Result<T> {
+    let host = Host::builder(Limits::background())
+        .vocab_fn(register_rule_vocab)
+        .vocab_fn(register_memory_rule_vocab)
+        .build();
+    let codec = RuleCodec {
+        to_cbor: |v: AnyMemoryType| v.value().clone(),
+        from_cbor: AnyMemoryType::untyped,
+        id_cbor: |id: &String| CborValue::Text(id.clone()),
+    };
+    let target = TableRuleTarget::new(table, codec);
+    let handle = RuleHandle::new(Box::new(target.clone()));
+    eval_rule_script(&host, script, Env::new(), &handle)?;
+    Ok(target.into_table())
+}
+
+fn member(db: MemoryDB) -> T {
+    Table::new("member", db)
+        .with_id_column("id")
+        .with_column_of::<String>("project_id")
+        .with_column_of::<String>("user_id")
+        .with_column_of::<bool>("active")
+}
+
+/// `member` as a build gives it, with its own rule applied.
+fn active_member(db: MemoryDB) -> T {
+    ruled(member(db), r#"table.where("active", true);"#).unwrap()
+}
+
+fn project(db: &MemoryDB, member: fn(MemoryDB) -> T) -> T {
+    Table::new("project", db.clone())
+        .with_id_column("id")
+        .with_many("members", "project_id", member)
+}
+
+/// Projects p1, p2 and p3; `members` as (project, user, active).
+fn seeded(members: &[(&str, &str, bool)]) -> MemoryDB {
+    let db = MemoryDB::new();
+    for id in ["p1", "p2", "p3"] {
+        db.store().table("project").upsert(id, Record::new());
+    }
+    for (n, (project, user, active)) in members.iter().enumerate() {
+        let row: Record<CborValue> = [
+            ("project_id", CborValue::Text(project.to_string())),
+            ("user_id", CborValue::Text(user.to_string())),
+            ("active", CborValue::Bool(*active)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        db.store().table("member").upsert(&format!("m{n}"), row);
+    }
+    db
+}
+
+async fn ids(table: &T) -> Vec<String> {
+    let rows = table.data_source().list_table_values(table).await.unwrap();
+    rows.into_keys().collect()
+}
+
+#[tokio::test]
+async fn rule_where_relation_exists_narrows() {
+    let db = seeded(&[("p1", "u1", true), ("p2", "u2", true)]);
+    let mine = ruled(project(&db, member), ON_U1).unwrap();
+    assert_eq!(ids(&mine).await, ["p1"]);
+}
+
+#[tokio::test]
+async fn rule_where_relation_not_exists_narrows() {
+    let db = seeded(&[("p1", "u1", true), ("p2", "u2", true)]);
+    let script = r#"table.where(|t| !t.ref("members").where("user_id", "u1").exists());"#;
+    let others = ruled(project(&db, member), script).unwrap();
+    assert_eq!(ids(&others).await, ["p2", "p3"]);
+}
+
+/// The related rows are the target's as its own rule leaves them: an
+/// inactive membership doesn't count.
+#[tokio::test]
+async fn rule_where_relation_applies_the_targets_rule() {
+    let db = seeded(&[("p1", "u1", false)]);
+    let mine = ruled(project(&db, active_member), ON_U1).unwrap();
+    assert_eq!(ids(&mine).await, Vec::<String>::new());
+    let unruled = ruled(project(&db, member), ON_U1).unwrap();
+    assert_eq!(ids(&unruled).await, ["p1"], "without the target's rule");
+}
+
+#[tokio::test]
+async fn memory_rule_other_aggregate_is_refused() {
+    let db = seeded(&[]);
+    let script = r#"table.where(|t| t.ref("members").count() > 1);"#;
+    let err = ruled(project(&db, member), script).unwrap_err();
+    let err = format!("{err:?}");
+    assert!(
+        err.contains("memory rules take `exists()` over a relation"),
+        "{err}"
+    );
+}

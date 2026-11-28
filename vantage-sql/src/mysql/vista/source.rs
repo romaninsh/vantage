@@ -12,8 +12,7 @@ use async_trait::async_trait;
 use ciborium::Value as CborValue;
 use indexmap::IndexMap;
 use vantage_core::{Result, error};
-use vantage_expressions::{Expression, Expressive};
-use vantage_table::column::core::Column;
+use vantage_expressions::Expression;
 use vantage_table::sorting::{OrderBy, SortDirection};
 use vantage_table::table::Table;
 use vantage_types::{EmptyEntity, Entity, Record};
@@ -67,10 +66,6 @@ impl SqlShellDialect for MysqlDB {
     /// The executed form binds the inline values as `?` parameters.
     fn preview<E: Entity<AnyMysqlType>>(table: &Table<Self, E>) -> Result<String> {
         Ok(table.try_select()?.preview())
-    }
-
-    fn column_expr(column: &Column<AnyMysqlType>) -> Expression<AnyMysqlType> {
-        column.expr()
     }
 
     fn compare(

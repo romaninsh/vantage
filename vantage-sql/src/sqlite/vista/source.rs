@@ -6,10 +6,9 @@
 
 use ciborium::Value as CborValue;
 use vantage_core::Result;
-use vantage_expressions::{Expression, Expressive};
+use vantage_expressions::Expression;
 #[cfg(feature = "rhai")]
 use vantage_rhai::rhai::{Engine, EvalAltResult};
-use vantage_table::column::core::Column;
 use vantage_table::table::Table;
 use vantage_types::{EmptyEntity, Entity};
 #[cfg(feature = "rhai")]
@@ -52,10 +51,6 @@ impl SqlShellDialect for SqliteDB {
     /// The executed form binds the inline values as `?N` parameters.
     fn preview<E: Entity<AnySqliteType>>(table: &Table<Self, E>) -> Result<String> {
         Ok(table.try_select()?.preview())
-    }
-
-    fn column_expr(column: &Column<AnySqliteType>) -> Expression<AnySqliteType> {
-        column.expr()
     }
 
     fn compare(

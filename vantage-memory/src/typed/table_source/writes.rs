@@ -79,10 +79,15 @@ impl MemoryDB {
             .get(id)
             .ok_or_else(&not_found)?;
         // The filled row, so `merged` carries the computed roll-ups.
-        let existing = self
-            .fit(table, id, existing)
-            .await?
-            .ok_or_else(&not_found)?;
+        let existing = self.fit(table, id, existing).await?.ok_or_else(|| {
+            error!(
+                "Row not found",
+                table = table.table_name(),
+                id = id,
+                outside_set = table.table_name()
+            )
+            .mark_not_found()
+        })?;
         let id_column = self.id_column(table);
         let mut merged = (*existing).clone();
         for (k, v) in to_cbor_record(partial) {
@@ -94,7 +99,8 @@ impl MemoryDB {
             return Err(error!(
                 "patch would move the row out of this set",
                 table = table.table_name(),
-                id = id
+                id = id,
+                outside_set = table.table_name()
             )
             .mark_conflict());
         }
@@ -146,7 +152,8 @@ impl MemoryDB {
             // The id is assigned by the store after this check, so none is known yet.
             return Err(error!(
                 "record does not belong to this set",
-                table = table.table_name()
+                table = table.table_name(),
+                outside_set = table.table_name()
             )
             .mark_conflict());
         }

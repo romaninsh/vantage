@@ -123,7 +123,13 @@ impl MemoryTableShell {
                 let mut fitted = Vec::new();
                 for (id, record) in records.iter().filter(|(id, _)| store.get(id).is_none()) {
                     let mut row = self.stored_form(record)?;
-                    conform(&mut row, &invariants)?;
+                    conform(&mut row, &invariants).map_err(|mut e| {
+                        e.context.insert(
+                            "outside_set".to_string(),
+                            format!("{:?}", self.handle.name()),
+                        );
+                        e
+                    })?;
                     let mut id_cell = Rec::new();
                     id_cell.insert(
                         self.id_column_name().to_string(),

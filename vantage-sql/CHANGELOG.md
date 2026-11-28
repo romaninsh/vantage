@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.18.6 — 2026-11-28
+
+- A vista condition quotes its column for every operator, so `where("default", true)` on a column named after a keyword no longer fails on PostgreSQL, MySQL and SQLite. Before, only `like` quoted it.
+- The errors for a write outside a conditioned table's set (a record that doesn't belong, a patch that moves the row out, a patch of a row the set doesn't hold, an id held by a row outside it) carry the context `outside_set` with the table's name. Kinds and messages are unchanged.
+- Rule scripts on SQLite, PostgreSQL and MySQL take `table.where(|t| t.ref("members").where("user_id", session.uid).exists())`, the same as `where_expr(|t| …)`, which stays as an alias. Data handles take it through vantage-vista 3.3.0, now required.
+
 ## 0.18.5 — 2026-11-27
 
 - A vista condition with a datetime against a `date` column, on SQLite, PostgreSQL and MySQL: the operand becomes its UTC date, so `where("due", "lte", now + 7 days)` lists and counts the rows due by that day, `lt now` excludes today, `gte now` includes today and `eq now` matches today's rows. Before, the condition was refused with ``due: '…T15:33:06Z' doesn't fit type `date` ``. Datetime text (`"2026-12-04T15:00:00Z"`) on a `date` column is still refused, as is a write of a datetime carrying a time of day.

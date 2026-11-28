@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.3 — 2026-11-28
+
+- A DynamoDB write refused for falling outside a conditioned table's set ("Row does not belong to this set", "Item exists outside this set") carries the context `outside_set` with the table's name. Kinds and messages are unchanged.
+
 ## 0.11.2 — 2026-11-26
 
 - Requires vantage-table 6.0.0. No code change; Cargo.lock refreshed.
