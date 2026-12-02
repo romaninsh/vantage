@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.2 — 2026-12-02
+
+- Engines built by `Host` no longer have Rhai's built-in `sleep` (seconds).
+
 ## 1.6.1 — 2026-11-16
 
 - Fix: `now()` and `today()` are registered volatile, so an engine at `OptimizationLevel::Full`
