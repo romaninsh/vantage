@@ -47,7 +47,9 @@ impl Refresher {
 
     /// The oldest a cache may be when it is opened before a background refresh
     /// is requested. Works alone: staleness is checked at build and at open,
-    /// and no timer runs without [`every`](Self::every).
+    /// and no timer runs without [`every`](Self::every). The check is skipped
+    /// for a Dio whose views page their windows: each view's opening window
+    /// fetch is the fresh load.
     pub fn max_age(mut self, ttl: Duration) -> Self {
         self.max_age = Some(ttl);
         self

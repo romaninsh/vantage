@@ -226,6 +226,7 @@ impl RestApiVistaFactory {
                 endpoint: self
                     .api
                     .insert_endpoint(insert, &endpoint)?
+                    .for_table_named(&spec.name)
                     .with_secrets(self.insert_secrets.clone()),
             }),
             None => None,

@@ -16,7 +16,7 @@ use serde_json::Value;
 use uuid::Uuid;
 use vantage_api_pool::is_retryable_status;
 use vantage_api_pool::resilient::{CallPolicy, ErrorKind};
-use vantage_core::{Result, VantageError, error};
+use vantage_core::{Context as _, Result, VantageError, error};
 use vantage_types::{PlainDialect, Record, record_to_json};
 
 use self::template::BodyTemplate;
@@ -31,6 +31,8 @@ use crate::transport::client_error;
 #[derive(Clone)]
 pub struct RestInsertEndpoint {
     api: RestApi,
+    /// The table the inserts are for, named in log lines.
+    table: String,
     path: String,
     query: Vec<(String, String)>,
     accept: Vec<u16>,
@@ -52,6 +54,7 @@ impl std::fmt::Debug for RestInsertEndpoint {
             .collect();
         f.debug_struct("RestInsertEndpoint")
             .field("api", &self.api)
+            .field("table", &self.table)
             .field("path", &self.path)
             .field("query", &query)
             .field("accept", &self.accept)
@@ -82,6 +85,8 @@ struct Failure {
     /// A 429: the server refused before acting, so a repeat is safe even on
     /// a table that never declared one.
     rate_limited: bool,
+    /// The status the server answered; none for a transport error.
+    status: Option<u16>,
 }
 
 /// How the API took an insert. The endpoint's answer body is not read, so
@@ -156,6 +161,7 @@ impl RestApi {
             .transpose()?;
         Ok(RestInsertEndpoint {
             api: self.clone(),
+            table: endpoint.to_string(),
             path: block.path.clone().unwrap_or_else(|| endpoint.to_string()),
             query: block
                 .query
@@ -175,6 +181,13 @@ impl RestApi {
 }
 
 impl RestInsertEndpoint {
+    /// Names the table in log lines; [`RestApi::insert_endpoint`] names it
+    /// after the endpoint.
+    pub(crate) fn for_table_named(mut self, table: &str) -> Self {
+        self.table = table.to_string();
+        self
+    }
+
     /// The secrets the body template reads as `secret.<name>`. They are
     /// bound as data, never substituted into the template source.
     pub fn with_secrets(mut self, secrets: IndexMap<String, String>) -> Self {
@@ -335,16 +348,57 @@ impl RestInsertEndpoint {
                 Err(failure) => failure,
             };
             let repeatable = self.repeatable() || failure.rate_limited;
-            if !failure.retryable || !repeatable || attempt >= MAX_ATTEMPTS {
+            if failure.retryable && !repeatable {
+                // The request may have landed. Wrapped, so the error is no
+                // longer `Unavailable`, the kind a caller retries.
+                return Err(failure.error).context(error!(
+                    "REST insert failed and is not retried: the table declares \
+                     neither idempotent nor idempotency_key",
+                    table = self.table.as_str()
+                ));
+            }
+            if !failure.retryable || attempt >= MAX_ATTEMPTS {
                 return Err(failure.error);
             }
             let delay = match failure.retry_after {
                 Some(asked) => asked.min(RETRY_AFTER_CAP),
                 None => BASE_BACKOFF * 2u32.pow(attempt as u32 - 1),
             };
-            tokio::time::sleep(delay).await;
             attempt += 1;
+            // A server holding us back is worth a line: the wait adds up.
+            if failure.rate_limited || failure.retry_after.is_some() {
+                self.log_held_back(&failure, delay, attempt);
+            }
+            tokio::time::sleep(delay).await;
         }
+    }
+
+    /// `email_out: 429 from api.mailtrap.io, retrying in 16 s (attempt 2)`.
+    fn log_held_back(&self, failure: &Failure, delay: Duration, attempt: usize) {
+        let host = reqwest::Url::parse(self.api.base_url())
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_string))
+            .unwrap_or_default();
+        let answer = failure
+            .status
+            .map_or_else(|| "Retry-After".to_string(), |s| s.to_string());
+        let wait = if delay < Duration::from_secs(1) {
+            format!("{} ms", delay.as_millis())
+        } else {
+            format!("{} s", delay.as_secs())
+        };
+        let table = if self.table.is_empty() {
+            self.path.as_str()
+        } else {
+            self.table.as_str()
+        };
+        tracing::info!(
+            target: "vantage_api_client::rest",
+            table,
+            attempt,
+            wait_ms = delay.as_millis() as u64,
+            "{table}: {answer} from {host}, retrying in {wait} (attempt {attempt})",
+        );
     }
 
     /// One request. `Ok` says how the API took it; a failure says whether a
@@ -375,11 +429,16 @@ impl RestInsertEndpoint {
                 let retryable = !e.is_final();
                 let retry_after = e.retry_after;
                 let rate_limited = matches!(e.kind, ErrorKind::Status(429));
+                let status = match e.kind {
+                    ErrorKind::Status(status) => Some(status),
+                    _ => None,
+                };
                 return Ok(Err(Failure {
                     error: client_error(e, "REST insert failed", &shown, redaction),
                     retryable,
                     retry_after,
                     rate_limited,
+                    status,
                 }));
             }
         };
@@ -400,6 +459,7 @@ impl RestInsertEndpoint {
             retryable: is_retryable_status(status),
             retry_after: None,
             rate_limited: status == 429,
+            status: Some(status),
         }))
     }
 
