@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use ciborium::Value as CborValue;
 use vantage_core::error;
-use vantage_dataset::{ReadableValueSet, WritableValueSet};
+use vantage_dataset::{InsertableValueSet, ReadableValueSet, WritableValueSet};
 use vantage_memory::{AnyMemoryType, MemoryDB, MemoryStore, MemoryVistaFactory, MemoryVistaSpec};
 use vantage_table::table::{BuildKind, Hook, Phase, Table, TableInjector, before_hook_sync};
 use vantage_types::{EmptyEntity, Record};
@@ -118,8 +118,21 @@ async fn int_id_column_reads_back_integer() {
     assert_eq!(got.get("id"), Some(&int(7)));
     let rows = v.list_values().await.unwrap();
     assert_eq!(rows["8"].get("id"), Some(&int(8)));
-    let narrowed = v.with_condition("id", FilterOp::Eq, int(8)).unwrap();
+    let narrowed = v
+        .clone()
+        .with_condition("id", FilterOp::Eq, int(8))
+        .unwrap();
     assert_eq!(ids(&narrowed).await, ["8"]);
+    // A generated id is stored as an integer too, so a condition finds it.
+    let made = v
+        .insert_return_id_value(&record(&[("title", text("c"))]))
+        .await
+        .unwrap();
+    let got = v.get_value(made.clone()).await.unwrap().unwrap();
+    let n: i64 = made.parse().unwrap();
+    assert_eq!(got.get("id"), Some(&int(n)));
+    let found = v.with_condition("id", FilterOp::Eq, int(n)).unwrap();
+    assert_eq!(ids(&found).await, [made]);
 }
 
 const FILES: &str = "name: files\nid_column: id\ncolumns:\n  id: { type: string, flags: [id] }\n  \

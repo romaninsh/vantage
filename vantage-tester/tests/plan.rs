@@ -346,3 +346,79 @@ fn a_clock_offset_parses() {
     }
     assert!(plan_yaml("scenarios:\n  a:\n    steps: [{ step: one, clock: 2d }]\n").is_err());
 }
+
+#[test]
+fn step_parses_a_db_script() {
+    let tree = plan_yaml(
+        r#"
+scenarios:
+  main:
+    steps:
+      - step: close
+        db: |
+          on_write(loan, |row| row.closed = true)
+        do: 'close()'
+        what_if: [quiet, loud]
+  quiet:
+    steps:
+      - step: close quietly
+        db: 'on_write(x, |row| row)'
+      - step: then nothing
+  loud:
+    steps:
+      - step: close loudly
+"#,
+    )
+    .unwrap();
+    let step = &tree.roots[0].steps[0];
+    assert_eq!(
+        step.step.db.as_deref(),
+        Some("on_write(loan, |row| row.closed = true)\n")
+    );
+    let Branch::Scenario(quiet) = &step.what_ifs[0] else {
+        panic!("quiet is written")
+    };
+    assert_eq!(
+        quiet.steps[0].step.db.as_deref(),
+        Some("on_write(x, |row| row)")
+    );
+    assert_eq!(quiet.steps[1].step.db, None, "only the first step inherits");
+    let Branch::Scenario(loud) = &step.what_ifs[1] else {
+        panic!("loud is written")
+    };
+    assert_eq!(
+        loud.steps[0].step.db, step.step.db,
+        "the replaced step's db"
+    );
+}
+
+#[test]
+fn db_without_do_is_refused() {
+    let e = plan_yaml(
+        "scenarios:\n  main:\n    steps:\n      - { step: set up, db: 'on_write(x, |r| r)' }\n",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("this step has no `do`"), "{e}");
+
+    // A what-if's first step inherits `do` from the step it replaces; when
+    // that step has none, its `db:` has nothing to fire on.
+    let e = plan_yaml(
+        "scenarios:\n  main:\n    steps:\n      - { step: look, what_if: [loud] }\n  \
+         loud:\n    steps:\n      - { step: look, db: 'on_write(x, |r| r)' }\n",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("this step has no `do`"), "{e}");
+}
+
+#[test]
+fn db_on_a_scenario_is_refused() {
+    let e = parse(
+        "scenarios:\n  main:\n    db: 'on_write(x, |r| r)'\n    steps: []\n",
+        "t.yaml",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("db"), "{e}");
+}

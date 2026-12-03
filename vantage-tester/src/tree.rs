@@ -49,6 +49,8 @@ pub struct ResolvedStep {
     /// else its scenario's.
     pub session: Option<Session>,
     pub before: Option<String>,
+    /// The step's `db:`; for a what-if's first step, possibly inherited.
+    pub db: Option<String>,
     pub do_: Option<Do>,
     pub assert: Vec<String>,
     pub fails: Option<String>,
