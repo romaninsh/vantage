@@ -2,7 +2,7 @@
 
 ## 5.3.0 — 2026-12-03
 
-- A memory Vista advertises `Capability::Binary`. A `binary` column keeps CBOR bytes as given; NULL and `""` store NULL; any other value is refused as an invalid value, "`content`: expected bytes". Requires vantage-vista 3.5.0.
+- A memory Vista advertises `Capability::Binary`. A binary column (`binary`, `bytea`, `blob`, `Vec<u8>`, as `Column::family` reads it) keeps CBOR bytes as given; NULL and `""` store NULL; any other value is refused as an invalid value, "`content`: expected bytes". Requires vantage-vista 3.5.0.
 
 ## 5.2.0 — 2026-12-03
 

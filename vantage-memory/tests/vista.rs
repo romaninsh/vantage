@@ -136,10 +136,11 @@ async fn int_id_column_reads_back_integer() {
 }
 
 const FILES: &str = "name: files\nid_column: id\ncolumns:\n  id: { type: string, flags: [id] }\n  \
-                     name: { type: string }\n  content: { type: binary }\n";
+                     name: { type: string }\n  content: { type: binary }\n  thumb: { type: blob }\n";
 
 /// A `binary` column keeps bytes and NULL as given, and refuses text rather
-/// than store it as its UTF-8.
+/// than store it as its UTF-8. A `blob` column is binary too; empty text
+/// clears it.
 #[tokio::test]
 async fn binary_column_holds_bytes_and_refuses_text() {
     let (_s, f) = setup();
@@ -163,6 +164,18 @@ async fn binary_column_holds_bytes_and_refuses_text() {
         .unwrap_err();
     assert!(err.to_string().contains("expected bytes"), "{err}");
     assert!(v.get_value("t").await.unwrap().is_none());
+    let err = v
+        .insert_value("tb", &record(&[("thumb", text("hello"))]))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("expected bytes"), "{err}");
+    v.insert_value("e", &record(&[("thumb", text(""))]))
+        .await
+        .unwrap();
+    assert_eq!(
+        v.get_value("e").await.unwrap().unwrap()["thumb"],
+        CborValue::Null
+    );
 }
 
 /// A list and a window leave a `binary` column out; a get reads it.

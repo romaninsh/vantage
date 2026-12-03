@@ -4,14 +4,16 @@
 //! carrier form of [`vantage_types::temporal`] from any form its readers
 //! accept; a date column also takes an instant at exactly midnight UTC (what
 //! `today()` and `add_months` return, and what SurrealDB keeps a date as). A
-//! value that isn't one is refused. A `binary` column takes CBOR bytes only:
-//! text is refused, not stored as its UTF-8. Anything else, including cells of an
-//! undeclared or [untyped](vantage_vista::Column::untyped) column, is left as is.
+//! value that isn't one is refused. A binary column (`binary`, `bytea`, `blob`,
+//! `Vec<u8>`) takes CBOR bytes only: text is refused, not stored as its UTF-8,
+//! except empty text, which clears the cell as SQL drivers read a cleared form
+//! field. Anything else, including cells of an undeclared or
+//! [untyped](vantage_vista::Column::untyped) column, is left as is.
 
 use ciborium::Value as CborValue;
 use vantage_core::{Result, VantageError, error};
 use vantage_types::{Record, temporal};
-use vantage_vista::{Column, VistaMetadata};
+use vantage_vista::{Column, ColumnFamily, VistaMetadata};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Affinity {
@@ -115,6 +117,9 @@ fn column(column: &Column) -> Affinity {
     if column.is_computed() {
         return Affinity::None;
     }
+    if column.family() == Some(ColumnFamily::Binary) {
+        return Affinity::Binary;
+    }
     Affinity::of_type(column.original_type.as_deref())
 }
 
@@ -150,8 +155,10 @@ pub(crate) fn read_record(
 /// untyped, so the affinity rules read it as they read a spec's.
 pub(crate) fn declared_types(mut metadata: VistaMetadata) -> VistaMetadata {
     for column in metadata.columns.values_mut() {
+        let binary = column.family() == Some(ColumnFamily::Binary);
         column.original_type = match column.original_type.as_deref() {
             Some(ty) if ty.ends_with("AnyMemoryType") => None,
+            Some(_) if binary => Some("binary".to_string()),
             Some(ty) => Some(ty.rsplit("::").next().unwrap_or(ty).to_string()),
             None => None,
         };

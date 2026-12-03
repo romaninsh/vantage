@@ -70,29 +70,35 @@ pub struct PresentationDialect;
 
 impl CborDialect for PresentationDialect {
     fn tag_to_json(&self, tag: u64, inner: CborValue) -> JsonValue {
-        match (tag, inner) {
-            (8, CborValue::Array(parts)) if parts.len() == 2 => {
-                let mut it = parts.into_iter();
-                let (table, id) = (it.next().expect("len 2"), it.next().expect("len 2"));
-                match (table, id) {
-                    (CborValue::Text(t), CborValue::Text(i)) => {
-                        JsonValue::String(format!("{t}:{i}"))
-                    }
-                    (CborValue::Text(t), other) => {
-                        JsonValue::String(format!("{t}:{}", cbor_to_string(self, &other)))
-                    }
-                    (a, b) => JsonValue::Array(vec![cbor_to_json(self, a), cbor_to_json(self, b)]),
+        presentation_tag(self, tag, inner)
+    }
+}
+
+/// [`PresentationDialect`]'s tag rendering; anything nested renders under
+/// `dialect`, so [`BinaryDialect`] keeps bytes inside a tag as `$binary`.
+fn presentation_tag<D: CborDialect + ?Sized>(dialect: &D, tag: u64, inner: CborValue) -> JsonValue {
+    match (tag, inner) {
+        (8, CborValue::Array(parts)) if parts.len() == 2 => {
+            let mut it = parts.into_iter();
+            let (table, id) = (it.next().expect("len 2"), it.next().expect("len 2"));
+            match (table, id) {
+                (CborValue::Text(t), CborValue::Text(i)) => JsonValue::String(format!("{t}:{i}")),
+                (CborValue::Text(t), other) => {
+                    JsonValue::String(format!("{t}:{}", cbor_to_string(dialect, &other)))
+                }
+                (a, b) => {
+                    JsonValue::Array(vec![cbor_to_json(dialect, a), cbor_to_json(dialect, b)])
                 }
             }
-            (6, _) => JsonValue::Null,
-            (0 | 9 | 10 | 13, CborValue::Text(s)) => JsonValue::String(s),
-            // Off-shape inners fall back to the plain rendering.
-            (12, inner) => tag12_to_rfc3339(&inner)
-                .map(JsonValue::String)
-                .unwrap_or_else(|| cbor_to_json(self, inner)),
-            (37, CborValue::Bytes(b)) => JsonValue::String(hex_encode(&b)),
-            (_, inner) => cbor_to_json(self, inner),
         }
+        (6, _) => JsonValue::Null,
+        (0 | 9 | 10 | 13, CborValue::Text(s)) => JsonValue::String(s),
+        // Off-shape inners fall back to the plain rendering.
+        (12, inner) => tag12_to_rfc3339(&inner)
+            .map(JsonValue::String)
+            .unwrap_or_else(|| cbor_to_json(dialect, inner)),
+        (37, CborValue::Bytes(b)) => JsonValue::String(hex_encode(&b)),
+        (_, inner) => cbor_to_json(dialect, inner),
     }
 }
 
@@ -108,7 +114,7 @@ pub struct BinaryDialect;
 
 impl CborDialect for BinaryDialect {
     fn tag_to_json(&self, tag: u64, inner: CborValue) -> JsonValue {
-        PresentationDialect.tag_to_json(tag, inner)
+        presentation_tag(self, tag, inner)
     }
 
     fn bytes_to_json(&self, bytes: Vec<u8>) -> JsonValue {

@@ -20,6 +20,19 @@ fn bytes() -> CborValue {
 
 /// A master `files` holding `f1` with bytes, over a cache the test can read.
 async fn files() -> Result<(Dio, Arc<SpyTable>)> {
+    let table = Arc::new(SpyTable::default());
+    let lens = Lens::builder()
+        .cache(Cache::backend(Arc::new(SpyCache(table.clone()))))
+        .loader(copy_master())
+        .build()?;
+    let dio = lens
+        .dio(Vista::new("files", files_master()))
+        .build()
+        .await?;
+    Ok((dio, table))
+}
+
+fn files_master() -> MockShell {
     let metadata = VistaMetadata::new()
         .with_column(Column::new("id", "String").with_flag("id"))
         .with_column(Column::new("name", "String").with_flag("title"))
@@ -32,16 +45,9 @@ async fn files() -> Result<(Dio, Arc<SpyTable>)> {
     ]
     .into_iter()
     .collect();
-    let shell = MockShell::new()
+    MockShell::new()
         .with_metadata(metadata)
-        .with_record("f1", row);
-    let table = Arc::new(SpyTable::default());
-    let lens = Lens::builder()
-        .cache(Cache::backend(Arc::new(SpyCache(table.clone()))))
-        .loader(copy_master())
-        .build()?;
-    let dio = lens.dio(Vista::new("files", shell)).build().await?;
-    Ok((dio, table))
+        .with_record("f1", row)
 }
 
 async fn assert_cache_binary_free(table: &SpyTable) -> Result<()> {
@@ -101,5 +107,49 @@ async fn a_write_narrowed_on_a_binary_column_is_refused() -> Result<()> {
         .await
         .expect_err("refused");
     assert!(err.to_string().contains("binary column `content`"), "{err}");
+    Ok(())
+}
+
+/// A peer on the same hub writing only `f1`'s bytes refreshes an open
+/// record: the cached row, held without bytes, is unchanged, so the event
+/// can't wait for a difference there.
+#[tokio::test]
+async fn a_peer_changing_only_the_bytes_refreshes_an_open_record() -> Result<()> {
+    use vantage_diorama::ChangeFlash;
+
+    let lens = support::memory_lens(copy_master());
+    let shell = files_master();
+    let a = lens
+        .dio(Vista::new("files", shell.clone()))
+        .hub("files")
+        .build()
+        .await?;
+    let b = lens
+        .dio(Vista::new("files for b", shell))
+        .hub("files")
+        .build()
+        .await?;
+    let record = b.record_scenery("f1").open().await?;
+    support::poll_until("b shows the bytes", || {
+        record
+            .record()
+            .and_then(|r| r.record.get("content").cloned())
+            == Some(bytes())
+    })
+    .await;
+
+    let new_bytes = CborValue::Bytes(vec![9, 9]);
+    let patch: Record<CborValue> = [("content".to_string(), new_bytes.clone())]
+        .into_iter()
+        .collect();
+    a.flash(ChangeFlash::partial("f1", patch)).await?;
+
+    support::poll_until("b shows the new bytes", || {
+        record
+            .record()
+            .and_then(|r| r.record.get("content").cloned())
+            == Some(new_bytes.clone())
+    })
+    .await;
     Ok(())
 }

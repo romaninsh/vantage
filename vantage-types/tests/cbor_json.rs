@@ -659,6 +659,14 @@ fn binary_dialect_writes_dollar_binary() {
         cbor_to_json(&BinaryDialect, record_id("user", text("1"))),
         json!("user:1")
     );
+    // Bytes under a tag with no rendering of its own stay `$binary`.
+    assert_eq!(
+        cbor_to_json(
+            &BinaryDialect,
+            CborValue::Tag(55799, Box::new(CborValue::Bytes(vec![0xff])))
+        ),
+        json!({ "$binary": "/w==" })
+    );
 }
 
 #[test]
