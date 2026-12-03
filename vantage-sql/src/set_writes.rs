@@ -293,12 +293,16 @@ where
             let fields: Vec<Expression<T::Value>> = names
                 .iter()
                 .map(|name| {
+                    // A NULL cell, as a stored row reads one back untyped, is
+                    // typed as an absent one: an untyped NULL makes the
+                    // derived column text on Postgres, and `is_template IS
+                    // DISTINCT FROM true` then fails as `text = boolean`.
                     let cell: Expression<T::Value> = match row.get(name) {
-                        Some(value) => {
+                        Some(value) if T::into_cbor(value.clone()) != CborValue::Null => {
                             let value = value.clone();
                             expr_any!("{}", value)
                         }
-                        None => T::absent(table, name),
+                        _ => T::absent(table, name),
                     };
                     expr_any!("{} AS {}", (cell), (T::quoted(name)))
                 })

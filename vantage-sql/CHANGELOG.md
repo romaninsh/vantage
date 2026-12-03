@@ -6,6 +6,7 @@
 - A relation's `where` takes `in`: `t.ref("members").where("role", "in", ["admin", "owner"])`. An empty list matches nothing.
 - `t.where(column, value)` and `t.where(column, op, value)` (`eq`, `is`, `is_not`, `in`) on the row inside a rule closure, for use in `or()` / `and()`.
 - An insert into a table whose rule reads a relation is checked against the stored row at commit, so a block can insert the row and its link in either order. Outside a transaction the insert runs in its own and is rolled back when the row doesn't fit. A refusal is the usual `outside_set` conflict. Patches and tables without a relation rule are still checked before the write.
+- Fix: on PostgreSQL, patching a row whose stored value is NULL under a rule that compares that column (`where("is_template", "is_not", true)`) failed with `operator does not exist: text = boolean`; the NULL is now typed as the column.
 - `register_relations` requires `T::Condition: Into<Expression<T::Value>>`; the SQLite, PostgreSQL and MySQL condition types all have it. Requires vantage-vista 3.4.0.
 
 ## 0.18.6 — 2026-11-28
