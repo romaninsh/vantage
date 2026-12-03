@@ -19,6 +19,9 @@ pub enum ColumnFamily {
     Decimal,
     Text,
     Bool,
+    /// Bytes (`binary`, `bytea`, `blob`, Rust `Vec<u8>`). Not `bytes`, which
+    /// is a byte count.
+    Binary,
 }
 
 impl Column {
@@ -34,6 +37,7 @@ impl Column {
             "decimal" | "numeric" => ColumnFamily::Decimal,
             "string" | "str" | "text" | "varchar" | "char" => ColumnFamily::Text,
             "bool" | "boolean" => ColumnFamily::Bool,
+            "binary" | "bytea" | "blob" | "vec<u8>" => ColumnFamily::Binary,
             _ => return None,
         };
         Some(family)
@@ -42,7 +46,8 @@ impl Column {
 
 /// `t` reduced to its lowercase base name: `Option<..>` unwrapped, a Rust
 /// path cut to its last segment, a reference's `&` and SQL's `(..)`
-/// parameters dropped.
+/// parameters dropped. `Vec<u8>` keeps its argument (`vec<u8>`): it is the
+/// one generic that names a family.
 fn base_name(t: &str) -> String {
     let t = t.trim().trim_start_matches('&').trim();
     let (head, args) = match (t.find('<'), t.rfind('>')) {
@@ -54,6 +59,12 @@ fn base_name(t: &str) -> String {
         && name == "Option"
     {
         return base_name(inner);
+    }
+    if let Some(inner) = args
+        && name == "Vec"
+        && inner.trim() == "u8"
+    {
+        return "vec<u8>".to_string();
     }
     let name = name.split('(').next().unwrap_or(name);
     name.trim().to_ascii_lowercase()

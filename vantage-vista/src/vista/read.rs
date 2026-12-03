@@ -7,6 +7,7 @@ use vantage_types::Record;
 
 use super::Vista;
 use crate::{
+    ColumnFamily,
     capabilities::Capability,
     change::{VistaChange, VistaChangeStream},
     computed,
@@ -28,8 +29,33 @@ impl Vista {
             self.require(Capability::Window)?;
         }
         let mut page = self.shell().fetch_window(offset, limit).await?;
-        self.fill_computed_rows(page.rows.iter_mut().map(|(_, r)| r))?;
+        self.fill_listed_rows(page.rows.iter_mut().map(|(_, r)| r))?;
         Ok(page)
+    }
+
+    /// Rows a list, a window or a cursor page returns: with the computed
+    /// columns filled, then without the binary columns, which only a get of
+    /// one row reads. A computed column reads a binary one only where the
+    /// shell listed it (memory); a SQL list never selects it.
+    pub(crate) fn fill_listed_rows<'a>(
+        &self,
+        rows: impl IntoIterator<Item = &'a mut Record<CborValue>>,
+    ) -> Result<()> {
+        let binary = self.binary_columns();
+        for row in rows {
+            self.fill_computed_rows(Some(&mut *row))?;
+            strip(&binary, row);
+        }
+        Ok(())
+    }
+
+    /// The names of the binary columns.
+    fn binary_columns(&self) -> Vec<String> {
+        self.columns()
+            .iter()
+            .filter(|(_, c)| c.family() == Some(ColumnFamily::Binary))
+            .map(|(name, _)| name.clone())
+            .collect()
     }
 
     /// Up to `limit` rows after `token`, and the next token; see
@@ -42,18 +68,19 @@ impl Vista {
     ) -> Result<(Page, Option<CborValue>)> {
         self.require(Capability::Cursor)?;
         let (mut page, next) = self.shell().fetch_cursor(token, limit).await?;
-        self.fill_computed_rows(page.rows.iter_mut().map(|(_, r)| r))?;
+        self.fill_listed_rows(page.rows.iter_mut().map(|(_, r)| r))?;
         Ok((page, next))
     }
 
     /// Subscribe to changes; see [`TableShell::watch`](crate::TableShell::watch).
     /// Needs [`Subscribe`](Capability::Subscribe). Row-bearing changes carry
-    /// the computed columns too.
+    /// the computed columns too, and no binary columns, as a list.
     pub async fn watch(&self) -> Result<VistaChangeStream> {
         self.require(Capability::Subscribe)?;
         let mut changes = self.shell().watch().await?;
         let columns = self.computed_columns();
-        if columns.is_empty() {
+        let binary = self.binary_columns();
+        if columns.is_empty() && binary.is_empty() {
             return Ok(changes);
         }
         Ok(Box::pin(async_stream::stream! {
@@ -63,10 +90,12 @@ impl Vista {
                 yield change.and_then(|change| match change {
                     VistaChange::Inserted { id, mut value } => {
                         computed::fill(&columns, &mut value)?;
+                        strip(&binary, &mut value);
                         Ok(VistaChange::Inserted { id, value })
                     }
                     VistaChange::Updated { id, mut value } => {
                         computed::fill(&columns, &mut value)?;
+                        strip(&binary, &mut value);
                         Ok(VistaChange::Updated { id, value })
                     }
                     other => Ok(other),
@@ -133,5 +162,11 @@ impl Vista {
         self.require_write(Capability::Import, "import")?;
         let rows = self.without_computed_all(rows);
         self.shell().import(&rows).await
+    }
+}
+
+fn strip(binary: &[String], row: &mut Record<CborValue>) {
+    for name in binary {
+        row.shift_remove(name);
     }
 }

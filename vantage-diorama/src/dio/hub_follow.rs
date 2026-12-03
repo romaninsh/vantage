@@ -18,7 +18,6 @@ use ciborium::Value as CborValue;
 use indexmap::IndexSet;
 use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 use vantage_core::Result;
-use vantage_dataset::traits::ReadableValueSet as _;
 use vantage_types::Record;
 use vantage_vista::VistaQuery;
 
@@ -309,7 +308,7 @@ impl DioInner {
         let dio = Dio {
             inner: self.clone(),
         };
-        match self.master.get_value(id).await? {
+        match self.master_row(id).await? {
             Some(row) => settle_row(&dio, id, row).await,
             None => drop_row(&dio, id).await,
         }

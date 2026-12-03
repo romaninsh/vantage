@@ -4,7 +4,8 @@
 //! carrier form of [`vantage_types::temporal`] from any form its readers
 //! accept; a date column also takes an instant at exactly midnight UTC (what
 //! `today()` and `add_months` return, and what SurrealDB keeps a date as). A
-//! value that isn't one is refused. Anything else, including cells of an
+//! value that isn't one is refused. A `binary` column takes CBOR bytes only:
+//! text is refused, not stored as its UTF-8. Anything else, including cells of an
 //! undeclared or [untyped](vantage_vista::Column::untyped) column, is left as is.
 
 use ciborium::Value as CborValue;
@@ -19,6 +20,8 @@ pub(crate) enum Affinity {
     Date,
     Time,
     Instant,
+    /// Bytes: CBOR bytes only, text refused.
+    Binary,
     /// Undeclared, untyped, computed, or of a type with no conversion.
     None,
 }
@@ -45,6 +48,7 @@ impl Affinity {
             Some("date") => Affinity::Date,
             Some("time") => Affinity::Time,
             Some("timestamp" | "datetime") => Affinity::Instant,
+            Some("binary") => Affinity::Binary,
             _ => Affinity::None,
         }
     }
@@ -73,6 +77,17 @@ impl Affinity {
             (Affinity::Instant, _) => temporal::as_instant(value)
                 .map(|at| temporal::instant(&at))
                 .ok_or_else(|| not_a(column, "timestamp", value))?,
+            (Affinity::Binary, CborValue::Bytes(_)) => value.clone(),
+            // A cleared form field, as SQL drivers read it.
+            (Affinity::Binary, CborValue::Text(s)) if s.is_empty() => CborValue::Null,
+            (Affinity::Binary, _) => {
+                return Err(error!(
+                    format!("`{column}`: expected bytes"),
+                    column = column,
+                    value = value
+                )
+                .mark_invalid_value());
+            }
             _ => value.clone(),
         })
     }

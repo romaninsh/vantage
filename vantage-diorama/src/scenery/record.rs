@@ -93,6 +93,8 @@ impl RecordSceneryState {
         let Some(row) = dio.read_admitted(reader.as_ref(), &self.id).await? else {
             return Ok(None);
         };
+        // The cache holds no binary cells; this view reads them from the master.
+        let row = dio.with_binary(&self.id, row).await?;
         if self.awaits_detail(dio).await? {
             return Ok(Some((row, CacheStatus::Incomplete)));
         }

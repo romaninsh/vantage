@@ -1,11 +1,16 @@
+use std::sync::Arc;
+
 use ciborium::Value as CborValue;
-use vantage_rhai::rhai::{Array, Dynamic, Map as RhaiMap};
+use vantage_memory::{MemoryStore, MemoryVistaFactory};
+use vantage_rhai::rhai::{Array, Blob, Dynamic, Map as RhaiMap};
 use vantage_rhai::{Dates, Host, Limits};
+use vantage_types::Record;
 use vantage_vista::rhai::{
     cbor_to_dynamic, dynamic_to_cbor, map_to_record, record_to_dynamic, record_to_map,
 };
+use vantage_vista::{VistaFactory, VistaResolver};
 
-use super::support::rec;
+use super::support::{host_with, read_write_terminals, rec, run};
 
 fn text(s: &str) -> CborValue {
     CborValue::Text(s.into())
@@ -128,6 +133,60 @@ fn a_value_with_no_cbor_story_is_an_error_naming_its_type() {
 
     let nested = Dynamic::from(vec![Dynamic::from(Opaque)]);
     assert!(dynamic_to_cbor(nested).is_err());
+}
+
+/// A memory table `files` with a `binary` column `content`: `b` holds
+/// [0, 255, 1, 2], `n` holds NULL.
+fn files() -> (MemoryStore, vantage_rhai::Host) {
+    let store = MemoryStore::new();
+    let factory = MemoryVistaFactory::new(store.clone());
+    let resolver: Arc<dyn VistaResolver> = Arc::new(move |_: &str| {
+        factory.from_yaml(
+            "name: files\nid_column: id\ncolumns:\n  id: { type: string, flags: [id] }\n  \
+             content: { type: binary }\n",
+        )
+    });
+    let files = store.table("files");
+    let row = |content: CborValue| -> Record<CborValue> {
+        [("content".to_string(), content)].into_iter().collect()
+    };
+    files
+        .insert_as("b", row(CborValue::Bytes(vec![0, 255, 1, 2])))
+        .unwrap();
+    files.insert_as("n", row(CborValue::Null)).unwrap();
+    (store, host_with(resolver, read_write_terminals()))
+}
+
+#[test]
+fn bytes_become_a_blob() {
+    let (_store, host) = files();
+    let content = run(&host, r#"table("files").get("b").content"#).unwrap();
+    assert!(content.is_blob(), "{}", content.type_name());
+    assert_eq!(content.cast::<Blob>(), vec![0, 255, 1, 2]);
+    let len = run(&host, r#"table("files").get("b").content.len()"#).unwrap();
+    assert_eq!(len.as_int().unwrap(), 4);
+    // NULL is a missing value, not an empty blob.
+    assert!(
+        run(&host, r#"table("files").get("n").content"#)
+            .unwrap()
+            .is_unit()
+    );
+}
+
+#[test]
+fn blob_writes_as_bytes() {
+    let (store, host) = files();
+    let patched = run(
+        &host,
+        r#"let b = blob(3, 0x41); b[0] = 0; table("files").patch("n", #{ content: b })"#,
+    )
+    .unwrap();
+    assert!(patched.as_bool().unwrap());
+    let stored = store.table("files").get("n").unwrap();
+    assert_eq!(
+        stored.get("content"),
+        Some(&CborValue::Bytes(vec![0, 0x41, 0x41]))
+    );
 }
 
 #[test]

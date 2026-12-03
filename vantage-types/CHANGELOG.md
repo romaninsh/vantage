@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0 — 2026-12-03
+
+- `BinaryDialect`: `PresentationDialect` with bytes as `{ "$binary": "<base64>" }` (standard alphabet, padded), the JSON form of bytes in fixtures and data scripts. `PlainDialect` and `PresentationDialect` keep lowercase hex.
+- `json_to_cbor_binary(value)`: `json_to_cbor`, reading a map whose only key is `$binary`, holding padded standard base64, as bytes. Any other map stays a map; `json_to_cbor` never reads `$binary`.
+- The `serde` feature pulls in `base64` 0.22.
+
 ## 1.2.0 — 2026-11-20
 
 - `temporal`: the carrier forms every driver emits for dates, times and instants. An instant is

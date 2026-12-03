@@ -201,7 +201,7 @@ impl Dio {
         if let Some(id) = flash.id().map(str::to_string) {
             let held = match pre {
                 Some(row) => Some(row.clone()),
-                None => match self.inner.master.get_value(id.as_str()).await? {
+                None => match self.inner.master_row(id.as_str()).await? {
                     Some(row) if rule.needs_hydration() => {
                         Some(self.inner.augment_in_memory(row).await?)
                     }

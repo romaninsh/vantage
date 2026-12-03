@@ -28,7 +28,7 @@ impl ValueSet for Vista {
 impl ReadableValueSet for Vista {
     async fn list_values(&self) -> Result<IndexMap<String, Rec>> {
         let mut rows = self.shell().list().await?;
-        self.fill_computed_rows(rows.values_mut())?;
+        self.fill_listed_rows(rows.values_mut())?;
         Ok(rows)
     }
 

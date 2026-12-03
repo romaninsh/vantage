@@ -52,6 +52,29 @@ async fn lazy_columns_are_computed_on_read_and_never_stored() {
     assert_eq!(read.get("product_ref"), Some(&CborValue::Text("p1".into())));
 }
 
+/// A list computes `lazy:` columns before it drops the binary ones, so a
+/// size read off the bytes is listed while the bytes aren't.
+#[tokio::test]
+async fn a_lazy_column_over_a_binary_one_is_listed() {
+    let store = MemoryStore::new();
+    let files = MemoryVistaFactory::new(store.clone())
+        .from_yaml(
+            "name: files\nid_column: id\ncolumns:\n  id: { type: string, flags: [id] }\n  \
+             content: { type: binary }\n  size: { type: int, lazy: \"row.content.len()\" }\n",
+        )
+        .unwrap();
+    let rec: Record<CborValue> = [("content".to_string(), CborValue::Bytes(vec![1, 2, 3]))]
+        .into_iter()
+        .collect();
+    files.insert_value("f1", &rec).await.unwrap();
+    let listed = files.list_values().await.unwrap();
+    assert_eq!(
+        listed["f1"].get("size"),
+        Some(&CborValue::Integer(3.into()))
+    );
+    assert!(!listed["f1"].contains_key("content"), "{listed:?}");
+}
+
 /// The build context reaches a reference target: its `lazy:` column calls
 /// `twice`, which only the given host has.
 #[tokio::test]

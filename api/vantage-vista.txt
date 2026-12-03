@@ -190,6 +190,7 @@ pub use vantage_vista::prelude::ReadableValueSet
 pub use vantage_vista::prelude::ValueSet
 pub use vantage_vista::prelude::WritableValueSet
 #[non_exhaustive] pub enum vantage_vista::prelude::Capability
+pub vantage_vista::prelude::Capability::Binary
 pub vantage_vista::prelude::Capability::ConfineWrites
 pub vantage_vista::prelude::Capability::Cursor
 pub vantage_vista::prelude::Capability::Delete
@@ -762,6 +763,7 @@ pub type vantage_vista::rhai::OnUnprotected = alloc::rcs::arc::Arc<(dyn core::op
 pub type vantage_vista::rhai::RuleHookFn = alloc::rcs::arc::Arc<(dyn core::ops::function::Fn(vantage_vista::rhai::RuleHookInput) -> core::result::Result<(), alloc::string::String> + core::marker::Send + core::marker::Sync)>
 pub macro vantage_vista::forward_table_shell!
 #[non_exhaustive] pub enum vantage_vista::Capability
+pub vantage_vista::Capability::Binary
 pub vantage_vista::Capability::ConfineWrites
 pub vantage_vista::Capability::Cursor
 pub vantage_vista::Capability::Delete
@@ -811,6 +813,7 @@ impl core::marker::UnsafeUnpin for vantage_vista::Capability
 impl core::panic::unwind_safe::RefUnwindSafe for vantage_vista::Capability
 impl core::panic::unwind_safe::UnwindSafe for vantage_vista::Capability
 #[non_exhaustive] pub enum vantage_vista::ColumnFamily
+pub vantage_vista::ColumnFamily::Binary
 pub vantage_vista::ColumnFamily::Bool
 pub vantage_vista::ColumnFamily::Decimal
 pub vantage_vista::ColumnFamily::Float

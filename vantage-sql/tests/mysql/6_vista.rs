@@ -100,6 +100,24 @@ async fn typed_events(suffix: &str) -> (MysqlDB, String) {
     (db, name)
 }
 
+async fn binary_files(suffix: &str) -> (MysqlDB, String) {
+    let db = MysqlDB::connect(MYSQL_URL).await.unwrap();
+    let name = format!("vista_files_{suffix}");
+    for sql in [
+        format!("DROP TABLE IF EXISTS `{name}`"),
+        format!(
+            "CREATE TABLE `{name}` (id VARCHAR(64) PRIMARY KEY, name TEXT NULL, \
+             content LONGBLOB NULL)"
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(db.pool())
+            .await
+            .unwrap();
+    }
+    (db, name)
+}
+
 async fn reserved_words(suffix: &str) -> (MysqlDB, String) {
     let db = MysqlDB::connect(MYSQL_URL).await.unwrap();
     let name = format!("vista_flags_{suffix}");
@@ -192,6 +210,8 @@ async fn vista_capabilities_advertise_read_write() -> TestResult {
     assert!(caps.has(Capability::Window));
     assert!(caps.has(Capability::Traverse));
     assert!(caps.has(Capability::WritesReachHooks));
+    // Not until the binary tests have run on MySQL.
+    assert!(!caps.has(Capability::Binary));
     assert!(!caps.has(Capability::Subscribe));
     assert!(!caps.has(Capability::Cursor));
     Ok(())

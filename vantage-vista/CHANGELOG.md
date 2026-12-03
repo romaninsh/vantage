@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.5.0 — 2026-12-03
+
+- `Capability::Binary` (`binary`): the backend stores a `binary` column's bytes and reads them back as CBOR bytes. The capability set is now a `u32` bitset, with room for 32 capabilities (16 used).
+- `ColumnFamily::Binary`: `binary`, `bytea`, `blob` and Rust `Vec<u8>`. `bytes` is still no family (a byte count).
+- A list, a window, a cursor page and a `watch` change leave out binary columns, after the computed columns are filled; a get of one row keeps them.
+
 ## 3.4.0 — 2026-12-03
 
 - `Transaction::defer_check(future)` queues a check to run before the transaction commits; `Transaction::run_deferred_checks()` runs the queue, including checks a check adds.

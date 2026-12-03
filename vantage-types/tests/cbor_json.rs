@@ -3,9 +3,9 @@
 use ciborium::Value as CborValue;
 use serde_json::{Value as JsonValue, json};
 use vantage_types::{
-    CborDialect, PlainDialect, PresentationDialect, Record, cbor_id_to_string, cbor_to_json,
-    cbor_to_string, hex_encode, json_to_cbor, json_to_cbor_with_hint, record_to_json,
-    rfc3339_to_tag12, tag12_to_rfc3339,
+    BinaryDialect, CborDialect, PlainDialect, PresentationDialect, Record, cbor_id_to_string,
+    cbor_to_json, cbor_to_string, hex_encode, json_to_cbor, json_to_cbor_binary,
+    json_to_cbor_with_hint, record_to_json, rfc3339_to_tag12, tag12_to_rfc3339,
 };
 
 fn text(s: &str) -> CborValue {
@@ -640,6 +640,66 @@ fn shapes_that_cannot_be_an_id_yield_none() {
 fn null_has_no_id_but_an_empty_string() {
     assert_eq!(cbor_id_to_string(&CborValue::Null), None);
     assert_eq!(cbor_to_string(&PlainDialect, &CborValue::Null), "");
+}
+
+// BinaryDialect and the `$binary` form
+
+#[test]
+fn binary_dialect_writes_dollar_binary() {
+    assert_eq!(
+        cbor_to_json(&BinaryDialect, CborValue::Bytes(vec![0, 1, 2])),
+        json!({ "$binary": "AAEC" })
+    );
+    assert_eq!(
+        cbor_to_json(&BinaryDialect, CborValue::Bytes(vec![0xff])),
+        json!({ "$binary": "/w==" })
+    );
+    // Tags render as PresentationDialect renders them.
+    assert_eq!(
+        cbor_to_json(&BinaryDialect, record_id("user", text("1"))),
+        json!("user:1")
+    );
+}
+
+#[test]
+fn dollar_binary_parses_to_bytes() {
+    // Keys in sorted order, so the map reads the same with serde_json's
+    // `preserve_order` on or off.
+    let row = json!({ "content": { "$binary": "AAEC" }, "list": [{ "$binary": "/w==" }], "name": "a.bin" });
+    assert_eq!(
+        json_to_cbor_binary(row),
+        CborValue::Map(vec![
+            (text("content"), CborValue::Bytes(vec![0, 1, 2])),
+            (
+                text("list"),
+                CborValue::Array(vec![CborValue::Bytes(vec![0xff])])
+            ),
+            (text("name"), text("a.bin")),
+        ])
+    );
+    let bytes = CborValue::Bytes((0..=255).collect());
+    let json = cbor_to_json(&BinaryDialect, bytes.clone());
+    assert_eq!(json_to_cbor_binary(json), bytes);
+}
+
+#[test]
+fn a_map_with_other_keys_is_not_binary() {
+    for value in [
+        json!({ "$binary": "AAEC", "x": 1 }),
+        json!({ "$binary": 5 }),
+        json!({ "$binary": "not base64!" }),
+        json!({ "$binary": "AAE" }),
+    ] {
+        assert!(
+            matches!(json_to_cbor_binary(value.clone()), CborValue::Map(_)),
+            "{value}"
+        );
+    }
+    // The plain reading never takes a `$binary` map for bytes.
+    assert!(matches!(
+        json_to_cbor(json!({ "$binary": "AAEC" })),
+        CborValue::Map(_)
+    ));
 }
 
 // hex_encode

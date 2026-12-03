@@ -2,6 +2,7 @@ mod abort_on_drop;
 pub(crate) mod augment_passes;
 pub(crate) mod augment_scheduler;
 mod augmented;
+pub(crate) mod binary;
 mod builder;
 mod derive;
 mod detail_state;

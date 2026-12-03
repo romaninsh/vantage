@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.20.0 — 2026-12-03
+
+- YAML `type: binary`: a column of bytes (`BYTEA` on PostgreSQL, `BLOB` on SQLite), read and written as CBOR bytes. NULL reads as NULL. Text written to it is refused as an invalid value, "`content`: expected bytes, got …", not stored as its UTF-8. `type: bytes` is still a byte count.
+- SQLite and PostgreSQL vistas advertise `Capability::Binary`. MySQL binary is not enabled yet: its vistas don't advertise it until its binary tests have run.
+- A refused value in a typed-write error is cut to 32 characters.
+- A list, a window and the previewed SELECT leave binary columns out of the query, so listing rows reads no blob; a get of one row reads them. Requires vantage-vista 3.5.0.
+
 ## 0.19.0 — 2026-12-03
 
 - Rule scripts take `or(a, b, …)` and `and(a, b, …)` (1 to 8 arguments, or an array), returning a parenthesised condition: `or(t.ref("assignees").where("user_id", session.uid).exists(), t.where("name", "public"))`. Each argument is checked to be a condition while the rule loads, so `or(a, true)` and an empty array fail the load.

@@ -1,6 +1,6 @@
 [package]
 name = "vantage-memory"
-version = "5.1.1"
+version = "5.3.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["Romans Malinovskis <me@nearly.guru>"]
@@ -16,7 +16,7 @@ vantage-types = { version = "1.0.0", path = "../vantage-types" }
 vantage-expressions = { version = "1.2.0", path = "../vantage-expressions" }
 vantage-dataset = { version = "2.0.0", path = "../vantage-dataset" }
 vantage-table = { version = "6.0.0", path = "../vantage-table" }
-vantage-vista = { version = "3.2.0", path = "../vantage-vista" }
+vantage-vista = { version = "3.5.0", path = "../vantage-vista" }
 ciborium = { version = "0.2", features = ["std"] }
 indexmap = { version = "2", features = ["serde"] }
 parking_lot = "0.12"
@@ -40,7 +40,7 @@ rhai = ["vantage-vista/rhai", "dep:vantage-rhai"]
 [dev-dependencies]
 vantage-table = { version = "6.0.0", path = "../vantage-table", features = ["rhai"] }
 vantage-dataset = { version = "2.0.0", path = "../vantage-dataset", features = ["contract"] }
-vantage-vista = { version = "3.2.0", path = "../vantage-vista", features = ["contract"] }
+vantage-vista = { version = "3.5.0", path = "../vantage-vista", features = ["contract"] }
 vantage-rhai = { version = "1.5.0", path = "../vantage-rhai" }
 tokio = { version = "1", features = ["full"] }
 vantage-diorama = { version = "2.0.0", path = "../vantage-diorama" }

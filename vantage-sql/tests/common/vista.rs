@@ -3,7 +3,7 @@
 //! derivations over a client/orders pair (`vista/client_orders.rs`).
 //!
 //! A backend's `vista` module imports `vantage_dataset::prelude::*` and
-//! `vantage_vista::VistaFactory`, and defines `TestResult` and four fixtures, each
+//! `vantage_vista::VistaFactory`, and defines `TestResult` and five fixtures, each
 //! taking a `suffix` that keeps tests apart where the database is shared:
 //!
 //! - `async fn product(suffix: &str) -> (DB, Table<DB, EmptyEntity>)`: a
@@ -17,11 +17,17 @@
 //!   `vista/nested_writes.rs`), returning its name;
 //! - `async fn reserved_words(suffix: &str) -> (DB, String)`: a table with
 //!   a text `id` and a boolean column `default`, holding `on` (true) and
-//!   `off` (false), returning its name.
+//!   `off` (false), returning its name;
+//! - `async fn binary_files(suffix: &str) -> (DB, String)`: an empty table
+//!   with a text `id` and `name` and a nullable byte column `content`
+//!   (`vista/binary.rs`), returning its name.
 //!
 //! It then invokes `vista_tests!(SpecType, "block")`, `block` being the
 //! dialect's YAML driver key.
 
+#[macro_use]
+#[path = "vista/binary.rs"]
+mod binary;
 #[macro_use]
 #[path = "vista/client_orders.rs"]
 mod client_orders;
@@ -44,6 +50,7 @@ mod typed_writes;
 macro_rules! vista_tests {
     ($spec:ty, $block:literal) => {
         vista_product_tests!($block);
+        vista_binary_tests!($block);
         vista_client_orders_tests!($spec, $block);
         vista_typed_writes_tests!($block);
         vista_nested_writes_tests!($block);

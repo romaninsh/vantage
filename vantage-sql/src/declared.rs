@@ -5,7 +5,8 @@
 //! the two can't drift apart.
 //!
 //! YAML `bytes` is an integer byte count (rendered as "1.5 KB"), as on
-//! SurrealDB; binary columns are a Rust-only `Vec<u8>` declaration.
+//! SurrealDB; `binary` holds the bytes themselves (`BYTEA`, `BLOB`) and
+//! takes only CBOR bytes: text is refused, not stored as its UTF-8.
 //!
 //! A written value is typed through the dialect's own type system: the
 //! type's lenient decode (`coerce_cbor`), then `AnyX::new`, so the binder
@@ -36,9 +37,9 @@ macro_rules! sql_declared_types {
                 ["datetime"] => chrono::NaiveDateTime as "datetime",
                 ["timestamp"] => chrono::DateTime<chrono::Utc> as "timestamp",
                 ["json"] => serde_json::Value as "json",
+                ["binary"] => Vec<u8> as "binary",
             }
             rust {
-                Vec<u8> as "binary",
                 i32 as "int", i16 as "int", i8 as "int",
                 u32 as "int", u16 as "int", u8 as "int",
                 f32 as "float",
@@ -159,11 +160,20 @@ pub(crate) fn is_absent(value: &CborValue) -> bool {
 }
 
 pub(crate) fn invalid(column: &str, expected: &str, value: &str) -> VantageError {
-    error!(
-        format!("`{column}`: {value} doesn't fit type `{expected}`"),
-        column = column,
-        expected = expected,
-        value = value
-    )
-    .mark_invalid_value()
+    // Cut as SQLite's `describe_cbor` cuts text, so a refused value (a whole
+    // file's text, say) doesn't fill the error.
+    const MAX_TEXT: usize = 32;
+    let cut;
+    let value = match value.chars().nth(MAX_TEXT) {
+        None => value,
+        Some(_) => {
+            cut = format!("{}…", value.chars().take(MAX_TEXT).collect::<String>());
+            cut.as_str()
+        }
+    };
+    let message = match expected {
+        "binary" => format!("`{column}`: expected bytes, got {value}"),
+        _ => format!("`{column}`: {value} doesn't fit type `{expected}`"),
+    };
+    error!(message, column = column, expected = expected, value = value).mark_invalid_value()
 }

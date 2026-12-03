@@ -45,6 +45,29 @@ async fn store_writes_reach_an_unfiltered_watch() {
     assert!(matches!(next(&mut w).await, VistaChange::Deleted { id } if id == "a"));
 }
 
+/// A change carries no binary cells, as a list doesn't.
+#[tokio::test]
+async fn a_watch_leaves_binary_columns_out() {
+    let store = MemoryStore::new();
+    let v = MemoryVistaFactory::new(store.clone())
+        .from_yaml(
+            "name: f\nid_column: id\ncolumns:\n  id: { type: string, flags: [id] }\n  \
+             status: { type: string }\n  content: { type: binary }\n",
+        )
+        .unwrap();
+    let mut w = v.watch().await.unwrap();
+    let mut row = status("Open");
+    row.insert("content".to_string(), CborValue::Bytes(vec![1]));
+    store.table("f").upsert("a", row);
+    match next(&mut w).await {
+        VistaChange::Inserted { value, .. } => {
+            assert_eq!(value.get("status"), Some(&text("Open")));
+            assert!(!value.contains_key("content"), "{value:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn a_filtered_watch_sees_rows_enter_stay_and_leave() {
     let store = MemoryStore::new();

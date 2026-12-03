@@ -7,6 +7,8 @@
 //! backend overrides only the hooks where it differs. JSON to CBOR needs no
 //! dialect: [`json_to_cbor`] is total and lossless.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use ciborium::Value as CborValue;
 use serde_json::Value as JsonValue;
 
@@ -91,6 +93,58 @@ impl CborDialect for PresentationDialect {
             (37, CborValue::Bytes(b)) => JsonValue::String(hex_encode(&b)),
             (_, inner) => cbor_to_json(self, inner),
         }
+    }
+}
+
+/// The key of the JSON form of bytes: `{ "$binary": "<base64>" }`.
+const BINARY_KEY: &str = "$binary";
+
+/// [`PresentationDialect`] with bytes as `{ "$binary": "<base64>" }`
+/// (standard alphabet, padded), the form fixtures and data scripts carry
+/// bytes in: a bare string can't be told from text.
+/// [`json_to_cbor_binary`] reads it back.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BinaryDialect;
+
+impl CborDialect for BinaryDialect {
+    fn tag_to_json(&self, tag: u64, inner: CborValue) -> JsonValue {
+        PresentationDialect.tag_to_json(tag, inner)
+    }
+
+    fn bytes_to_json(&self, bytes: Vec<u8>) -> JsonValue {
+        let mut obj = serde_json::Map::with_capacity(1);
+        obj.insert(
+            BINARY_KEY.to_string(),
+            JsonValue::String(STANDARD.encode(bytes)),
+        );
+        JsonValue::Object(obj)
+    }
+}
+
+/// [`json_to_cbor`], reading `{ "$binary": "<base64>" }` as bytes. A map
+/// with any other key, or whose value isn't padded standard base64, stays a
+/// map.
+pub fn json_to_cbor_binary(value: JsonValue) -> CborValue {
+    match value {
+        JsonValue::Object(map) => match binary_bytes(&map) {
+            Some(bytes) => CborValue::Bytes(bytes),
+            None => CborValue::Map(
+                map.into_iter()
+                    .map(|(k, v)| (CborValue::Text(k), json_to_cbor_binary(v)))
+                    .collect(),
+            ),
+        },
+        JsonValue::Array(arr) => {
+            CborValue::Array(arr.into_iter().map(json_to_cbor_binary).collect())
+        }
+        other => json_to_cbor(other),
+    }
+}
+
+fn binary_bytes(map: &serde_json::Map<String, JsonValue>) -> Option<Vec<u8>> {
+    match (map.len(), map.get(BINARY_KEY)) {
+        (1, Some(JsonValue::String(encoded))) => STANDARD.decode(encoded).ok(),
+        _ => None,
     }
 }
 
