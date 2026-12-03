@@ -179,13 +179,16 @@ async fn an_eager_start_sorts_a_refused_order_locally() -> Result<()> {
     Ok(())
 }
 
+/// The sort each window query carried, in order.
+type WindowSorts = Arc<Mutex<Vec<Option<(String, SortDirection)>>>>;
+
 /// Opening a sorted view over a fresh Dio, shaped the way a server opens a
 /// collection (a paged loader with an eager start and a `max_age` refresher,
 /// the view sorted by the entity's default sort), reads the master once, and
 /// that one window already carries the sort.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_open_issues_one_window_query_with_its_sort() -> Result<()> {
-    let windows: Arc<Mutex<Vec<Option<(String, SortDirection)>>>> = Arc::default();
+    let windows: WindowSorts = Arc::default();
     let seen = windows.clone();
     let loader = Loader::paged(move |cx, range, query, sink| {
         seen.lock().unwrap().push(query.order.clone());
