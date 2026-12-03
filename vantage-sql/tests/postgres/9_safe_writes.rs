@@ -82,23 +82,23 @@ async fn patch_through_is_not_true_rule_on_postgres() {
 
     let mut patch = vantage_types::Record::new();
     patch.insert("name".to_string(), AnyPostgresType::new("new".to_string()));
-    table.patch_value(&"a".to_string(), &patch).await.unwrap();
+    table.patch_value("a".to_string(), &patch).await.unwrap();
 
     let mut patch = vantage_types::Record::new();
     patch.insert(
         "is_template".to_string(),
         AnyPostgresType::untyped(ciborium::Value::Bool(false)),
     );
-    table.patch_value(&"a".to_string(), &patch).await.unwrap();
+    table.patch_value("a".to_string(), &patch).await.unwrap();
 
     // A NULL in the stored row reads back untyped.
     let mut patch = vantage_types::Record::new();
     patch.insert("name".to_string(), AnyPostgresType::new("new".to_string()));
-    table.patch_value(&"b".to_string(), &patch).await.unwrap();
+    table.patch_value("b".to_string(), &patch).await.unwrap();
 
     let mut out = vantage_types::Record::new();
     out.insert("is_template".to_string(), AnyPostgresType::new(true));
-    let err = table.patch_value(&"a".to_string(), &out).await.unwrap_err();
+    let err = table.patch_value("a".to_string(), &out).await.unwrap_err();
     assert!(format!("{err:?}").contains("set"), "{err:?}");
 
     // An untyped NULL, as a vista record carries it.
@@ -107,10 +107,10 @@ async fn patch_through_is_not_true_rule_on_postgres() {
         "is_template".to_string(),
         AnyPostgresType::untyped(ciborium::Value::Null),
     );
-    table.patch_value(&"a".to_string(), &patch).await.unwrap();
+    table.patch_value("a".to_string(), &patch).await.unwrap();
 
     // A column the record leaves out reads as NULL.
     let mut row = vantage_types::Record::new();
     row.insert("name".to_string(), AnyPostgresType::new("c".to_string()));
-    table.insert_value(&"c".to_string(), &row).await.unwrap();
+    table.insert_value("c".to_string(), &row).await.unwrap();
 }
