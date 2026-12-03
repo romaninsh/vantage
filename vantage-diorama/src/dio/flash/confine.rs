@@ -19,7 +19,7 @@ use ciborium::Value as CborValue;
 use indexmap::IndexMap;
 use vantage_core::{Result, VantageError, error};
 use vantage_types::Record;
-use vantage_vista::{FilterOp, VistaMetadata, VistaQuery};
+use vantage_vista::{ColumnFamily, FilterOp, VistaMetadata, VistaQuery};
 
 use crate::dio::DioInner;
 
@@ -80,9 +80,34 @@ impl<'a> SetRule<'a> {
     }
 
     /// Whether `row` is in the set. A clause the evaluator can't judge (a
-    /// native condition) is an error, never a pass.
+    /// native condition) is an error, never a pass. So is a condition on a
+    /// binary column the row doesn't carry: held rows come without their
+    /// bytes, and an absent cell would read as NULL.
     pub(crate) fn admits(&self, row: &Record<CborValue>) -> Result<bool> {
+        if let Some(column) = self.unjudged_binary(row) {
+            return Err(error!(
+                format!(
+                    "a write can't be kept inside this set: its condition on binary column `{column}` can't be judged on a row held without its bytes"
+                ),
+                table = self.table,
+                column = column
+            )
+            .mark_unsupported());
+        }
         self.query.matches(row, self.metadata)
+    }
+
+    /// A binary column a condition of the set names that `row` doesn't carry.
+    fn unjudged_binary<'r>(&'r self, row: &Record<CborValue>) -> Option<&'r str> {
+        self.query
+            .conditions
+            .iter()
+            .map(|c| c.column.as_str())
+            .find(|column| {
+                !row.contains_key(*column)
+                    && self.metadata.columns.get(*column).and_then(|c| c.family())
+                        == Some(ColumnFamily::Binary)
+            })
     }
 
     /// The set's equality conditions on flat cells, as record invariants. A

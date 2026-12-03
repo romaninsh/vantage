@@ -81,3 +81,25 @@ async fn a_facade_get_reads_the_bytes_and_caches_none() -> Result<()> {
     assert_eq!(got.get("content"), Some(&bytes()));
     assert_cache_binary_free(&table).await
 }
+
+/// A write narrowed by a condition on a binary column is refused: the held
+/// row comes without its bytes, so `content is null` would admit `f1`, which
+/// holds some.
+#[tokio::test]
+async fn a_write_narrowed_on_a_binary_column_is_refused() -> Result<()> {
+    use vantage_dataset::traits::WritableValueSet as _;
+    use vantage_vista::FilterOp;
+
+    let (dio, _) = files().await?;
+    let mut without_content = dio.cached();
+    without_content.add_condition("content", FilterOp::Is, CborValue::Null)?;
+    let patch: Record<CborValue> = [("name".to_string(), CborValue::Text("b.bin".into()))]
+        .into_iter()
+        .collect();
+    let err = without_content
+        .patch_value("f1", &patch)
+        .await
+        .expect_err("refused");
+    assert!(err.to_string().contains("binary column `content`"), "{err}");
+    Ok(())
+}

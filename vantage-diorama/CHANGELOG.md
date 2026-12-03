@@ -3,6 +3,7 @@
 ## 2.2.4 — 2026-12-03
 
 - A Dio's cache never holds binary cells (columns of `ColumnFamily::Binary`): rows read from the master by id are stripped before they are cached or announced, and every cache write drops them. A record view and a facade `get` read a row's binary columns from the master for that row and don't store them. A list, a window and a grid leave them out. Requires vantage-vista 3.5.0.
+- A write through a set narrowed by a condition on a binary column is refused (unsupported): the held row has no bytes to judge, and an absent cell would read as NULL.
 
 ## 2.2.2 — 2026-11-28
 
