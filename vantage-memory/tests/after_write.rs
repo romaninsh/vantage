@@ -54,14 +54,25 @@ fn hook_sees_insert_patch_delete() {
     );
 }
 
-#[test]
-fn hook_error_comes_back_from_insert() {
+/// From the store, and through a Vista, where the row is already stored when
+/// the hook fails: the hook's error comes back, not `Existed`.
+#[tokio::test]
+async fn hook_error_comes_back_from_insert() {
     let store = MemoryStore::new();
     let t = store.table("loan");
     store.set_after_write(vec![Arc::new(|_, _, _, _| {
         Err(vantage_core::error!("ensure failed"))
     })]);
     let e = t.insert(row(&[("n", "x")])).unwrap_err();
+    assert!(e.to_string().contains("ensure failed"), "{e}");
+
+    let loan = MemoryVistaFactory::new(store.clone())
+        .from_yaml(LOAN)
+        .unwrap();
+    let e = loan
+        .insert_value("v", &row(&[("n", "y")]))
+        .await
+        .unwrap_err();
     assert!(e.to_string().contains("ensure failed"), "{e}");
 }
 

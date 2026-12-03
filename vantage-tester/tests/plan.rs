@@ -400,6 +400,16 @@ fn db_without_do_is_refused() {
     .unwrap_err()
     .to_string();
     assert!(e.contains("this step has no `do`"), "{e}");
+
+    // A what-if's first step inherits `do` from the step it replaces; when
+    // that step has none, its `db:` has nothing to fire on.
+    let e = plan_yaml(
+        "scenarios:\n  main:\n    steps:\n      - { step: look, what_if: [loud] }\n  \
+         loud:\n    steps:\n      - { step: look, db: 'on_write(x, |r| r)' }\n",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("this step has no `do`"), "{e}");
 }
 
 #[test]

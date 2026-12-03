@@ -82,7 +82,7 @@ impl MemoryTable {
     }
 
     fn duplicate(&self, id: &str) -> vantage_core::VantageError {
-        vantage_core::error!("Row already exists", table = self.name, id = id)
+        vantage_core::error!("Row already exists", table = self.name, id = id).mark_conflict()
     }
 
     /// Insert a new row. The id comes from the id column when supplied,

@@ -34,11 +34,13 @@ impl MemoryDB {
             .await?
         {
             Ok(stored) => Ok(Inserted::Created(self.returned(table, id, stored).await?)),
-            // Lost a race to another writer: take whatever it stored.
-            Err(e) => match self.row_in_set(table, id).await? {
+            // Lost a race to another writer: take whatever it stored. Any
+            // other refusal, such as an after-write hook's, is the caller's.
+            Err(e) if e.is_conflict() => match self.row_in_set(table, id).await? {
                 Some(existing) => Ok(Inserted::Existed(from_cbor_record(&existing))),
                 None => Err(e),
             },
+            Err(e) => Err(e),
         }
     }
 

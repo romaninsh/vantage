@@ -138,6 +138,15 @@ impl Builder<'_> {
                     step = step.step
                 ));
             }
+            // A what-if's first step may take `db:` before it inherits `do`;
+            // with no `do` to inherit, its callbacks would never run.
+            if resolved.db.is_some() && resolved.do_.is_none() {
+                return Err(error!(
+                    "`db:` callbacks fire on the writes of the step's `do`; this step has no `do`",
+                    scenario = name,
+                    step = step.step
+                ));
+            }
             let mut what_ifs = Vec::new();
             match &step.what_if {
                 None => {}
