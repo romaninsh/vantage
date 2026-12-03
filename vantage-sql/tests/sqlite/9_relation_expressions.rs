@@ -20,6 +20,8 @@ fn quote(name: &str) -> String {
 
 const TEXT: &str = "TEXT";
 
+const AUTO_ID: &str = "INTEGER PRIMARY KEY";
+
 fn insert_ignore(table: &str, values: &str) -> String {
     format!("INSERT OR IGNORE INTO {table} VALUES {values}")
 }
@@ -30,6 +32,16 @@ fn link_id() -> Expression<AnySqliteType> {
 
 expression_ids_tests!(SqliteDB, AnySqliteType);
 relation_aggregates_tests!(SqliteDB, AnySqliteType);
+relation_rules_or_tests!(
+    SqliteDB,
+    AnySqliteType,
+    vantage_sql::sqlite::vista::register_rule_conditions
+);
+relation_rule_inserts_tests!(
+    SqliteDB,
+    AnySqliteType,
+    vantage_sql::sqlite::vista::register_rule_conditions
+);
 rhai_concat_tests!(
     SqliteDB,
     AnySqliteType,

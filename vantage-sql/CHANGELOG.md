@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.0 — 2026-12-03
+
+- Rule scripts take `or(a, b, …)` and `and(a, b, …)` (1 to 8 arguments, or an array), returning a parenthesised condition: `or(t.ref("assignees").where("user_id", session.uid).exists(), t.where("name", "public"))`. Each argument is checked to be a condition while the rule loads, so `or(a, true)` and an empty array fail the load.
+- A relation's `where` takes `in`: `t.ref("members").where("role", "in", ["admin", "owner"])`. An empty list matches nothing.
+- `t.where(column, value)` and `t.where(column, op, value)` (`eq`, `is`, `is_not`, `in`) on the row inside a rule closure, for use in `or()` / `and()`.
+- An insert into a table whose rule reads a relation is checked against the stored row at commit, so a block can insert the row and its link in either order. Outside a transaction the insert runs in its own and is rolled back when the row doesn't fit. A refusal is the usual `outside_set` conflict. Patches and tables without a relation rule are still checked before the write.
+- `register_relations` requires `T::Condition: Into<Expression<T::Value>>`; the SQLite, PostgreSQL and MySQL condition types all have it. Requires vantage-vista 3.4.0.
+
 ## 0.18.6 — 2026-11-28
 
 - A vista condition quotes its column for every operator, so `where("default", true)` on a column named after a keyword no longer fails on PostgreSQL, MySQL and SQLite. Before, only `like` quoted it.

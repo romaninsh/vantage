@@ -3,29 +3,36 @@
 //! errors they raise.
 
 use std::fmt::Debug;
+use std::future::Future;
 
 use vantage_core::{Result, VantageError, error};
 use vantage_dataset::Inserted;
 use vantage_table::table::Table;
 use vantage_table::traits::table_source::TableSource;
-use vantage_types::{Entity, Record};
+use vantage_types::{EmptyEntity, Entity, Record};
+use vantage_vista::Transaction;
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use vantage_expressions::{Expression, Expressive, expr_any};
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use crate::primitives::identifier::{Identifier, ident};
-use crate::set_writes::{SetWrites, covers_record, find_by_record, id_exists_anywhere, row_in_set};
+use crate::set_writes::{
+    SetWrites, conditions_read_relations, covers_record, find_by_record, id_exists_anywhere,
+    row_in_set, row_stored_in_set,
+};
 
 /// Checks before an insert of `id`. `Some(row)` when the set already holds
 /// `id`: the insert is a no-op that reports the stored row as `Existed`. On a conditioned
 /// table, an id held by a row outside the set, or a record that would not
-/// belong to the set, is a Conflict.
+/// belong to the set, is a Conflict; the latter waits for the commit when
+/// `check` says so.
 pub(crate) async fn guard_insert<T, E>(
     db: &T,
     table: &Table<T, E>,
     id: &T::Id,
     record: &Record<T::Value>,
+    check: &InsertCheck,
 ) -> Result<Option<Record<T::Value>>>
 where
     T: SetWrites,
@@ -38,9 +45,119 @@ where
         if id_exists_anywhere(db, table, id).await? {
             return Err(held_outside(table, id));
         }
-        require_fits(db, table, id, record).await?;
+        if !check.at_commit() {
+            require_fits(db, table, id, record).await?;
+        }
     }
     Ok(None)
+}
+
+/// When an insert is checked against the table's conditions, decided once
+/// per insert.
+pub(crate) enum InsertCheck {
+    /// Before the write, against the record.
+    Before,
+    /// At the commit of this transaction, against the stored row: the
+    /// conditions read related rows ([`conditions_read_relations`]), which
+    /// may be written after the new one.
+    AtCommit(Transaction),
+    /// As `AtCommit`, but `db` isn't in a transaction: the insert runs in
+    /// one of its own ([`in_own_transaction`]), checked right after the
+    /// write and rolled back if it doesn't fit.
+    OwnTransaction,
+}
+
+impl InsertCheck {
+    pub(crate) fn of<T, E>(db: &T, table: &Table<T, E>) -> Self
+    where
+        T: SetWrites,
+        E: Entity<T::Value>,
+    {
+        if !conditions_read_relations(table) {
+            return Self::Before;
+        }
+        match db.transaction() {
+            Some(tx) => Self::AtCommit(tx),
+            None => Self::OwnTransaction,
+        }
+    }
+
+    pub(crate) fn at_commit(&self) -> bool {
+        matches!(self, Self::AtCommit(_))
+    }
+
+    pub(crate) fn own_transaction(&self) -> bool {
+        matches!(self, Self::OwnTransaction)
+    }
+}
+
+/// `write` on `db` in a new transaction, committed on `Ok` (which runs the
+/// checks it queued) and rolled back on `Err`.
+pub(crate) async fn in_own_transaction<T, E, R, F, Fut>(
+    db: &T,
+    table: &Table<T, E>,
+    write: F,
+) -> Result<R>
+where
+    T: SetWrites,
+    E: Entity<T::Value>,
+    F: FnOnce(T, Table<T, E>) -> Fut,
+    Fut: Future<Output = Result<R>>,
+{
+    let tx = Transaction::new();
+    let joined = db.join_transaction(&tx)?;
+    let table = table.with_data_source(joined.clone());
+    match write(joined, table).await {
+        Ok(out) => {
+            tx.commit().await?;
+            Ok(out)
+        }
+        Err(err) => {
+            tx.rollback().await?;
+            Err(err)
+        }
+    }
+}
+
+/// After an insert of `id` checked at commit: queue the check that the
+/// stored row is in the set. A refusal is [`not_in_set`].
+pub(crate) fn check_at_commit<T, E>(check: &InsertCheck, db: &T, table: &Table<T, E>, id: &str)
+where
+    T: SetWrites + 'static,
+    E: Entity<T::Value>,
+{
+    let InsertCheck::AtCommit(tx) = check else {
+        return;
+    };
+    let (db, id) = (db.clone(), id.to_string());
+    let table = table.clone().into_entity::<EmptyEntity>();
+    tx.defer_check(Box::pin(async move {
+        if row_stored_in_set(&db, &table, &id).await? {
+            Ok(())
+        } else {
+            Err(not_in_set(&table, &id))
+        }
+    }));
+}
+
+/// The row an insert of `id` wrote, read back: through the set, or past it
+/// when the row is checked at commit and its related rows may not be there
+/// yet.
+pub(crate) async fn read_inserted<T, E>(
+    check: &InsertCheck,
+    db: &T,
+    table: &Table<T, E>,
+    id: &str,
+) -> Result<Option<Record<T::Value>>>
+where
+    T: SetWrites,
+    E: Entity<T::Value>,
+{
+    if check.at_commit() {
+        db.stored_row(table, id).await
+    } else {
+        db.get_table_value(table, &id.to_string()).await
+    }
 }
 
 /// Settle a failed insert of `id`. Another writer may have taken the id
@@ -216,8 +333,27 @@ where
 }
 
 /// Check before an insert whose id the database generates: the record must
-/// belong to the set (Conflict otherwise).
+/// belong to the set (Conflict otherwise), now or at commit as `check` says.
 pub(crate) async fn guard_new_row<T, E>(
+    db: &T,
+    table: &Table<T, E>,
+    record: &Record<T::Value>,
+    check: &InsertCheck,
+) -> Result<()>
+where
+    T: SetWrites,
+    E: Entity<T::Value>,
+{
+    if check.at_commit() {
+        return Ok(());
+    }
+    new_row_fits(db, table, record).await
+}
+
+/// The record for a generated id must belong to the set, checked now
+/// whatever its conditions read: MySQL finds the row of an id expression by
+/// its values, through the set, so it can't be checked at commit.
+pub(crate) async fn new_row_fits<T, E>(
     db: &T,
     table: &Table<T, E>,
     record: &Record<T::Value>,

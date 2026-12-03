@@ -48,6 +48,7 @@ struct State {
     /// Kept past `finish`: a failed block still reports them.
     unprotected: IndexSet<String>,
     deferred: Vec<Deferred>,
+    checks: Vec<BoxFuture<'static, Result<()>>>,
 }
 
 /// What `finish` takes out of the state.
@@ -134,6 +135,15 @@ impl Transaction {
         self.state().deferred.push(after);
     }
 
+    /// Run before commit, in order, while the transaction is still open, so
+    /// the check reads what the transaction wrote: a new row against a rule
+    /// over rows written after it. The first failure rolls every participant
+    /// back and is what [`commit`](Self::commit) returns. Dropped on
+    /// rollback.
+    pub fn defer_check(&self, check: BoxFuture<'static, Result<()>>) {
+        self.state().checks.push(check);
+    }
+
     /// Record a table written through this transaction (the written-tables report).
     pub fn note_written(&self, table: &str) {
         self.state().written.insert(table.to_string());
@@ -183,13 +193,16 @@ impl Transaction {
         Ok(())
     }
 
-    /// Commits participants in join order. On the first failure the rest are
-    /// rolled back and the error returned; the ones already committed stay
-    /// committed, and the error names their tables
+    /// Runs the [checks](Self::defer_check), then commits participants in
+    /// join order. A failed check rolls everything back and is returned. On
+    /// the first failed commit the rest are rolled back and the error
+    /// returned; the ones already committed stay committed, and the error
+    /// names their tables
     /// ([`committed_before_failure`](Self::committed_before_failure)).
     /// Deferred closures run only after a full success, and their failures
     /// are logged, not returned.
     pub async fn commit(&self) -> Result<Committed> {
+        self.run_deferred_checks().await?;
         let Taken {
             participants,
             deferred,
@@ -233,12 +246,34 @@ impl Transaction {
         Ok(())
     }
 
+    /// Run the queued [checks](Self::defer_check) now, also those a check
+    /// itself adds, without committing: for a caller that judges the writes
+    /// and then rolls back, such as an access test. A failed check rolls the
+    /// transaction back, so a later `commit` can't land what it refused, and
+    /// is returned.
+    pub async fn run_deferred_checks(&self) -> Result<()> {
+        self.check_open()?;
+        loop {
+            let checks = std::mem::take(&mut self.state().checks);
+            if checks.is_empty() {
+                return Ok(());
+            }
+            for check in checks {
+                if let Err(err) = check.await {
+                    self.rollback().await?;
+                    return Err(err);
+                }
+            }
+        }
+    }
+
     fn finish(&self) -> Result<Taken> {
         let mut state = self.state();
         if self.0.finished.swap(true, Ordering::SeqCst) {
             return Err(error!("transaction finished"));
         }
         state.typed.clear();
+        state.checks.clear();
         Ok(Taken {
             participants: std::mem::take(&mut state.ordered),
             deferred: std::mem::take(&mut state.deferred),

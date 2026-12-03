@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.4.0 — 2026-12-03
+
+- `Transaction::defer_check(future)` queues a check to run before the transaction commits; `Transaction::run_deferred_checks()` runs the queue, including checks a check adds.
+- `commit` runs the queued checks first, while the transaction is still open. The first failure rolls every participant back and is returned. `rollback` drops the queue.
+
 ## 3.3.0 — 2026-11-28
 
 - A write through a `Vista` that fails because it falls outside the set (the error carries `outside_set` anywhere in its source chain) is re-raised naming the vista: the same kind and message, with the `outside_set` and `table` context set to the vista's name, and the original error as its source. A vista built from a spec named `todo` over a table `project_task` reports `todo`.
