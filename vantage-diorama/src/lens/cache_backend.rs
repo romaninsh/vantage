@@ -157,3 +157,31 @@ pub trait CacheTable: Send + Sync + 'static {
         &self,
     ) -> Result<IndexMap<String, (Record<CborValue>, CacheStatus)>>;
 }
+
+/// The count and meta methods of a [`CacheTable`] wrapping `self.$inner`,
+/// passed straight through. Written in the form `#[async_trait]` gives an
+/// `async fn`, since the attribute runs before this macro expands.
+macro_rules! forward_cache_meta {
+    ($inner:ident) => {
+        forward_cache_meta!(@fn $inner, count() -> Result<i64>);
+        forward_cache_meta!(@fn $inner, meta_total() -> Result<Option<u64>>);
+        forward_cache_meta!(@fn $inner, set_meta_total(total: u64) -> Result<()>);
+        forward_cache_meta!(@fn $inner, meta_refreshed_at() -> Result<Option<std::time::SystemTime>>);
+        forward_cache_meta!(@fn $inner, set_meta_refreshed_at(at: std::time::SystemTime) -> Result<()>);
+        forward_cache_meta!(@fn $inner, meta_copied_at() -> Result<Option<std::time::SystemTime>>);
+        forward_cache_meta!(@fn $inner, set_meta_copied_at(at: std::time::SystemTime) -> Result<()>);
+    };
+    (@fn $inner:ident, $name:ident($($arg:ident: $ty:ty),*) -> $out:ty) => {
+        fn $name<'life0, 'async_trait>(
+            &'life0 self,
+            $($arg: $ty),*
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = $out> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            self.$inner.$name($($arg),*)
+        }
+    };
+}
+pub(crate) use forward_cache_meta;

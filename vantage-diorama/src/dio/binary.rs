@@ -5,7 +5,6 @@
 //! for that row, and never stored.
 
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use async_trait::async_trait;
 use ciborium::Value as CborValue;
@@ -16,6 +15,7 @@ use vantage_types::Record;
 use vantage_vista::{ColumnFamily, Vista};
 
 use super::DioInner;
+use crate::lens::cache_backend::forward_cache_meta;
 use crate::lens::{CacheStatus, CacheTable};
 
 /// The binary columns of `master`.
@@ -127,33 +127,7 @@ impl CacheTable for BinaryFreeCache {
         self.inner.clear().await
     }
 
-    async fn count(&self) -> Result<i64> {
-        self.inner.count().await
-    }
-
-    async fn meta_total(&self) -> Result<Option<u64>> {
-        self.inner.meta_total().await
-    }
-
-    async fn set_meta_total(&self, total: u64) -> Result<()> {
-        self.inner.set_meta_total(total).await
-    }
-
-    async fn meta_refreshed_at(&self) -> Result<Option<SystemTime>> {
-        self.inner.meta_refreshed_at().await
-    }
-
-    async fn set_meta_refreshed_at(&self, at: SystemTime) -> Result<()> {
-        self.inner.set_meta_refreshed_at(at).await
-    }
-
-    async fn meta_copied_at(&self) -> Result<Option<SystemTime>> {
-        self.inner.meta_copied_at().await
-    }
-
-    async fn set_meta_copied_at(&self, at: SystemTime) -> Result<()> {
-        self.inner.set_meta_copied_at(at).await
-    }
+    forward_cache_meta!(inner);
 
     async fn get_value_with_status(
         &self,
