@@ -1,5 +1,5 @@
-//! The `api.insert.body` template: a Rhai expression compiled once and
-//! evaluated per request.
+//! The `api.insert.body` template: a Rhai script whose last expression is
+//! the request, compiled once with the table and evaluated per request.
 
 #[cfg(feature = "rhai")]
 mod enabled {
@@ -225,9 +225,20 @@ mod enabled {
             // A template has no business writing to the process's stdout.
             engine.on_print(|_| {});
             engine.on_debug(|_, _, _| {});
-            let ast = engine
-                .compile_expression(source)
-                .map_err(|e| error!("api.insert.body does not compile", reason = e.to_string()))?;
+            // Statements are allowed; the last expression is the request.
+            let ast = engine.compile(source).map_err(|e| {
+                let line = e.1.line().unwrap_or(1);
+                let text = source.lines().nth(line - 1).unwrap_or_default().trim();
+                error!(
+                    "api.insert.body does not compile",
+                    reason = e.0.to_string(),
+                    at = format!(
+                        "line {line}, position {}",
+                        e.1.position().unwrap_or_default()
+                    ),
+                    source = text.to_string()
+                )
+            })?;
             Ok(Self {
                 engine: Arc::new(engine),
                 ast: Arc::new(ast),
@@ -270,6 +281,11 @@ mod enabled {
                 .engine
                 .eval_ast_with_scope(&mut scope, &self.ast)
                 .map_err(to_scope_err)?;
+            if out.is_unit() {
+                return Err(error!(
+                    "api.insert.body ends in a statement, not the request; drop the trailing `;`"
+                ));
+            }
             from_dynamic(&out).map_err(to_scope_err)
         }
     }

@@ -5682,7 +5682,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-api-client"
-version = "3.0.1"
+version = "3.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5698,6 +5698,7 @@ dependencies = [
  "serde_yaml_ng",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "urlencoding",
  "uuid",
  "vantage-api-pool",
@@ -5856,7 +5857,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-diorama"
-version = "2.2.2"
+version = "2.2.3"
 dependencies = [
  "async-trait",
  "chrono",
