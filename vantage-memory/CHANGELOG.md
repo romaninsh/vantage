@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.3.0 — 2026-12-03
+
+- A memory Vista advertises `Capability::Binary`. A binary column (`binary`, `bytea`, `blob`, `Vec<u8>`, as `Column::family` reads it) keeps CBOR bytes as given; NULL and `""` store NULL; any other value is refused as an invalid value, "`content`: expected bytes". Requires vantage-vista 3.5.0.
+
 ## 5.2.0 — 2026-12-03
 
 - After-write hooks: `MemoryStore::set_after_write(Vec<AfterWrite>)` and `clear_after_write()`. A hook is `Fn(&MemoryStore, table, id, Option<&Record>)`, fired after `insert`, `insert_as`, `replace`, `upsert` (when it changed a row), `patch` (the merged row) and `delete` (`None`), in order, stopping at the first error. Hooks fire after the table lock is released, so a hook may read or write any table.

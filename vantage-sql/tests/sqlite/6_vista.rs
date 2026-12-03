@@ -96,6 +96,15 @@ async fn typed_events(_suffix: &str) -> (SqliteDB, String) {
     (db, "events".to_string())
 }
 
+async fn binary_files(_suffix: &str) -> (SqliteDB, String) {
+    let db = SqliteDB::connect("sqlite::memory:").await.unwrap();
+    sqlx::query("CREATE TABLE files (id TEXT PRIMARY KEY, name TEXT, content BLOB)")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    (db, "files".to_string())
+}
+
 async fn reserved_words(_suffix: &str) -> (SqliteDB, String) {
     let db = SqliteDB::connect("sqlite::memory:").await.unwrap();
     sqlx::query("CREATE TABLE flags (id TEXT PRIMARY KEY, \"default\" BOOLEAN)")

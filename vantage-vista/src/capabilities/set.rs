@@ -16,7 +16,7 @@ use super::{ALL, Capability};
 /// instead of leaving the capability off.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct VistaCapabilities {
-    bits: u16,
+    bits: u32,
 }
 
 impl VistaCapabilities {

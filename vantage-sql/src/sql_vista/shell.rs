@@ -5,6 +5,8 @@
 //! clone copies the table's query state (conditions, order, search) and
 //! shares the connection pool.
 
+use std::borrow::Cow;
+
 use async_trait::async_trait;
 use ciborium::Value as CborValue;
 use indexmap::IndexMap;
@@ -17,8 +19,8 @@ use vantage_table::table::Table;
 use vantage_table::traits::table_source::TableSource;
 use vantage_types::{EmptyEntity, Entity, Record};
 use vantage_vista::{
-    Condition, NativeCondition, Page, Preview, SortDirection, TableShell, Transaction, Vista,
-    VistaCapabilities, VistaChangeStream, VistaMetadata,
+    ColumnFamily, Condition, NativeCondition, Page, Preview, SortDirection, TableShell,
+    Transaction, Vista, VistaCapabilities, VistaChangeStream, VistaMetadata,
 };
 
 use super::dialect::SqlShellDialect;
@@ -60,6 +62,32 @@ where
             current_search_handle: None,
             extra,
         }
+    }
+}
+
+impl<T, E, X> SqlTableShell<T, E, X>
+where
+    T: TableSource,
+    E: Entity<T::Value>,
+{
+    /// The table a list or a window reads: without its binary columns, so
+    /// listing a hundred rows reads no blob. A get of one row reads them.
+    fn listed(&self) -> Result<Cow<'_, Table<T, E>>> {
+        let mut binary = self
+            .metadata
+            .columns
+            .iter()
+            .filter(|(_, c)| c.family() == Some(ColumnFamily::Binary))
+            .map(|(name, _)| name.as_str())
+            .peekable();
+        if binary.peek().is_none() {
+            return Ok(Cow::Borrowed(&self.table));
+        }
+        let mut table = self.table.clone();
+        for name in binary {
+            table.remove_column(name)?;
+        }
+        Ok(Cow::Owned(table))
     }
 }
 
@@ -115,14 +143,14 @@ where
     /// that an expression column fails has no query: the note carries the
     /// error the read would return.
     fn preview(&self) -> Preview {
-        match T::preview(&self.table) {
+        match self.listed().and_then(|table| T::preview(&table)) {
             Ok(query) => Preview::new().with_query(query),
             Err(e) => Preview::new().with_note(format!("the query can't be built: {e}")),
         }
     }
 
     async fn list(&self) -> Result<IndexMap<String, Record<CborValue>>> {
-        Ok(cbor_rows::<T, _>(self.table.list_values().await?))
+        Ok(cbor_rows::<T, _>(self.listed()?.list_values().await?))
     }
 
     async fn get(&self, id: &str) -> Result<Option<Record<CborValue>>> {
@@ -136,7 +164,7 @@ where
 
     /// The window applies to a clone, leaving the shell's query as it was.
     async fn fetch_window(&self, offset: usize, limit: usize) -> Result<Page> {
-        let mut window = T::ordered_for_paging(&self.table);
+        let mut window = T::ordered_for_paging(self.listed()?.as_ref());
         window.set_pagination(Some(Pagination::window(offset as i64, limit as i64)));
         Ok(Page::new(cbor_rows::<T, _>(window.list_values().await?)))
     }

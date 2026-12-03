@@ -33,6 +33,7 @@ pub use set::VistaCapabilities;
 /// | `Traverse` | `get_ref` |
 /// | `ConfineWrites` | every write keeps to the narrowed set (see `WritableValueSet`) |
 /// | `WritesReachHooks` | every write runs through a `Table`, so its hooks (audit, generated ids, access checks) see it |
+/// | `Binary` | not a method: the backend stores a `binary` column's bytes and reads them back as CBOR bytes |
 ///
 /// `list`, `get`, `count` and equality conditions have no capability: every
 /// shell answers them. Nor does the leading window, `fetch_window(0, n)`,
@@ -55,11 +56,12 @@ pub enum Capability {
     Traverse,
     ConfineWrites,
     WritesReachHooks,
+    Binary,
 }
 
-/// Every variant, in declaration order. The set is a `u16` bitset, so this
-/// holds at most 16.
-const ALL: [Capability; 15] = [
+/// Every variant, in declaration order. The set is a `u32` bitset, so this
+/// holds at most 32.
+const ALL: [Capability; 16] = [
     Capability::Insert,
     Capability::Update,
     Capability::Delete,
@@ -75,6 +77,7 @@ const ALL: [Capability; 15] = [
     Capability::Traverse,
     Capability::ConfineWrites,
     Capability::WritesReachHooks,
+    Capability::Binary,
 ];
 
 impl Capability {
@@ -102,6 +105,7 @@ impl Capability {
             Capability::Traverse => "traverse",
             Capability::ConfineWrites => "confine_writes",
             Capability::WritesReachHooks => "writes_reach_hooks",
+            Capability::Binary => "binary",
         }
     }
 
@@ -110,8 +114,8 @@ impl Capability {
         Capability::iter().find(|c| c.as_str() == name)
     }
 
-    fn bit(self) -> u16 {
-        1 << (self as u16)
+    fn bit(self) -> u32 {
+        1 << (self as u32)
     }
 }
 

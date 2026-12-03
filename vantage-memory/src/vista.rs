@@ -84,6 +84,7 @@ impl MemoryTableShell {
 /// Everything but cursors and native conditions: the store evaluates
 /// every operator, search, order and window itself, and every write is
 /// checked against the table's conditions, so writes stay inside the set.
+/// Cells are CBOR, so a `binary` column keeps its bytes as given.
 fn memory_capabilities() -> VistaCapabilities {
     [
         Capability::Insert,
@@ -98,6 +99,7 @@ fn memory_capabilities() -> VistaCapabilities {
         Capability::Traverse,
         Capability::ConfineWrites,
         Capability::WritesReachHooks,
+        Capability::Binary,
     ]
     .into_iter()
     .collect()

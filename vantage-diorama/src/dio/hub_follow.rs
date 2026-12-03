@@ -18,7 +18,6 @@ use ciborium::Value as CborValue;
 use indexmap::IndexSet;
 use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 use vantage_core::Result;
-use vantage_dataset::traits::ReadableValueSet as _;
 use vantage_types::Record;
 use vantage_vista::VistaQuery;
 
@@ -248,7 +247,15 @@ async fn settle_row(dio: &Dio, id: &str, row: Record<CborValue>) -> Result<bool>
         .as_ref()
         .is_some_and(|(held, held_status)| *held == row && *held_status == status)
     {
-        return Ok(false);
+        // The cache holds no binary cells, so an equal row doesn't prove
+        // the bytes unchanged: a record view re-reads them on the event.
+        if crate::dio::binary::binary_columns(&inner.master).is_empty() {
+            return Ok(false);
+        }
+        let _ = inner
+            .event_bus
+            .send(DioEvent::RecordChanged { id: id.into() });
+        return Ok(true);
     }
     let judged_in_memory = !inner.names_augmented(&VistaQuery::new());
     if judged_in_memory && !admitted_by_dio(inner, &row) {
@@ -309,7 +316,7 @@ impl DioInner {
         let dio = Dio {
             inner: self.clone(),
         };
-        match self.master.get_value(id).await? {
+        match self.master_row(id).await? {
             Some(row) => settle_row(&dio, id, row).await,
             None => drop_row(&dio, id).await,
         }

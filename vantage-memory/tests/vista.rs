@@ -135,6 +135,69 @@ async fn int_id_column_reads_back_integer() {
     assert_eq!(ids(&found).await, [made]);
 }
 
+const FILES: &str = "name: files\nid_column: id\ncolumns:\n  id: { type: string, flags: [id] }\n  \
+                     name: { type: string }\n  content: { type: binary }\n  thumb: { type: blob }\n";
+
+/// A `binary` column keeps bytes and NULL as given, and refuses text rather
+/// than store it as its UTF-8. A `blob` column is binary too; empty text
+/// clears it.
+#[tokio::test]
+async fn binary_column_holds_bytes_and_refuses_text() {
+    let (_s, f) = setup();
+    let v = f.from_yaml(FILES).unwrap();
+    assert!(v.capabilities().has(vantage_vista::Capability::Binary));
+    let bytes = CborValue::Bytes(vec![0, 255, 1, 2]);
+    v.insert_value("b", &record(&[("content", bytes.clone())]))
+        .await
+        .unwrap();
+    v.insert_value("n", &record(&[("content", CborValue::Null)]))
+        .await
+        .unwrap();
+    assert_eq!(v.get_value("b").await.unwrap().unwrap()["content"], bytes);
+    assert_eq!(
+        v.get_value("n").await.unwrap().unwrap()["content"],
+        CborValue::Null
+    );
+    let err = v
+        .insert_value("t", &record(&[("content", text("hello"))]))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("expected bytes"), "{err}");
+    assert!(v.get_value("t").await.unwrap().is_none());
+    let err = v
+        .insert_value("tb", &record(&[("thumb", text("hello"))]))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("expected bytes"), "{err}");
+    v.insert_value("e", &record(&[("thumb", text(""))]))
+        .await
+        .unwrap();
+    assert_eq!(
+        v.get_value("e").await.unwrap().unwrap()["thumb"],
+        CborValue::Null
+    );
+}
+
+/// A list and a window leave a `binary` column out; a get reads it.
+#[tokio::test]
+async fn binary_column_is_not_in_a_list() {
+    let (_s, f) = setup();
+    let v = f.from_yaml(FILES).unwrap();
+    let bytes = CborValue::Bytes(vec![7; 16]);
+    v.insert_value(
+        "b",
+        &record(&[("name", text("a.bin")), ("content", bytes.clone())]),
+    )
+    .await
+    .unwrap();
+    let listed = v.list_values().await.unwrap();
+    assert_eq!(listed["b"].get("content"), None, "{listed:?}");
+    assert_eq!(listed["b"]["name"], text("a.bin"));
+    let window = v.fetch_window(0, 10).await.unwrap();
+    assert_eq!(window.rows[0].1.get("content"), None);
+    assert_eq!(v.get_value("b").await.unwrap().unwrap()["content"], bytes);
+}
+
 #[tokio::test]
 async fn op_conditions_order_search_and_count() {
     let (_s, f) = setup();

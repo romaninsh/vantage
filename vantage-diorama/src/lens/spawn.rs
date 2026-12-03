@@ -38,7 +38,10 @@ impl Lens {
             explicit_hub,
             recheck_facts,
         } = parts;
-        let cache = self.cache.open_table(&cache_table_name).await?;
+        let cache = crate::dio::binary::binary_free(
+            self.cache.open_table(&cache_table_name).await?,
+            &master,
+        );
         let hub = hub_key.as_deref().map(|key| self.hub(key));
         let loader = &self.callbacks.loader;
         let eager = loader.runs_eager_start(master.capabilities());

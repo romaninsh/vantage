@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.5 — 2026-12-03
+
+- Locks vantage-vista 3.5.0 and vantage-types 1.3.0.
+
 ## 0.11.4 — 2026-12-03
 
 - Locks vantage-vista 3.4.0.

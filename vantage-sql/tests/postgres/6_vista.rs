@@ -147,6 +147,21 @@ async fn typed_events(suffix: &str) -> (PostgresDB, String) {
     (db, name)
 }
 
+async fn binary_files(suffix: &str) -> (PostgresDB, String) {
+    let db = PostgresDB::connect(PG_URL).await.unwrap();
+    let name = format!("vista_files_{suffix}");
+    for sql in [
+        format!("DROP TABLE IF EXISTS \"{name}\""),
+        format!("CREATE TABLE \"{name}\" (id TEXT PRIMARY KEY, name TEXT, content BYTEA)"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(db.pool())
+            .await
+            .unwrap();
+    }
+    (db, name)
+}
+
 async fn reserved_words(suffix: &str) -> (PostgresDB, String) {
     let db = PostgresDB::connect(PG_URL).await.unwrap();
     let name = format!("vista_flags_{suffix}");
@@ -237,6 +252,7 @@ async fn vista_capabilities_advertise_read_write() -> TestResult {
     assert!(caps.has(Capability::Window));
     assert!(caps.has(Capability::Traverse));
     assert!(caps.has(Capability::WritesReachHooks));
+    assert!(caps.has(Capability::Binary));
     assert!(!caps.has(Capability::Cursor));
     // Being writable says nothing about whether anyone installed the
     // `{table}_changed` trigger, so watchability is NOT inferred from it.

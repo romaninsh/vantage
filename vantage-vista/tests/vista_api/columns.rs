@@ -35,8 +35,21 @@ fn spec_and_sql_type_names_classify_case_insensitively() {
     assert_eq!(family("numeric(10, 2)"), Some(ColumnFamily::Decimal));
     assert_eq!(family("Boolean"), Some(ColumnFamily::Bool));
     assert_eq!(family("jsonb"), None);
-    assert_eq!(family(type_name::<Vec<u8>>()), None);
     assert_eq!(Column::untyped("c").family(), None);
+}
+
+#[test]
+fn binary_family_takes_spec_sql_and_rust_byte_names() {
+    for t in ["binary", "BYTEA", "blob", type_name::<Vec<u8>>()] {
+        assert_eq!(family(t), Some(ColumnFamily::Binary), "{t}");
+    }
+    assert_eq!(
+        family(type_name::<Option<Vec<u8>>>()),
+        Some(ColumnFamily::Binary)
+    );
+    assert_eq!(family(type_name::<Vec<String>>()), None);
+    // `bytes` is a byte count, not bytes.
+    assert_eq!(family("bytes"), None);
 }
 
 #[test]
@@ -92,7 +105,8 @@ fn a_hand_built_other_with_a_known_name_is_that_flag() {
 #[test]
 fn the_capability_vocabulary_is_listed_once_and_round_trips_by_name() {
     let all: Vec<Capability> = Capability::iter().collect();
-    assert_eq!(all.len(), 15);
+    assert_eq!(all.len(), 16);
+    assert_eq!(all.last(), Some(&Capability::Binary));
     let mut names: Vec<&str> = all.iter().map(|c| c.as_str()).collect();
     names.sort_unstable();
     names.dedup();
@@ -132,8 +146,9 @@ fn capability_sets_add_remove_and_serialize_every_name() {
 
     let json = serde_json::to_value(set).unwrap();
     let map = json.as_object().unwrap();
-    assert_eq!(map.len(), 15);
+    assert_eq!(map.len(), 16);
     assert_eq!(map["writes_reach_hooks"], false);
+    assert_eq!(map["binary"], false);
     assert_eq!(map["insert"], true);
     assert_eq!(map["delete"], false);
     let back: VistaCapabilities = serde_json::from_value(json).unwrap();
@@ -144,6 +159,15 @@ fn capability_sets_add_remove_and_serialize_every_name() {
         .collect();
     assert!(collected.has(Capability::Order) && collected.has(Capability::Search));
     assert_eq!(format!("{collected:?}"), "{Order, Search}");
+
+    // The last of the 16 bits reads back alone and beside all the others.
+    let binary = VistaCapabilities::new().with(Capability::Binary);
+    assert_eq!(binary.iter().collect::<Vec<_>>(), [Capability::Binary]);
+    let all: VistaCapabilities = Capability::iter().collect();
+    assert!(Capability::iter().all(|c| all.has(c)));
+    let back: VistaCapabilities =
+        serde_json::from_value(serde_json::to_value(all).unwrap()).unwrap();
+    assert_eq!(back, all);
 }
 
 #[test]

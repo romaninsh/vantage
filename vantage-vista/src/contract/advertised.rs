@@ -52,7 +52,8 @@ pub async fn check_advertised(vista: &Vista) {
             | Capability::DeleteAll
             | Capability::Import
             | Capability::ConfineWrites
-            | Capability::WritesReachHooks => {}
+            | Capability::WritesReachHooks
+            | Capability::Binary => {}
         }
     }
     leading_into(vista, &mut probe).await;

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.4 — 2026-12-03
+
+- A Dio's cache never holds binary cells (columns of `ColumnFamily::Binary`): rows read from the master by id are stripped before they are cached or announced, and every cache write drops them. A record view and a facade `get` read a row's binary columns from the master for that row and don't store them. A list, a window and a grid leave them out. Requires vantage-vista 3.5.0.
+- A hub fact or re-check that leaves a cached row unchanged still announces it when the master has binary columns: the bytes may have changed, and a record view re-reads them.
+- A write through a set narrowed by a condition on a binary column is refused (unsupported): the held row has no bytes to judge, and an absent cell would read as NULL.
+
 ## 2.2.3 — 2026-12-03
 
 - B6: a Dio whose views page their windows skips the refresher's `max_age` check at build and at open. Each view's opening window fetch is the fresh load, so one open no longer reads the same window twice.

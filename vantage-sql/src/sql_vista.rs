@@ -67,7 +67,9 @@ macro_rules! source_block {
 pub(crate) use source_block;
 
 /// What every SQL shell implements. A query-sourced (`rhai:` or `base:`)
-/// vista is `read_only`: it takes no writes, so it confines none.
+/// vista is `read_only`: it takes no writes, so it confines none. Every
+/// dialect stores bytes (`BYTEA`, `BLOB`); MySQL takes `Binary` back off
+/// until its binary tests have run.
 pub(crate) fn sql_capabilities(read_only: bool) -> VistaCapabilities {
     let reads = [
         Capability::Order,
@@ -75,6 +77,7 @@ pub(crate) fn sql_capabilities(read_only: bool) -> VistaCapabilities {
         Capability::FilterOps,
         Capability::Window,
         Capability::Traverse,
+        Capability::Binary,
     ];
     let writes = [
         Capability::Insert,

@@ -6,7 +6,6 @@
 use ciborium::Value as CborValue;
 use vantage_core::{Result, error};
 use vantage_dataset::Inserted;
-use vantage_dataset::traits::ReadableValueSet;
 use vantage_types::Record;
 
 use crate::dio::flash::confine::SetRule;
@@ -169,7 +168,7 @@ impl DioShell {
         {
             return Ok(Some(row));
         }
-        match self.dio.master.get_value(id).await? {
+        match self.dio.master_row(id).await? {
             Some(row) if augmented => Ok(Some(self.dio.augment_in_memory(row).await?)),
             held => Ok(held),
         }

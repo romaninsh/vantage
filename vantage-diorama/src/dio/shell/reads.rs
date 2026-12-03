@@ -43,16 +43,24 @@ impl TableShell for DioShell {
     /// rather than found and silently outside the filter. A cached row is
     /// hydrated before it is judged, so a clause on an augmented column sees
     /// the augmented value.
+    /// Binary columns, which neither a list nor the cache holds, are read
+    /// from the master for the one row found, and not stored.
     async fn get(&self, id: &str) -> Result<Option<Record<CborValue>>> {
         let ReadPlan { source, local } = self.plan()?;
-        let Some(master) = source else {
-            return self.cached_in_view(id, true).await;
+        let found = match source {
+            None => self.cached_in_view(id, true).await?,
+            Some(master) => match master.list_values().await?.shift_remove(id) {
+                Some(row) => {
+                    let rows = IndexMap::from([(id.to_string(), row)]);
+                    self.refine(rows, &local, true)?.shift_remove(id)
+                }
+                None => None,
+            },
         };
-        let Some(row) = master.list_values().await?.shift_remove(id) else {
-            return Ok(None);
-        };
-        let rows = IndexMap::from([(id.to_string(), row)]);
-        Ok(self.refine(rows, &local, true)?.shift_remove(id))
+        match found {
+            Some(row) => Ok(Some(self.dio.with_binary(id, row).await?)),
+            None => Ok(None),
+        }
     }
 
     async fn count(&self) -> Result<i64> {

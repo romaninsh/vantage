@@ -5,7 +5,6 @@ use std::sync::atomic::Ordering;
 
 use ciborium::Value as CborValue;
 use vantage_core::Result;
-use vantage_dataset::traits::ReadableValueSet as _;
 use vantage_types::Record;
 
 use super::handle::spawn_record_scenery;
@@ -71,7 +70,10 @@ impl RecordSceneryBuilder {
     pub async fn open(self) -> Result<Arc<dyn RecordScenery>> {
         let dio = self.dio;
         dio.refresh_if_stale();
-        let refines_seed = self.sugar.is_some() || dio.has_dio_augment();
+        // A seeded row from a list has no binary cells: the read brings them.
+        let refines_seed = self.sugar.is_some()
+            || dio.has_dio_augment()
+            || !crate::dio::binary::binary_columns(&dio.master).is_empty();
         let reader = self
             .sugar
             .map(|sugar| SugaredCache::wrap(dio.cache.clone(), sugar));
@@ -171,7 +173,7 @@ async fn fetch_on_miss(dio: Arc<DioInner>, state: Arc<RecordSceneryState>) {
 /// augmented row and that row is what gets cached: it is stored `Complete`,
 /// and no detail pass would visit it later.
 async fn fetch_admitted(dio: &DioInner, id: &str) -> Result<Option<Record<CborValue>>> {
-    let Some(row) = dio.master.get_value(id).await? else {
+    let Some(row) = dio.master_row(id).await? else {
         return Ok(None);
     };
     let row = if dio.has_dio_augment() {
