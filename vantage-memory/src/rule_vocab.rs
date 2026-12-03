@@ -2,11 +2,12 @@
 //! and `!…exists()` on a rule script's table, lowered to a
 //! [`MemoryCondition::DeferredIn`]: the parent's key `IN` (or `NOT IN`) the
 //! key of the relation's target rows, the target built by its relation, so
-//! its own rules apply.
+//! its own rules apply. `or()`, `and()` and `t.where(..)` are SQL's: here
+//! they fail the rule's load.
 
 use ciborium::Value as CborValue;
 use vantage_core::{Result, error};
-use vantage_rhai::rhai::{Dynamic, Engine, EvalAltResult, FnPtr, NativeCallContext};
+use vantage_rhai::rhai::{Array, Dynamic, Engine, EvalAltResult, FnPtr, NativeCallContext};
 use vantage_table::table::{Aggregate, RelationQuery, Table};
 use vantage_table::traits::table_source::TableSource;
 use vantage_types::EmptyEntity;
@@ -19,6 +20,14 @@ type Typed = Table<MemoryDB, EmptyEntity>;
 type Rhai<R> = std::result::Result<R, Box<EvalAltResult>>;
 
 const ONLY_EXISTS: &str = "memory rules take `exists()` over a relation";
+
+/// What the SQL-only parts of a closure fail with: scenario tests run on
+/// memory, and dropping a branch would change who sees what.
+const NO_OR: &str =
+    "or() isn't supported in scenario tests; check a rule using it with an access test";
+const NO_AND: &str = "and() isn't supported in scenario tests; chain `.where(|t| …)` calls instead";
+const NO_ROW_WHERE: &str = "t.where() isn't supported in scenario tests; narrow the table \
+                            with `table.where(column, value)` instead";
 
 /// `t` in a rule's `where(|t| …)` closure: the table as narrowed so far.
 #[derive(Clone)]
@@ -157,6 +166,38 @@ pub fn register_memory_rule_vocab(engine: &mut Engine) {
     engine.register_fn(
         "join_concat",
         |_: &mut RuleRelation, _: &str, _: &str| -> Rhai<Dynamic> { Err(ONLY_EXISTS.into()) },
+    );
+
+    for (name, message) in [("or", NO_OR), ("and", NO_AND)] {
+        macro_rules! refuse {
+            ($($arg:ident)*) => {
+                engine.register_fn(name, move |$($arg: Dynamic),*| -> Rhai<Dynamic> {
+                    let _ = ($($arg),*);
+                    Err(message.into())
+                });
+            };
+        }
+        engine.register_fn(name, move |_: Array| -> Rhai<Dynamic> {
+            Err(message.into())
+        });
+        refuse!(a);
+        refuse!(a b);
+        refuse!(a b c);
+        refuse!(a b c d);
+        refuse!(a b c d e);
+        refuse!(a b c d e f);
+        refuse!(a b c d e f g);
+        refuse!(a b c d e f g h);
+    }
+    engine.register_fn(
+        "where",
+        |_: &mut RuleTable, _: &str, _: Dynamic| -> Rhai<Dynamic> { Err(NO_ROW_WHERE.into()) },
+    );
+    engine.register_fn(
+        "where",
+        |_: &mut RuleTable, _: &str, _: &str, _: Dynamic| -> Rhai<Dynamic> {
+            Err(NO_ROW_WHERE.into())
+        },
     );
 
     for verb in ["where", "where_expr"] {

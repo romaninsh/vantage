@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ciborium::Value as CborValue;
 use parking_lot::Mutex;
-use vantage_dataset::traits::{InsertableValueSet, WritableValueSet};
+use vantage_dataset::traits::WritableValueSet;
 use vantage_memory::{AfterWrite, MemoryStore, MemoryVistaFactory};
 use vantage_types::Record;
 use vantage_vista::{Transaction, VistaFactory};

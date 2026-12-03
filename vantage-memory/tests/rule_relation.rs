@@ -101,6 +101,19 @@ async fn rule_where_relation_applies_the_targets_rule() {
     assert_eq!(ids(&unruled).await, ["p1"], "without the target's rule");
 }
 
+/// Memory has no transactions, so a new row under a relation rule is
+/// checked before it's written: one without its member row is refused, as
+/// an outside-set refusal, and not stored.
+#[tokio::test]
+async fn datasource_without_transactions_keeps_the_pre_check() {
+    use vantage_dataset::prelude::*;
+    let db = seeded(&[]);
+    let mine = ruled(project(&db, member), ON_U1).unwrap();
+    let err = mine.insert_value("p9", &Record::new()).await.unwrap_err();
+    assert!(err.context.contains_key("outside_set"), "{err:?}");
+    assert!(db.store().table("project").get("p9").is_none());
+}
+
 #[tokio::test]
 async fn memory_rule_other_aggregate_is_refused() {
     let db = seeded(&[]);
@@ -111,4 +124,34 @@ async fn memory_rule_other_aggregate_is_refused() {
         err.contains("memory rules take `exists()` over a relation"),
         "{err}"
     );
+}
+
+/// `or()`, `and()` and `t.where(..)` run on SQL only: in a scenario test
+/// the rule fails to load, naming what it used, rather than lose a branch.
+#[tokio::test]
+async fn or_in_a_memory_rule_fails_loudly() {
+    let db = seeded(&[]);
+    let cases = [
+        (
+            r#"table.where(|t| or(t.ref("members").exists(), t.ref("members").exists()));"#,
+            "or() isn't supported in scenario tests;",
+        ),
+        (
+            r#"table.where(|t| or([t.ref("members").exists()]));"#,
+            "or() isn't supported in scenario tests;",
+        ),
+        (
+            r#"table.where(|t| and(t.ref("members").exists(), t.ref("members").exists()));"#,
+            "and() isn't supported in scenario tests;",
+        ),
+        (
+            r#"table.where(|t| t.where("id", "p1"));"#,
+            "t.where() isn't supported in scenario tests;",
+        ),
+    ];
+    for (script, message) in cases {
+        let err = ruled(project(&db, member), script).unwrap_err();
+        let err = format!("{err:?}");
+        assert!(err.contains(message), "{script}: {err}");
+    }
 }

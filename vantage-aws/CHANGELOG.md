@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.4 — 2026-12-03
+
+- Locks vantage-vista 3.4.0.
+
 ## 0.11.3 — 2026-11-28
 
 - A DynamoDB write refused for falling outside a conditioned table's set ("Row does not belong to this set", "Item exists outside this set") carries the context `outside_set` with the table's name. Kinds and messages are unchanged.

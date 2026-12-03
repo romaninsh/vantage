@@ -9,6 +9,10 @@
 - Writes in a transaction fire hooks at commit, in order, after the locks are released. A read inside the open transaction doesn't see a hook's value until commit.
 - A generated id on an int-keyed table is stored and read back as an integer, so `where("id", Eq, int)` finds it. It used to come back as text.
 
+## 5.1.1 — 2026-12-03
+
+- A rule using `or()`, `and()` or `t.where(..)` fails loudly in a scenario test, saying what to use instead (an access test, chained `.where(|t| …)` calls, `table.where(column, value)`), rather than "Function not found".
+
 ## 5.1.0 — 2026-11-28
 
 - A write refused because it falls outside a conditioned table's set (a record that doesn't belong, a patch that moves the row out, a patch of a row the set doesn't hold, an id held by a row outside it) carries the context `outside_set` with the table's name. Kinds and messages are unchanged.

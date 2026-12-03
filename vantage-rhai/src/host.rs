@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use rhai::{AST, Engine};
+use rhai::{AST, Engine, EvalAltResult, FLOAT, INT, Position};
 
 use crate::error::{Result, RhaiError};
 use crate::limits::Limits;
@@ -108,12 +108,25 @@ pub fn background_host() -> &'static Host {
     &HOST
 }
 
+/// Rhai's `sleep` lives in the core package beside functions we keep, so it
+/// cannot be left out. Engine-level functions shadow package ones, so both
+/// overloads are replaced by stubs that fail like an unknown function; a vocab
+/// registering its own `sleep` replaces the matching stub.
+fn remove_core_sleep(engine: &mut Engine) {
+    fn not_found(signature: &str) -> std::result::Result<(), Box<EvalAltResult>> {
+        Err(EvalAltResult::ErrorFunctionNotFound(signature.into(), Position::NONE).into())
+    }
+    engine.register_fn("sleep", |_: INT| not_found("sleep (i64)"));
+    engine.register_fn("sleep", |_: FLOAT| not_found("sleep (f64)"));
+}
+
 impl Host {
     pub fn builder(limits: Limits) -> HostBuilder {
         let mut engine = Engine::new();
         limits.apply(&mut engine);
         crate::resolver::install(&mut engine);
         crate::modules::install_none(&mut engine);
+        remove_core_sleep(&mut engine);
         HostBuilder { limits, engine }
     }
 

@@ -5726,7 +5726,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-aws"
-version = "0.11.3"
+version = "0.11.4"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6050,7 +6050,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-rhai"
-version = "1.6.1"
+version = "1.6.2"
 dependencies = [
  "chrono",
  "rhai",
@@ -6063,7 +6063,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-sql"
-version = "0.18.6"
+version = "0.19.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -6191,7 +6191,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-vista"
-version = "3.3.0"
+version = "3.4.0"
 dependencies = [
  "async-stream",
  "async-trait",

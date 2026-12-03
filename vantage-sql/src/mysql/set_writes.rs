@@ -1,11 +1,13 @@
 //! MySQL's pieces of the set-confined writes in [`crate::set_writes`].
 
 use ciborium::Value as CborValue;
+use vantage_core::Result;
 use vantage_expressions::{Expression, Expressive};
 use vantage_table::table::Table;
-use vantage_types::Entity;
+use vantage_types::{Entity, Record};
+use vantage_vista::Transaction;
 
-use super::table_source::id_value;
+use super::table_source::{id_value, stored_row};
 use crate::condition::MysqlCondition;
 use crate::mysql::MysqlDB;
 use crate::mysql::types::AnyMysqlType;
@@ -35,5 +37,17 @@ impl SetWrites for MysqlDB {
 
     fn into_cbor(value: AnyMysqlType) -> CborValue {
         value.into_value()
+    }
+
+    fn join_transaction(&self, tx: &Transaction) -> Result<Self> {
+        self.in_transaction(tx)
+    }
+
+    async fn stored_row<E: Entity<AnyMysqlType>>(
+        &self,
+        table: &Table<Self, E>,
+        id: &str,
+    ) -> Result<Option<Record<AnyMysqlType>>> {
+        stored_row(self, table, id).await
     }
 }

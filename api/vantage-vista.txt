@@ -1406,12 +1406,14 @@ pub fn vantage_vista::Transaction::check_open(&self) -> vantage_core::util::erro
 pub async fn vantage_vista::Transaction::commit(&self) -> vantage_core::util::error::Result<vantage_vista::Committed>
 pub fn vantage_vista::Transaction::committed_before_failure(&vantage_core::util::error::VantageError) -> alloc::vec::Vec<alloc::string::String>
 pub fn vantage_vista::Transaction::defer(&self, alloc::boxed::Box<(dyn core::ops::function::FnOnce() -> futures_core::future::BoxFuture<'static, vantage_core::util::error::Result<()>> + core::marker::Send)>)
+pub fn vantage_vista::Transaction::defer_check(&self, futures_core::future::BoxFuture<'static, vantage_core::util::error::Result<()>>)
 pub fn vantage_vista::Transaction::downgrade(&self) -> vantage_vista::WeakTransaction
 pub fn vantage_vista::Transaction::is_finished(&self) -> bool
 pub fn vantage_vista::Transaction::new() -> vantage_vista::Transaction
 pub fn vantage_vista::Transaction::note_written(&self, &str)
 pub fn vantage_vista::Transaction::participant<P: vantage_vista::TxParticipant>(&self, vantage_vista::TxKey, impl core::ops::function::FnOnce() -> P) -> vantage_core::util::error::Result<alloc::rcs::arc::Arc<P>>
 pub async fn vantage_vista::Transaction::rollback(&self) -> vantage_core::util::error::Result<()>
+pub async fn vantage_vista::Transaction::run_deferred_checks(&self) -> vantage_core::util::error::Result<()>
 pub fn vantage_vista::Transaction::same(&self, &vantage_vista::Transaction) -> bool
 pub fn vantage_vista::Transaction::unprotected(&self) -> alloc::vec::Vec<alloc::string::String>
 impl vantage_vista::Transaction

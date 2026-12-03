@@ -11,6 +11,14 @@ mod expression_ids_contract;
 mod relation_aggregates_contract;
 
 #[macro_use]
+#[path = "common/relation_rules_or.rs"]
+mod relation_rules_or_contract;
+
+#[macro_use]
+#[path = "common/relation_rule_inserts.rs"]
+mod relation_rule_inserts_contract;
+
+#[macro_use]
 #[path = "common/rhai_concat.rs"]
 mod rhai_concat_contract;
 

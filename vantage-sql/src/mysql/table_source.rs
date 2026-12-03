@@ -27,8 +27,9 @@ use crate::primitives::identifier::ident;
 use crate::set_writes::{find_by_record, id_exists_anywhere, id_target};
 use crate::sql_exec::mark_transport;
 use crate::table_writes::{
-    existing_by_record, guard_insert, guard_new_row, guard_patch, guard_replace, null_derived_id,
-    settle_failed_derived_insert, settle_failed_insert,
+    InsertCheck, check_at_commit, existing_by_record, guard_insert, guard_new_row, guard_patch,
+    guard_replace, in_own_transaction, new_row_fits, null_derived_id, read_inserted,
+    settle_failed_derived_insert, settle_failed_insert, unless_unchecked,
 };
 
 sql_declared_types!(sql_coerce_fn!(MysqlDB, MysqlType, AnyMysqlType));
@@ -153,6 +154,23 @@ pub(super) fn parse_rows<E: Entity<AnyMysqlType>>(
     }
 
     Ok(records)
+}
+
+/// The row under `id` past the table's conditions ([`SetWrites::stored_row`]).
+///
+/// [`SetWrites::stored_row`]: crate::set_writes::SetWrites::stored_row
+pub(super) async fn stored_row<E: Entity<AnyMysqlType>>(
+    db: &MysqlDB,
+    table: &Table<MysqlDB, E>,
+    id: &str,
+) -> Result<Option<Record<AnyMysqlType>>> {
+    let id_val = id_value(id);
+    let condition = mysql_expr!("{} = {}", (id_target(table)?), id_val);
+    let mut select = table.try_select()?;
+    select.clear_where_conditions();
+    let select = select.with_condition(condition);
+    let result = db.execute(&row_query(table, &select)).await?;
+    Ok(parse_rows(table, result, &table.id_field_name())?.swap_remove(id))
 }
 
 /// Run the INSERT, then read the id it generated on the same connection.
@@ -492,15 +510,23 @@ impl TableSource for MysqlDB {
     where
         E: Entity<Self::Value>,
     {
-        if let Some(existing) = guard_insert(self, table, id, record).await? {
+        let check = InsertCheck::of(self, table);
+        if check.own_transaction() {
+            return in_own_transaction(self, table, |db, table| async move {
+                db.insert_table_value(&table, id, record).await
+            })
+            .await;
+        }
+        if let Some(existing) = guard_insert(self, table, id, record, &check).await? {
             return Ok(Inserted::Existed(existing));
         }
 
         if let Err(e) = self.execute(&insert_with_id(table, id, record)).await {
             return settle_failed_insert(self, table, id, e).await;
         }
+        check_at_commit(&check, self, table, id);
 
-        self.get_table_value(table, id)
+        read_inserted(&check, self, table, id)
             .await?
             .map(Inserted::Created)
             .ok_or_else(|| error!("Inserted row disappeared", id = id.clone()))
@@ -594,7 +620,14 @@ impl TableSource for MysqlDB {
     where
         E: Entity<Self::Value>,
     {
-        guard_new_row(self, table, record).await?;
+        let check = InsertCheck::of(self, table);
+        if check.own_transaction() {
+            return in_own_transaction(self, table, |db, table| async move {
+                db.insert_table_return_id_value(&table, record).await
+            })
+            .await;
+        }
+        guard_new_row(self, table, record, &check).await?;
         let insert =
             crate::mysql::statements::MysqlInsert::new(table.table_name()).with_record(record);
 
@@ -617,9 +650,16 @@ impl TableSource for MysqlDB {
             })?;
             return insert_returning_id(&mut conn, &sql, &params).await;
         };
-        let mut open = tx.open().await?;
-        tx.watch(insert_returning_id(&mut open, &sql, &params))
-            .await
+        // The INSERT and the id read are one step: a failure may have left a
+        // row the check can't find, so it refuses the commit.
+        let id = {
+            let mut open = tx.open().await?;
+            tx.watch(insert_returning_id(&mut open, &sql, &params))
+                .await
+        };
+        let id = unless_unchecked(&check, table.table_name(), id)?;
+        check_at_commit(&check, self, table, &id);
+        Ok(id)
     }
 
     /// MySQL has no `RETURNING`: the INSERT, then the row read back by the
@@ -632,7 +672,7 @@ impl TableSource for MysqlDB {
     where
         E: Entity<Self::Value>,
     {
-        guard_new_row(self, table, record).await?;
+        new_row_fits(self, table, record).await?;
         if let Some(existed) = existing_by_record(self, table, record).await? {
             return Ok(existed);
         }

@@ -1,11 +1,13 @@
 //! PostgreSQL's pieces of the set-confined writes in [`crate::set_writes`].
 
 use ciborium::Value as CborValue;
+use vantage_core::Result;
 use vantage_expressions::{Expression, Expressive};
 use vantage_table::table::Table;
-use vantage_types::Entity;
+use vantage_types::{Entity, Record};
+use vantage_vista::Transaction;
 
-use super::table_source::id_param;
+use super::table_source::{id_param, stored_row};
 use crate::condition::PostgresCondition;
 use crate::postgres::PostgresDB;
 use crate::postgres::types::AnyPostgresType;
@@ -35,5 +37,17 @@ impl SetWrites for PostgresDB {
 
     fn into_cbor(value: AnyPostgresType) -> CborValue {
         value.into_value()
+    }
+
+    fn join_transaction(&self, tx: &Transaction) -> Result<Self> {
+        self.in_transaction(tx)
+    }
+
+    async fn stored_row<E: Entity<AnyPostgresType>>(
+        &self,
+        table: &Table<Self, E>,
+        id: &str,
+    ) -> Result<Option<Record<AnyPostgresType>>> {
+        stored_row(self, table, id).await
     }
 }
