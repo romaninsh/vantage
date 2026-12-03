@@ -56,7 +56,7 @@ type Rhai<R> = std::result::Result<R, Box<EvalAltResult>>;
 pub(crate) fn register_handle_verbs<T>(engine: &mut Engine)
 where
     T: SqlShellDialect + SelectableDataSource<T::Value, T::Condition> + Send + Sync + 'static,
-    T::Condition: From<Expression<T::Value>> + Send + Sync + 'static,
+    T::Condition: From<Expression<T::Value>> + Into<Expression<T::Value>> + Send + Sync + 'static,
     T::Source: SelectSeed<T::Select, T::Value, T::Condition>,
     T::Select: Expressive<T::Value>,
     T::Value: From<String> + From<i64> + From<f64> + From<bool> + Debug + Display + Send + Sync,
@@ -80,7 +80,7 @@ where
 pub(crate) fn register_rule_where_expr<T>(engine: &mut Engine)
 where
     T: SqlShellDialect + SelectableDataSource<T::Value, T::Condition> + Send + Sync + 'static,
-    T::Condition: From<Expression<T::Value>> + Send + Sync + 'static,
+    T::Condition: From<Expression<T::Value>> + Into<Expression<T::Value>> + Send + Sync + 'static,
     T::Source: SelectSeed<T::Select, T::Value, T::Condition>,
     T::Select: Expressive<T::Value>,
     T::Value: From<String> + From<i64> + From<f64> + From<bool> + Debug + Display + Send + Sync,

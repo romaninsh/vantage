@@ -104,6 +104,70 @@ async fn deferred_runs_after_commit_only() {
     assert_eq!(count.load(Ordering::SeqCst), 1);
 }
 
+/// A check runs before the participants commit, while the transaction is
+/// open; a failing one rolls every participant back and is what commit
+/// returns.
+#[tokio::test]
+async fn deferred_check_runs_before_commit_and_a_refusal_rolls_back() {
+    let log = Log::default();
+    let (a, b) = (Arc::new(()), Arc::new(()));
+
+    let passing = Transaction::new();
+    join(&passing, &a, "a", false, &log);
+    let (open, seen) = (passing.clone(), log.clone());
+    passing.defer_check(Box::pin(async move {
+        assert!(open.check_open().is_ok());
+        seen.lock().unwrap().push("check");
+        Ok(())
+    }));
+    passing.commit().await.unwrap();
+    assert_eq!(*log.lock().unwrap(), ["check", "a:commit"]);
+
+    log.lock().unwrap().clear();
+    let refused = Transaction::new();
+    join(&refused, &a, "a", false, &log);
+    join(&refused, &b, "b", false, &log);
+    refused.defer_check(Box::pin(async { Err(error!("row left the set")) }));
+    let err = refused.commit().await.unwrap_err();
+    assert_eq!(err.to_string(), "row left the set");
+    assert!(refused.is_finished());
+    assert_eq!(*log.lock().unwrap(), ["a:rollback", "b:rollback"]);
+}
+
+/// Run without committing: a passing check is drained, a failing one rolls
+/// the transaction back so nothing can commit after it.
+#[tokio::test]
+async fn deferred_checks_run_without_committing() {
+    let log = Log::default();
+    let a = Arc::new(());
+    let tx = Transaction::new();
+    join(&tx, &a, "a", false, &log);
+    let seen = log.clone();
+    tx.defer_check(Box::pin(async move {
+        seen.lock().unwrap().push("check");
+        Ok(())
+    }));
+    tx.run_deferred_checks().await.unwrap();
+    tx.defer_check(Box::pin(async { Err(error!("row left the set")) }));
+    let err = tx.run_deferred_checks().await.unwrap_err();
+    assert_eq!(err.to_string(), "row left the set");
+    assert!(tx.is_finished());
+    assert_eq!(*log.lock().unwrap(), ["check", "a:rollback"]);
+}
+
+#[tokio::test]
+async fn deferred_check_is_dropped_on_rollback() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let tx = Transaction::new();
+    let count = ran.clone();
+    tx.defer_check(Box::pin(async move {
+        count.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }));
+    tx.rollback().await.unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn same_key_same_participant() {
     let log = Log::default();

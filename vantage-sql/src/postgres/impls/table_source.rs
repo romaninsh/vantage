@@ -24,8 +24,9 @@ use crate::postgres::types::{AnyPostgresType, PostgresType};
 use crate::primitives::identifier::ident;
 use crate::set_writes::{find_by_record, id_target, integer_expression_id};
 use crate::table_writes::{
-    guard_insert, guard_new_row, guard_patch, guard_replace, null_derived_id,
-    settle_failed_derived_insert, settle_failed_insert, upsert_on_id,
+    InsertCheck, check_at_commit, guard_insert, guard_new_row, guard_patch, guard_replace,
+    in_own_transaction, null_derived_id, read_inserted, settle_failed_derived_insert,
+    settle_failed_insert, unless_unchecked, upsert_on_id,
 };
 use vantage_expressions::expr_any;
 
@@ -74,6 +75,23 @@ where
     } else {
         select.expr()
     }
+}
+
+/// The row under `id` past the table's conditions ([`SetWrites::stored_row`]).
+///
+/// [`SetWrites::stored_row`]: crate::set_writes::SetWrites::stored_row
+pub(super) async fn stored_row<E: Entity<AnyPostgresType>>(
+    db: &PostgresDB,
+    table: &Table<PostgresDB, E>,
+    id: &str,
+) -> Result<Option<Record<AnyPostgresType>>> {
+    let id_val = id_param(table, id);
+    let condition = postgres_expr!("{} = {}", (id_target(table)?), id_val);
+    let mut select = table.try_select()?;
+    select.clear_where_conditions();
+    let select = select.with_condition(condition);
+    let result = db.execute(&row_query(table, &select)).await?;
+    Ok(parse_rows(table, result, &table.id_field_name())?.swap_remove(id))
 }
 
 /// Parse the CBOR array result from execute() into an IndexMap of id -> Record.
@@ -477,7 +495,14 @@ impl TableSource for PostgresDB {
     where
         E: Entity<Self::Value>,
     {
-        if let Some(existing) = guard_insert(self, table, id, record).await? {
+        let check = InsertCheck::of(self, table);
+        if check.own_transaction() {
+            return in_own_transaction(self, table, |db, table| async move {
+                db.insert_table_value(&table, id, record).await
+            })
+            .await;
+        }
+        if let Some(existing) = guard_insert(self, table, id, record, &check).await? {
             return Ok(Inserted::Existed(existing));
         }
 
@@ -491,8 +516,9 @@ impl TableSource for PostgresDB {
         if let Err(e) = self.execute(&insert.expr()).await {
             return settle_failed_insert(self, table, id, e).await;
         }
+        check_at_commit(&check, self, table, id);
 
-        self.get_table_value(table, id)
+        read_inserted(&check, self, table, id)
             .await?
             .map(Inserted::Created)
             .ok_or_else(|| error!("Inserted row disappeared", id = id.clone()))
@@ -589,7 +615,14 @@ impl TableSource for PostgresDB {
     where
         E: Entity<Self::Value>,
     {
-        guard_new_row(self, table, record).await?;
+        let check = InsertCheck::of(self, table);
+        if check.own_transaction() {
+            return in_own_transaction(self, table, |db, table| async move {
+                db.insert_table_return_id_value(&table, record).await
+            })
+            .await;
+        }
+        guard_new_row(self, table, record, &check).await?;
         let id_field_name = table.id_field_name();
 
         let insert = crate::postgres::statements::PostgresInsert::new(table.table_name())
@@ -598,14 +631,18 @@ impl TableSource for PostgresDB {
         let base = insert.expr();
         let returning = expr_any!("{} RETURNING {}", (base), (ident(&id_field_name)));
         let result = self.execute(&returning).await?;
-        let mut rows = parse_rows(table, result, &id_field_name)?;
-        rows.swap_remove_index(0).map(|(id, _)| id).ok_or_else(|| {
-            error!(
-                "insert returned no usable id — the row's id came back NULL; \
-                     does the table's id column have a DEFAULT or sequence?",
-                table = table.table_name()
-            )
-        })
+        let id = parse_rows(table, result, &id_field_name).and_then(|mut rows| {
+            rows.swap_remove_index(0).map(|(id, _)| id).ok_or_else(|| {
+                error!(
+                    "insert returned no usable id — the row's id came back NULL; \
+                         does the table's id column have a DEFAULT or sequence?",
+                    table = table.table_name()
+                )
+            })
+        });
+        let id = unless_unchecked(&check, table.table_name(), id)?;
+        check_at_commit(&check, self, table, &id);
+        Ok(id)
     }
 
     /// `INSERT … RETURNING (<id expression>) AS <id>`; a failed insert
@@ -618,7 +655,14 @@ impl TableSource for PostgresDB {
     where
         E: Entity<Self::Value>,
     {
-        guard_new_row(self, table, record).await?;
+        let check = InsertCheck::of(self, table);
+        if check.own_transaction() {
+            return in_own_transaction(self, table, |db, table| async move {
+                db.insert_table_derived_id_value(&table, record).await
+            })
+            .await;
+        }
+        guard_new_row(self, table, record, &check).await?;
         let id_field_name = table.id_field_name();
         let insert = crate::postgres::statements::PostgresInsert::new(table.table_name())
             .with_record(record);
@@ -652,11 +696,14 @@ impl TableSource for PostgresDB {
                     .mark_conflict()
                 });
         }
-        let Some((id, _)) = parse_rows(table, result, &id_field_name)?.swap_remove_index(0) else {
-            return Err(null_derived_id(table));
-        };
-        let stored = self
-            .get_table_value(table, &id)
+        let id = parse_rows(table, result, &id_field_name).and_then(|mut rows| {
+            rows.swap_remove_index(0)
+                .map(|(id, _)| id)
+                .ok_or_else(|| null_derived_id(table))
+        });
+        let id = unless_unchecked(&check, table.table_name(), id)?;
+        check_at_commit(&check, self, table, &id);
+        let stored = read_inserted(&check, self, table, &id)
             .await?
             .ok_or_else(|| error!("Inserted row disappeared", id = id.clone()))?;
         Ok((id, Inserted::Created(stored)))

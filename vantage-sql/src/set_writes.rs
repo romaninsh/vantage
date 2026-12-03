@@ -3,16 +3,19 @@
 //! satisfy the table's conditions. A dialect supplies only how it binds ids
 //! and NULL, and how it quotes identifiers — see [`SetWrites`].
 
+use std::future::Future;
+
 use ciborium::Value as CborValue;
 use vantage_core::Result;
 use vantage_expressions::traits::datasource::ExprDataSource;
+use vantage_expressions::traits::expressive::ExpressiveEnum;
 use vantage_expressions::{Expression, expr_any};
 use vantage_table::pagination::Pagination;
 use vantage_table::table::Table;
 use vantage_table::traits::column_like::ColumnLike as _;
 use vantage_table::traits::table_source::TableSource;
 use vantage_types::{Entity, Record};
-use vantage_vista::{Column as VistaColumn, ColumnFamily};
+use vantage_vista::{Column as VistaColumn, ColumnFamily, Transaction};
 
 /// The dialect-specific pieces of the set-confined write paths.
 pub(crate) trait SetWrites:
@@ -50,6 +53,18 @@ pub(crate) trait SetWrites:
     fn condition_expr(condition: &Self::Condition) -> Expression<Self::Value>;
 
     fn into_cbor(value: Self::Value) -> CborValue;
+
+    /// This datasource running its statements on `tx`.
+    fn join_transaction(&self, tx: &Transaction) -> Result<Self>;
+
+    /// The row stored under `id`, whatever the table's conditions: an insert
+    /// checked at commit reads its row back before the rows its rule reads
+    /// are written.
+    fn stored_row<E: Entity<Self::Value>>(
+        &self,
+        table: &Table<Self, E>,
+        id: &str,
+    ) -> impl Future<Output = Result<Option<Record<Self::Value>>>> + Send;
 }
 
 /// Whether any row of the table has `id`, ignoring its conditions.
@@ -68,6 +83,64 @@ where
         id_val
     );
     Ok(has_rows::<T>(db.execute(&probe).await?))
+}
+
+/// Whether the row stored under `id` satisfies every condition of `table`:
+/// `SELECT 1 FROM <table> WHERE <id> = … AND <conditions>`. Run where `db`
+/// runs, so inside a transaction it sees that transaction's own writes and
+/// no other's uncommitted ones.
+pub(crate) async fn row_stored_in_set<T, E>(db: &T, table: &Table<T, E>, id: &str) -> Result<bool>
+where
+    T: SetWrites,
+    E: Entity<T::Value>,
+{
+    let conditions: Vec<Expression<T::Value>> = table
+        .conditions()
+        .map(|c| expr_any!("({})", (T::condition_expr(c))))
+        .collect();
+    let id_val = T::id_param(table, id);
+    let mut clauses = vec![expr_any!("{} = {}", (id_target(table)?), id_val)];
+    clauses.extend(conditions);
+    let probe: Expression<T::Value> = expr_any!(
+        "SELECT 1 AS {} FROM {} WHERE {} LIMIT 1",
+        (T::quoted(&table.id_field_name())),
+        (T::quoted(table.table_name())),
+        (Expression::from_vec(clauses, " AND "))
+    );
+    Ok(has_rows::<T>(db.execute(&probe).await?))
+}
+
+/// Whether a condition of `table` reads related rows through `EXISTS (…)`,
+/// as a relation rule's closure does, also inside `or()` / `and()`. A new
+/// row can't be checked against such a condition before the rows it reads
+/// are written.
+pub(crate) fn conditions_read_relations<T, E>(table: &Table<T, E>) -> bool
+where
+    T: SetWrites,
+    E: Entity<T::Value>,
+{
+    table
+        .conditions()
+        .any(|c| reads_exists(&T::condition_expr(c)))
+}
+
+fn reads_exists<V>(expr: &Expression<V>) -> bool {
+    template_has_exists(&expr.template)
+        || expr
+            .parameters
+            .iter()
+            .any(|p| matches!(p, ExpressiveEnum::Nested(nested) if reads_exists(nested)))
+}
+
+/// `EXISTS` as a word, followed by `(`. Only templates are read, never a
+/// bound value.
+fn template_has_exists(template: &str) -> bool {
+    let upper = template.to_ascii_uppercase();
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    upper.match_indices("EXISTS").any(|(at, _)| {
+        let starts_word = at == 0 || !word(upper.as_bytes()[at - 1]);
+        starts_word && upper[at + "EXISTS".len()..].trim_start().starts_with('(')
+    })
 }
 
 /// What a by-id `WHERE` compares with the id: the id column, or its
@@ -220,12 +293,16 @@ where
             let fields: Vec<Expression<T::Value>> = names
                 .iter()
                 .map(|name| {
+                    // A NULL cell, as a stored row reads one back untyped, is
+                    // typed as an absent one: an untyped NULL makes the
+                    // derived column text on Postgres, and `is_template IS
+                    // DISTINCT FROM true` then fails as `text = boolean`.
                     let cell: Expression<T::Value> = match row.get(name) {
-                        Some(value) => {
+                        Some(value) if T::into_cbor(value.clone()) != CborValue::Null => {
                             let value = value.clone();
                             expr_any!("{}", value)
                         }
-                        None => T::absent(table, name),
+                        _ => T::absent(table, name),
                     };
                     expr_any!("{} AS {}", (cell), (T::quoted(name)))
                 })

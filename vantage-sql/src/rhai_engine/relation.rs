@@ -10,10 +10,18 @@
 //!
 //! Each aggregate renders through [`Table::relation_expression`], so the
 //! subquery is the one a Rust `with_relation_column` builds.
+//!
+//! A rule closure combines conditions with `or(a, b, …)` / `and(a, b, …)`
+//! (1–8 arguments, or one array), and narrows the row itself with
+//! `t.where(column, [op,] value)`:
+//!
+//! ```rhai
+//! table.where(|t| or(t.where("company_id", "is", null()), t.ref("members").exists()))
+//! ```
 
 use std::fmt::{Debug, Display};
 
-use vantage_expressions::{Expression, Expressive, SelectableDataSource, expr_any};
+use vantage_expressions::{Expression, Expressive, ExpressiveEnum, SelectableDataSource, expr_any};
 use vantage_rhai::rhai::{self, Dynamic, Engine};
 use vantage_table::sorting::SortDirection;
 use vantage_table::source::SelectSeed;
@@ -25,7 +33,8 @@ use vantage_vista::FilterOp;
 use vantage_vista::rhai::{Null, condition_arg, register_null};
 
 use super::RhaiExpr;
-use super::convert::rhai_err;
+use super::convert::{friendly_type_name, rhai_err};
+use crate::primitives::ConditionGroup;
 use crate::primitives::identifier::{Identifier, ident};
 
 /// `table` in an `expr:` script: the table the column belongs to.
@@ -94,6 +103,197 @@ where
     }
 }
 
+/// The values of `where(column, "in", list)`: an array of scalars. `()`
+/// anywhere is refused, as for a single value.
+fn in_list<V>(column: &str, value: Dynamic) -> Rhai<Vec<V>>
+where
+    V: From<i64> + From<f64> + From<bool> + From<String>,
+{
+    let value = condition_value(column, FilterOp::InSet, value)?;
+    let list = value.try_cast::<rhai::Array>().ok_or_else(|| {
+        rhai_err(format!(
+            "where({column}, \"in\", values) needs an array of values"
+        ))
+    })?;
+    list.into_iter()
+        .map(|item| scalar::<V>(&condition_value(column, FilterOp::Eq, item)?))
+        .collect()
+}
+
+/// `column IN (values)` on `source`, over `computed` when the column is an
+/// expression. No values is `FALSE`: `IN ()` isn't SQL, and an empty list
+/// matches no row.
+fn in_condition<T: TableSource>(
+    source: &T,
+    column: &str,
+    computed: Option<Expression<T::Value>>,
+    values: Vec<T::Value>,
+) -> Rhai<T::Condition>
+where
+    T::Value: Clone + Send + Sync + 'static,
+{
+    let condition = if values.is_empty() {
+        source.expression_condition(Expression::new("FALSE", vec![]))
+    } else if let Some(computed) = computed {
+        let items = values
+            .into_iter()
+            .map(|v| Expression::new("{}", vec![ExpressiveEnum::Scalar(v)]))
+            .collect();
+        source.expression_condition(Expression::new(
+            "({}) IN ({})",
+            vec![
+                ExpressiveEnum::Nested(computed),
+                ExpressiveEnum::Nested(Expression::from_vec(items, ", ")),
+            ],
+        ))
+    } else {
+        source.in_values_condition(column, values)
+    };
+    condition.map_err(|e| rhai_err(e.to_string()))
+}
+
+/// `or(…)` / `and(…)`: `operator` over `args`, parenthesised. Every argument
+/// must be a condition, checked as the rule loads: a boolean or `()` would
+/// turn a branch into "every row".
+fn condition_group<V>(name: &str, operator: &'static str, args: Vec<Dynamic>) -> Rhai<Dynamic>
+where
+    V: Clone + Send + Sync + 'static,
+{
+    let Some(first) = args.first() else {
+        return Err(rhai_err(format!("{name}() needs at least one condition")));
+    };
+    // A host with every dialect (`register_relation_vocab`) has one `or`,
+    // registered last; the conditions say which dialect they are.
+    macro_rules! dialect {
+        ($v:ty) => {
+            if first.is::<RhaiExpr<$v>>() {
+                return group_of::<$v>(name, operator, args);
+            }
+        };
+    }
+    dialect!(V);
+    #[cfg(feature = "sqlite")]
+    dialect!(crate::sqlite::types::AnySqliteType);
+    #[cfg(feature = "postgres")]
+    dialect!(crate::postgres::types::AnyPostgresType);
+    #[cfg(feature = "mysql")]
+    dialect!(crate::mysql::types::AnyMysqlType);
+    group_of::<V>(name, operator, args)
+}
+
+fn group_of<V>(name: &str, operator: &'static str, args: Vec<Dynamic>) -> Rhai<Dynamic>
+where
+    V: Clone + Send + Sync + 'static,
+{
+    let operands = args
+        .into_iter()
+        .enumerate()
+        .map(|(n, arg)| {
+            let kind = friendly_type_name(&arg);
+            arg.try_cast::<RhaiExpr<V>>().map(|e| e.0).ok_or_else(|| {
+                rhai_err(format!(
+                    "{name}(): argument {} is a {kind}, not a condition",
+                    n + 1
+                ))
+            })
+        })
+        .collect::<Rhai<Vec<_>>>()?;
+    Ok(Dynamic::from(RhaiExpr(
+        ConditionGroup::new(operator, operands).expr(),
+    )))
+}
+
+/// Register `name(a)` … `name(a, …, h)` and `name(array)` over
+/// [`condition_group`].
+macro_rules! register_group {
+    ($engine:ident, $V:ty, $name:expr, $operator:expr) => {
+        let (name, operator): (&'static str, &'static str) = ($name, $operator);
+        $engine.register_fn(name, move |list: rhai::Array| {
+            condition_group::<$V>(name, operator, list)
+        });
+        register_group!(@arity $engine, $V, name, operator; a);
+        register_group!(@arity $engine, $V, name, operator; a b);
+        register_group!(@arity $engine, $V, name, operator; a b c);
+        register_group!(@arity $engine, $V, name, operator; a b c d);
+        register_group!(@arity $engine, $V, name, operator; a b c d e);
+        register_group!(@arity $engine, $V, name, operator; a b c d e f);
+        register_group!(@arity $engine, $V, name, operator; a b c d e f g);
+        register_group!(@arity $engine, $V, name, operator; a b c d e f g h);
+    };
+    (@arity $engine:ident, $V:ty, $name:ident, $operator:ident; $($arg:ident)+) => {
+        $engine.register_fn($name, move |$($arg: Dynamic),+| {
+            condition_group::<$V>($name, $operator, vec![$($arg),+])
+        });
+    };
+}
+
+impl<T> RhaiTable<T>
+where
+    T: TableSource,
+    T::Value: From<String> + From<i64> + From<f64> + From<bool> + Clone + Send + Sync + 'static,
+    T::Condition: Into<Expression<T::Value>>,
+{
+    /// `t.where(column, op, value)` inside a closure: a condition on the
+    /// row itself, for `or()` / `and()`. `eq`, `in` and the NULL-safe
+    /// `is` / `is_not`, as a rule's own `table.where` takes them.
+    fn row_where(&self, column: &str, op: &str, value: Dynamic) -> Rhai<RhaiExpr<T::Value>> {
+        let filter = FilterOp::parse(op)
+            .filter(|f| {
+                matches!(
+                    f,
+                    FilterOp::Eq | FilterOp::Is | FilterOp::IsNot | FilterOp::InSet
+                )
+            })
+            .ok_or_else(|| {
+                rhai_err(format!(
+                    "operator \"{op}\" isn't supported in t.where (expected eq/is/is_not/in)"
+                ))
+            })?;
+        let table = &self.0;
+        let source = table.data_source();
+        let computed = table
+            .try_expression_column(column)
+            .map_err(|e| rhai_err(e.to_string()))?;
+        if computed.is_none() && !table.columns().contains_key(column) {
+            return Err(rhai_err(format!(
+                "t.where(\"{column}\"): `{}` has no such column",
+                table.table_name()
+            )));
+        }
+        if filter == FilterOp::InSet {
+            let values = in_list::<T::Value>(column, value)?;
+            return Ok(RhaiExpr(
+                in_condition(source, column, computed, values)?.into(),
+            ));
+        }
+        let value = condition_value(column, filter, value)?;
+        let condition = match (filter, computed) {
+            (FilterOp::Eq, Some(computed)) => {
+                let value = scalar::<T::Value>(&value)?;
+                source.expression_condition(expr_any!("({}) = {}", (computed), value))
+            }
+            (FilterOp::Eq, None) => source.eq_value_condition(column, scalar(&value)?),
+            (_, Some(_)) => {
+                return Err(rhai_err(format!(
+                    "t.where({column}): \"is\" and \"is_not\" aren't supported on an \
+                     expression column"
+                )));
+            }
+            (_, None) => {
+                let value = if value.is::<Null>() {
+                    None
+                } else {
+                    Some(scalar::<T::Value>(&value)?)
+                };
+                source.is_value_condition(column, value, filter == FilterOp::IsNot)
+            }
+        };
+        condition
+            .map(|c| RhaiExpr(c.into()))
+            .map_err(|e| rhai_err(e.to_string()))
+    }
+}
+
 impl<T> RhaiRelation<T>
 where
     T: SelectableDataSource<T::Value, T::Condition> + TableSource + 'static,
@@ -139,10 +339,26 @@ where
             Some(op @ (FilterOp::Is | FilterOp::IsNot)) => {
                 self.where_is(column, value, op == FilterOp::IsNot)
             }
+            Some(FilterOp::InSet) => self.where_in(column, value),
             _ => Err(rhai_err(format!(
-                "operator \"{op}\" isn't supported in a relation's where (expected eq/is/is_not)"
+                "operator \"{op}\" isn't supported in a relation's where \
+                 (expected eq/is/is_not/in)"
             ))),
         }
+    }
+
+    /// `where(column, "in", list)`; on an expression column, its expression.
+    fn where_in(mut self, column: &str, value: Dynamic) -> Rhai<Self> {
+        let values = in_list::<T::Value>(column, value)?;
+        let (computed, target) = self.child_column(column)?;
+        let condition = in_condition(
+            self.table.data_source(),
+            column,
+            computed.then_some(target),
+            values,
+        )?;
+        self.q.conditions.push(condition);
+        Ok(self)
     }
 
     /// `where(column, "is" | "is_not", value)`: NULL-safe, `null()` being
@@ -231,15 +447,15 @@ where
     }
 }
 
-/// Register `ref()` on [`RhaiTable`], and the narrowing methods and
-/// aggregates on [`RhaiRelation`], for backend `T`.
+/// Register `ref()` and `where()` on [`RhaiTable`], the narrowing methods
+/// and aggregates on [`RhaiRelation`], and `or()` / `and()`, for backend `T`.
 pub fn register_relations<T>(engine: &mut Engine)
 where
     T: SelectableDataSource<T::Value, T::Condition> + TableSource + Send + Sync + 'static,
     T::Source: SelectSeed<T::Select, T::Value, T::Condition>,
     T::Select: Expressive<T::Value>,
     T::Value: From<String> + From<i64> + From<f64> + From<bool> + Debug + Display + Send + Sync,
-    T::Condition: Send + Sync,
+    T::Condition: Into<Expression<T::Value>> + Send + Sync,
     T::Column<T::AnyType>: Expressive<T::Value>,
     Identifier: Expressive<T::Value>,
 {
@@ -278,6 +494,19 @@ where
             Ok(RhaiExpr(ident(column.alias().unwrap_or(name)).expr()))
         },
     );
+
+    engine.register_fn(
+        "where",
+        |t: &mut RhaiTable<T>, column: &str, value: Dynamic| t.row_where(column, "eq", value),
+    );
+    engine.register_fn(
+        "where",
+        |t: &mut RhaiTable<T>, column: &str, op: &str, value: Dynamic| {
+            t.row_where(column, op, value)
+        },
+    );
+    register_group!(engine, T::Value, "or", "OR");
+    register_group!(engine, T::Value, "and", "AND");
 
     engine.register_fn("where", |r: &mut Rel<T>, column: &str, value: Dynamic| {
         r.clone().where_eq(column, value)

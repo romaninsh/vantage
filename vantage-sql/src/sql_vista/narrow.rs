@@ -19,6 +19,7 @@ use vantage_vista::{
 use super::dialect::{Shell, SqlShellDialect};
 use super::shell::cbor_record;
 use crate::declared::{is_absent, is_temporal, without_option};
+use crate::table_writes::InsertCheck;
 use crate::where_subject;
 
 /// The binary comparison template of `op`, `None` for the other operators.
@@ -182,15 +183,19 @@ where
 
     /// The row just inserted under `id`, read with the quicksearch lifted: a
     /// new row conforms to the set's conditions, but needn't match the
-    /// search text. A row that still can't be read (one outside a native
-    /// condition, say) is an error.
+    /// search text. A row checked at commit is read past the set: the rows
+    /// its rule reads may come later in the block. A row that still can't be
+    /// read (one outside a native condition, say) is an error.
     pub(super) async fn read_back(&self, id: &str) -> Result<Record<CborValue>> {
         let mut table = self.table.clone();
         table.replace_temp_condition(self.current_search_handle, None)?;
-        table
-            .get_value(id)
-            .await?
-            .map(cbor_record::<T>)
+        let source = table.data_source();
+        let row = if InsertCheck::of(source, &table).at_commit() {
+            source.stored_row(&table, id).await?
+        } else {
+            table.get_value(id).await?
+        };
+        row.map(cbor_record::<T>)
             .ok_or_else(|| error!("inserted row can't be read back through the set", id = id))
     }
 
