@@ -33,7 +33,7 @@ macro_rules! relation_rule_inserts_tests {
         pub(crate) type T = Table<$db, EmptyEntity>;
 
         /// On an assignee row of user 10, or named `public`.
-        const RULE: &str = r#"table.where(|t| or(
+        pub(crate) const RULE: &str = r#"table.where(|t| or(
             t.ref("assignees").where("user_id", 10).exists(),
             t.where("name", "public"),
         ));"#;
@@ -83,7 +83,7 @@ macro_rules! relation_rule_inserts_tests {
                 .with_column_of::<i64>("user_id")
         }
 
-        fn ruled(table: T, script: &str) -> T {
+        pub(crate) fn ruled(table: T, script: &str) -> T {
             let host = Host::builder(Limits::background())
                 .vocab_fn(register_rule_vocab)
                 .vocab_fn($register)

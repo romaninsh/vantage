@@ -29,7 +29,7 @@ use crate::sql_exec::mark_transport;
 use crate::table_writes::{
     InsertCheck, check_at_commit, existing_by_record, guard_insert, guard_new_row, guard_patch,
     guard_replace, in_own_transaction, new_row_fits, null_derived_id, read_inserted,
-    settle_failed_derived_insert, settle_failed_insert,
+    settle_failed_derived_insert, settle_failed_insert, unless_unchecked,
 };
 
 sql_declared_types!(sql_coerce_fn!(MysqlDB, MysqlType, AnyMysqlType));
@@ -650,11 +650,14 @@ impl TableSource for MysqlDB {
             })?;
             return insert_returning_id(&mut conn, &sql, &params).await;
         };
+        // The INSERT and the id read are one step: a failure may have left a
+        // row the check can't find, so it refuses the commit.
         let id = {
             let mut open = tx.open().await?;
             tx.watch(insert_returning_id(&mut open, &sql, &params))
-                .await?
+                .await
         };
+        let id = unless_unchecked(&check, table.table_name(), id)?;
         check_at_commit(&check, self, table, &id);
         Ok(id)
     }

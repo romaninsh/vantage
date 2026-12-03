@@ -119,6 +119,26 @@ where
     }
 }
 
+/// `result` of reading back the id of a row an insert may have written,
+/// checked at commit. Without an id the row can't be checked, so a failure
+/// queues a refusal: the transaction can't commit the row even when the
+/// caller catches the error and carries on.
+pub(crate) fn unless_unchecked<R>(
+    check: &InsertCheck,
+    table: &str,
+    result: Result<R>,
+) -> Result<R> {
+    if let (Err(err), InsertCheck::AtCommit(tx)) = (&result, check) {
+        let refusal = error!(
+            format!("a row written into `{table}` couldn't be checked against its rule: {err}"),
+            table = table
+        )
+        .mark_conflict();
+        tx.defer_check(Box::pin(async move { Err(refusal) }));
+    }
+    result
+}
+
 /// After an insert of `id` checked at commit: queue the check that the
 /// stored row is in the set. A refusal is [`not_in_set`].
 pub(crate) fn check_at_commit<T, E>(check: &InsertCheck, db: &T, table: &Table<T, E>, id: &str)

@@ -28,7 +28,7 @@ use crate::sqlite::types::{AnySqliteType, SqliteType};
 use crate::table_writes::{
     InsertCheck, check_at_commit, existing_by_record, guard_insert, guard_new_row, guard_patch,
     guard_replace, in_own_transaction, null_derived_id, read_inserted,
-    settle_failed_derived_insert, settle_failed_insert, upsert_on_id,
+    settle_failed_derived_insert, settle_failed_insert, unless_unchecked, upsert_on_id,
 };
 use vantage_expressions::expr_any;
 
@@ -617,14 +617,16 @@ impl TableSource for SqliteDB {
         let base = or_abort(insert.expr());
         let returning = expr_any!("{} RETURNING {}", (base), (ident(&id_field_name)));
         let result = self.execute(&returning).await?;
-        let mut rows = parse_rows(table, result, &id_field_name)?;
-        let id = rows.swap_remove_index(0).map(|(id, _)| id).ok_or_else(|| {
-            error!(
-                "insert returned no usable id — the row's id came back NULL; \
-                     does the table's id column have a DEFAULT or AUTOINCREMENT?",
-                table = table.table_name()
-            )
-        })?;
+        let id = parse_rows(table, result, &id_field_name).and_then(|mut rows| {
+            rows.swap_remove_index(0).map(|(id, _)| id).ok_or_else(|| {
+                error!(
+                    "insert returned no usable id — the row's id came back NULL; \
+                         does the table's id column have a DEFAULT or AUTOINCREMENT?",
+                    table = table.table_name()
+                )
+            })
+        });
+        let id = unless_unchecked(&check, table.table_name(), id)?;
         check_at_commit(&check, self, table, &id);
         Ok(id)
     }
@@ -663,9 +665,12 @@ impl TableSource for SqliteDB {
             Ok(result) => result,
             Err(e) => return settle_failed_derived_insert(self, table, record, e).await,
         };
-        let Some((id, _)) = parse_rows(table, result, &id_field_name)?.swap_remove_index(0) else {
-            return Err(null_derived_id(table));
-        };
+        let id = parse_rows(table, result, &id_field_name).and_then(|mut rows| {
+            rows.swap_remove_index(0)
+                .map(|(id, _)| id)
+                .ok_or_else(|| null_derived_id(table))
+        });
+        let id = unless_unchecked(&check, table.table_name(), id)?;
         check_at_commit(&check, self, table, &id);
         let stored = read_inserted(&check, self, table, &id)
             .await?
