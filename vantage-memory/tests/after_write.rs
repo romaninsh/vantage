@@ -55,13 +55,14 @@ fn hook_sees_insert_patch_delete() {
 }
 
 /// From the store, and through a Vista, where the row is already stored when
-/// the hook fails: the hook's error comes back, not `Existed`.
+/// the hook fails: the hook's error comes back, not `Existed`, even one of
+/// conflict kind (a hook passing on its own write's refusal).
 #[tokio::test]
 async fn hook_error_comes_back_from_insert() {
     let store = MemoryStore::new();
     let t = store.table("loan");
     store.set_after_write(vec![Arc::new(|_, _, _, _| {
-        Err(vantage_core::error!("ensure failed"))
+        Err(vantage_core::error!("ensure failed").mark_conflict())
     })]);
     let e = t.insert(row(&[("n", "x")])).unwrap_err();
     assert!(e.to_string().contains("ensure failed"), "{e}");

@@ -85,6 +85,15 @@ impl MemoryTable {
         vantage_core::error!("Row already exists", table = self.name, id = id).mark_conflict()
     }
 
+    /// Run the hooks for the row an insert stored. Their error comes back
+    /// with no kind: only [`Self::duplicate`] is a conflict, so a caller that
+    /// reads a conflict as a lost race never mistakes a hook's for one.
+    fn fire_after_insert(&self, id: &str, row: &Row) -> vantage_core::Result<()> {
+        self.hooks
+            .fire(&self.name, id, Some(row))
+            .map_err(|e| vantage_core::error!(e.to_string()))
+    }
+
     /// Insert a new row. The id comes from the id column when supplied,
     /// else from the table's counter. An existing id is an error.
     pub fn insert(&self, record: Record<CborValue>) -> vantage_core::Result<String> {
@@ -116,7 +125,7 @@ impl MemoryTable {
             self.journal(|| Change::Insert(id.clone(), row.clone()));
             (id, row)
         };
-        self.hooks.fire(&self.name, &id, Some(&row))?;
+        self.fire_after_insert(&id, &row)?;
         Ok(id)
     }
 
@@ -132,7 +141,7 @@ impl MemoryTable {
             self.put_new(&mut rows, id, row.clone());
             self.journal(|| Change::Insert(id.to_string(), row.clone()));
         }
-        self.hooks.fire(&self.name, id, Some(&row))?;
+        self.fire_after_insert(id, &row)?;
         Ok(row)
     }
 
