@@ -22,7 +22,8 @@ pub(crate) enum Affinity {
     Date,
     Time,
     Instant,
-    /// Bytes: CBOR bytes only, text refused.
+    /// Bytes: CBOR bytes only. Text is refused, except empty text, which
+    /// clears the cell.
     Binary,
     /// Undeclared, untyped, computed, or of a type with no conversion.
     None,
