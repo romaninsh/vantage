@@ -52,7 +52,30 @@ pub struct StepReport {
     pub who: Option<String>,
     pub outcome: Outcome,
     pub result: Value,
+    /// What the step's `do` wrote; values a `db:` callback wrote are in `assumed` instead.
     pub writes: Vec<Write>,
+    /// Values the step's `db:` callbacks wrote: what the test assumed the database does.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub assumed: Vec<Assumed>,
+    /// Rows the step's `db:` callbacks deleted (a cascade), apart from the `do`'s deletes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub assumed_deletes: Vec<AssumedDelete>,
+}
+
+/// A row a `db:` callback deleted with `delete_raw`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AssumedDelete {
+    pub table: String,
+    pub id: String,
+}
+
+/// One value a `db:` callback wrote, as the store holds it after the step.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Assumed {
+    pub table: String,
+    pub id: String,
+    pub column: String,
+    pub value: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

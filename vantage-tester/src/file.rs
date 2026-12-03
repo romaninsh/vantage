@@ -51,6 +51,9 @@ pub struct Step {
     #[serde(rename = "as")]
     pub as_: Option<Session>,
     pub before: Option<String>,
+    /// Rhai that installs after-write callbacks on the step's data while its `do` runs. A
+    /// what-if's first step inherits it from the step it replaces; later steps don't.
+    pub db: Option<String>,
     #[serde(rename = "do")]
     pub do_: Option<Do>,
     #[serde(default, deserialize_with = "asserts")]

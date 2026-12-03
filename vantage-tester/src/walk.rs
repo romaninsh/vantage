@@ -8,6 +8,9 @@ use crate::tree::{Branch, Node, ResolvedStep, Tree, label};
 
 /// Progress, in walk order. Scenario names are labels (`revoked ← funded`). `FileStarted`
 /// carries the number of steps in the tree, for a `12/40` counter.
+// A handful of events per step, passed straight to a callback: boxing the
+// report would only change the type callers match on.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum Event {
     FileStarted { path: String, total: usize },
@@ -220,5 +223,7 @@ fn not_run(step: &ResolvedStep, reason: &str) -> StepReport {
         },
         result: serde_json::Value::Null,
         writes: Vec::new(),
+        assumed: Vec::new(),
+        assumed_deletes: Vec::new(),
     }
 }

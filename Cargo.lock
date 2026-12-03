@@ -5973,7 +5973,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-memory"
-version = "5.1.1"
+version = "5.2.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -6151,7 +6151,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-tester"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "indexmap 2.14.0",

@@ -11,6 +11,7 @@ use tokio::sync::broadcast;
 use vantage_types::Record;
 
 use super::events::{EVENT_CAPACITY, MemoryChange};
+use super::hooks::Hooks;
 use super::ids::{IdGen, supplied_id};
 use super::index::Indexes;
 use super::write::Change;
@@ -30,6 +31,8 @@ pub struct MemoryTable {
     pub(super) ids: Arc<IdGen>,
     /// On a transaction's copy only: its writes, replayed at commit.
     pub(super) journal: Option<Mutex<Vec<Change>>>,
+    /// The owning store's after-write hooks; a transaction's copy has none.
+    pub(super) hooks: Hooks,
     events: broadcast::Sender<MemoryChange>,
     quiet: AtomicBool,
     /// Set when a write happens while quiet; cleared by `set_quiet(false)`,
@@ -50,6 +53,7 @@ impl MemoryTable {
             }),
             name,
             def,
+            hooks: Hooks::default(),
             events,
             quiet: AtomicBool::new(false),
             missed: AtomicBool::new(false),
@@ -74,8 +78,9 @@ impl MemoryTable {
 
     /// An independent copy: the same rows and indexes, its own id counter
     /// from where this one stands, a fresh change channel, no journal.
-    pub(super) fn detached_copy(&self) -> MemoryTable {
+    pub(super) fn detached_copy(&self, hooks: Hooks) -> MemoryTable {
         let mut copy = MemoryTable::new(self.name.clone(), self.def.clone());
+        copy.hooks = hooks;
         copy.ids = Arc::new(self.ids.fork());
         let rows = self.rows.read();
         let held = copy.rows.get_mut();

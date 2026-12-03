@@ -138,6 +138,15 @@ impl Builder<'_> {
                     step = step.step
                 ));
             }
+            // A what-if's first step may take `db:` before it inherits `do`;
+            // with no `do` to inherit, its callbacks would never run.
+            if resolved.db.is_some() && resolved.do_.is_none() {
+                return Err(error!(
+                    "`db:` callbacks fire on the writes of the step's `do`; this step has no `do`",
+                    scenario = name,
+                    step = step.step
+                ));
+            }
             let mut what_ifs = Vec::new();
             match &step.what_if {
                 None => {}
@@ -187,9 +196,10 @@ impl Builder<'_> {
     }
 }
 
-/// A what-if's first step takes everything it leaves out (`clock`, `as`, `before`, `do`, `stub`,
-/// `assert`) from the step it replaces, never `step`, `vars` or `what_if`; with `fails:` it
-/// doesn't take `assert`.
+/// A what-if's first step takes everything it leaves out (`clock`, `as`, `before`, `db`, `do`,
+/// `stub`, `assert`) from the step it replaces, never `step`, `vars` or `what_if`; with `fails:` it
+/// doesn't take `assert`. The branch forks before that step runs, so its callbacks come only
+/// through `db`.
 fn inherit(step: &Step, anchor: &Step) -> Step {
     let assert = match &step.assert {
         None if step.fails.is_none() => anchor.assert.clone(),
@@ -199,6 +209,7 @@ fn inherit(step: &Step, anchor: &Step) -> Step {
         clock: step.clock.or(anchor.clock),
         as_: step.as_.clone().or_else(|| anchor.as_.clone()),
         before: step.before.clone().or_else(|| anchor.before.clone()),
+        db: step.db.clone().or_else(|| anchor.db.clone()),
         do_: step.do_.clone().or_else(|| anchor.do_.clone()),
         stub: if step.stub.is_empty() {
             anchor.stub.clone()
@@ -218,6 +229,7 @@ fn resolve_step(step: &Step, session: &Option<Session>, stub: &Stubs) -> Resolve
         clock: step.clock,
         session: step.as_.clone().or_else(|| session.clone()),
         before: step.before.clone(),
+        db: step.db.clone(),
         do_: step.do_.clone(),
         assert: step
             .assert

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0 — 2026-12-03
+
+- Steps take `db:`, a script that installs callbacks on the store for that step only. It is refused without `do:`, and on a scenario (a scenario still refuses unknown keys). `ResolvedStep` gains `db`. A what-if's first step inherits `db:` from the step it replaces, as it does `before:` and `do:`; one left with `db:` but no `do` after inheriting is refused too.
+- Breaking: `StepReport` and `StepRun` gain `assumed` (`Assumed { table, id, column, value }`) and `assumed_deletes` (`AssumedDelete { table, id }`). A column a callback set to the value now in the diff moves out of `writes` into `assumed`, and a write left with no columns is dropped. A row a callback deleted moves into `assumed_deletes`. `StepReport` skips either list when empty.
+- Requires vantage-memory 5.2.0.
+
 ## 0.2.0 — 2026-11-28
 
 - Breaking: `ClockUnit` gains `Seconds`, so exhaustive matches need an arm. The scenario clock

@@ -113,6 +113,8 @@ impl ScenarioHost for MapHost {
         Ok(StepRun {
             result: json!(writes.len()),
             writes,
+            assumed: Vec::new(),
+            assumed_deletes: Vec::new(),
         })
     }
 

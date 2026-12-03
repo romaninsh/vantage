@@ -15,7 +15,8 @@ pub use eval::{MemoryCondition, Query};
 #[cfg(feature = "rhai")]
 pub use rule_vocab::register_memory_rule_vocab;
 pub use store::{
-    MemoryChange, MemoryStore, MemoryTable, MemoryTableHandle, Row, TableDef, UpsertOutcome,
+    AfterWrite, MemoryChange, MemoryStore, MemoryTable, MemoryTableHandle, Row, TableDef,
+    UpsertOutcome,
 };
 pub use typed::{MemoryDB, MemoryRollup, MemoryRollupExt, operation::MemoryOperation};
 pub use types::{AnyMemoryType, MemoryType, MemoryTypeVariants};
