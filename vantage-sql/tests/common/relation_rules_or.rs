@@ -118,16 +118,46 @@ macro_rules! relation_rules_or_tests {
             format!("{:?}", ruled(script).await.unwrap_err())
         }
 
+        /// `or` of two relations, `or` of an array, `and` inside `or`, and
+        /// chained `where`s, which are `and`: each picks its own projects.
         #[tokio::test]
-        async fn or_of_two_relations_filters_rows() {
+        async fn or_and_and_combine_relation_conditions() {
             let script = r#"table.where(|t| or(
                 t.ref("members").where("user_id", 10).exists(),
                 t.ref("followers").where("user_id", 10).exists(),
             ));"#;
-            let (ids, described) = ruled(script).await.unwrap();
-            assert_eq!(ids, ["1", "2", "3"], "on a member or a follower row; 4 has neither");
+            let (either, described) = ruled(script).await.unwrap();
+            assert_eq!(either, ["1", "2", "3"], "on a member or a follower row; 4 has neither");
             assert!(described[0].starts_with("(EXISTS"), "{described:?}");
             assert!(described[0].contains(") OR EXISTS"), "{described:?}");
+
+            let array = r#"table.where(|t| or([
+                t.ref("members").where("user_id", 20).exists(),
+                t.ref("followers").where("user_id", 30).exists(),
+                t.ref("members").where("user_id", 99).exists(),
+            ]));"#;
+            assert_eq!(ids(array).await, ["2", "3", "4"]);
+
+            let nested = r#"table.where(|t| or(
+                and(
+                    t.ref("members").where("user_id", 10).exists(),
+                    t.ref("members").where("user_id", 20).exists(),
+                ),
+                t.ref("followers").where("user_id", 30).exists(),
+            ));"#;
+            assert_eq!(ids(nested).await, ["3", "4"]);
+
+            let chained = ids(r#"table
+                .where(|t| t.ref("members").where("user_id", 10).exists())
+                .where(|t| t.ref("members").where("user_id", 20).exists());"#)
+            .await;
+            let and = ids(r#"table.where(|t| and(
+                t.ref("members").where("user_id", 10).exists(),
+                t.ref("members").where("user_id", 20).exists(),
+            ));"#)
+            .await;
+            assert_eq!(chained, ["3"]);
+            assert_eq!(chained, and);
         }
 
         /// A host with every dialect has one `or`; the conditions pick the
@@ -152,28 +182,6 @@ macro_rules! relation_rules_or_tests {
         }
 
         #[tokio::test]
-        async fn or_takes_an_array_of_three() {
-            let script = r#"table.where(|t| or([
-                t.ref("members").where("user_id", 20).exists(),
-                t.ref("followers").where("user_id", 30).exists(),
-                t.ref("members").where("user_id", 99).exists(),
-            ]));"#;
-            assert_eq!(ids(script).await, ["2", "3", "4"]);
-        }
-
-        #[tokio::test]
-        async fn and_nested_in_or() {
-            let script = r#"table.where(|t| or(
-                and(
-                    t.ref("members").where("user_id", 10).exists(),
-                    t.ref("members").where("user_id", 20).exists(),
-                ),
-                t.ref("followers").where("user_id", 30).exists(),
-            ));"#;
-            assert_eq!(ids(script).await, ["3", "4"]);
-        }
-
-        #[tokio::test]
         async fn or_with_a_bool_fails_the_load() {
             let err = load_error(r#"table.where(|t| or(t.ref("members").exists(), true));"#).await;
             assert!(err.contains("or(): argument 2 is a bool, not a condition"), "{err}");
@@ -187,21 +195,6 @@ macro_rules! relation_rules_or_tests {
             assert!(err.contains("or() needs at least one condition"), "{err}");
             let err = load_error(r#"table.where(|t| and([]));"#).await;
             assert!(err.contains("and() needs at least one condition"), "{err}");
-        }
-
-        #[tokio::test]
-        async fn chained_where_is_and() {
-            let chained = ids(r#"table
-                .where(|t| t.ref("members").where("user_id", 10).exists())
-                .where(|t| t.ref("members").where("user_id", 20).exists());"#)
-            .await;
-            let and = ids(r#"table.where(|t| and(
-                t.ref("members").where("user_id", 10).exists(),
-                t.ref("members").where("user_id", 20).exists(),
-            ));"#)
-            .await;
-            assert_eq!(chained, ["3"]);
-            assert_eq!(chained, and);
         }
 
         #[tokio::test]

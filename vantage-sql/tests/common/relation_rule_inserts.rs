@@ -12,37 +12,13 @@
 
 macro_rules! relation_rule_inserts_tests {
     ($db:ty, $value:ty, $register:path) => {
-        relation_rule_inserts_tests!(@tests $db, $value, $register);
+        relation_rule_inserts_tests!(@tests $db, $value, $register, false);
     };
+    // `concurrent`: the database runs two open transactions side by side.
     ($db:ty, $value:ty, $register:path, concurrent) => {
-        relation_rule_inserts_tests!(@tests $db, $value, $register);
-
-        #[cfg(all(feature = "vista", feature = "rhai"))]
-        mod relation_rule_inserts_concurrent {
-            use super::relation_rule_inserts::*;
-
-            /// Another connection's uncommitted link isn't seen by the
-            /// check: the task is refused.
-            #[tokio::test]
-            async fn uncommitted_link_of_another_transaction_does_not_count() {
-                let db = setup(&[3001]).await;
-                let other = Transaction::new();
-                assignee(db.in_transaction(&other).unwrap())
-                    .insert_value("3001", &link(3001, 10))
-                    .await
-                    .unwrap();
-
-                let tx = Transaction::new();
-                let tasks = ruled_tasks(db.clone()).with_data_source(db.in_transaction(&tx).unwrap());
-                tasks.insert_value("3001", &task("secret")).await.unwrap();
-                let err = tx.commit().await.unwrap_err();
-                other.rollback().await.unwrap();
-                assert!(err.context.contains_key("outside_set"), "{err:?}");
-                assert!(stored(&db, "ri_task", "3001").await.is_none());
-            }
-        }
+        relation_rule_inserts_tests!(@tests $db, $value, $register, true);
     };
-    (@tests $db:ty, $value:ty, $register:path) => {
+    (@tests $db:ty, $value:ty, $register:path, $concurrent:literal) => {
       #[cfg(all(feature = "vista", feature = "rhai"))]
       pub(crate) mod relation_rule_inserts {
         pub(crate) use super::*;
@@ -149,11 +125,14 @@ macro_rules! relation_rule_inserts_tests {
                 .unwrap()
         }
 
-        /// A task written before its assignee link in one block is in the
-        /// set at commit: the check sees the block's own link.
+        /// The check at commit reads the block's own links and nothing else:
+        /// a task written before its own link passes; a task whose block
+        /// links another task is refused, and nothing of the block stays;
+        /// another transaction's uncommitted link doesn't count either.
         #[tokio::test]
-        async fn task_and_its_assignee_in_one_block_pass() {
-            let db = setup(&[1001]).await;
+        async fn the_check_at_commit_reads_only_this_blocks_links() {
+            let db = setup(&[1001, 1002, 1003, 3001]).await;
+
             let tx = Transaction::new();
             let in_tx = db.in_transaction(&tx).unwrap();
             let tasks = ruled_tasks(db.clone()).with_data_source(in_tx.clone());
@@ -161,7 +140,32 @@ macro_rules! relation_rule_inserts_tests {
             assert!(matches!(written, vantage_dataset::Inserted::Created(_)), "{written:?}");
             assignee(in_tx).insert_value("1001", &link(1001, 10)).await.unwrap();
             tx.commit().await.unwrap();
-            assert!(ruled_tasks(db).get_value("1001").await.unwrap().is_some());
+            assert!(ruled_tasks(db.clone()).get_value("1001").await.unwrap().is_some());
+
+            let tx = Transaction::new();
+            let in_tx = db.in_transaction(&tx).unwrap();
+            let tasks = ruled_tasks(db.clone()).with_data_source(in_tx.clone());
+            tasks.insert_value("1002", &task("secret")).await.unwrap();
+            assignee(in_tx).insert_value("1003", &link(1003, 10)).await.unwrap();
+            let err = tx.commit().await.unwrap_err();
+            assert!(err.to_string().contains("record does not belong to this set"), "{err}");
+            assert!(stored(&db, "ri_task", "1002").await.is_none());
+            assert!(stored(&db, "ri_task_user", "1003").await.is_none());
+
+            if $concurrent {
+                let other = Transaction::new();
+                assignee(db.in_transaction(&other).unwrap())
+                    .insert_value("3001", &link(3001, 10))
+                    .await
+                    .unwrap();
+                let tx = Transaction::new();
+                let tasks = ruled_tasks(db.clone()).with_data_source(db.in_transaction(&tx).unwrap());
+                tasks.insert_value("3001", &task("secret")).await.unwrap();
+                let err = tx.commit().await.unwrap_err();
+                other.rollback().await.unwrap();
+                assert!(err.context.contains_key("outside_set"), "{err:?}");
+                assert!(stored(&db, "ri_task", "3001").await.is_none());
+            }
         }
 
         /// Through a Vista, with the id the database gives: the new row is
@@ -185,21 +189,6 @@ macro_rules! relation_rule_inserts_tests {
             assignee(in_tx).insert_value(&id, &link(task_id, 10)).await.unwrap();
             tx.commit().await.unwrap();
             assert!(ruled_tasks(db).get_value(&id).await.unwrap().is_some());
-        }
-
-        #[tokio::test]
-        async fn task_without_its_link_is_refused_at_block_end_and_nothing_is_written() {
-            let db = setup(&[1002, 1003]).await;
-            let tx = Transaction::new();
-            let in_tx = db.in_transaction(&tx).unwrap();
-            let tasks = ruled_tasks(db.clone()).with_data_source(in_tx.clone());
-            tasks.insert_value("1002", &task("secret")).await.unwrap();
-            // Another task's link, written by the same block.
-            assignee(in_tx).insert_value("1003", &link(1003, 10)).await.unwrap();
-            let err = tx.commit().await.unwrap_err();
-            assert!(err.to_string().contains("record does not belong to this set"), "{err}");
-            assert!(stored(&db, "ri_task", "1002").await.is_none());
-            assert!(stored(&db, "ri_task_user", "1003").await.is_none());
         }
 
         #[tokio::test]
