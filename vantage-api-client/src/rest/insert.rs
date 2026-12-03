@@ -389,8 +389,9 @@ impl RestInsertEndpoint {
         } else {
             format!("{} s", delay.as_secs())
         };
+        // Neither name may bring a query string, which can carry a secret.
         let table = if self.table.is_empty() {
-            self.path.as_str()
+            self.path.split('?').next().unwrap_or_default()
         } else {
             self.table.as_str()
         };
