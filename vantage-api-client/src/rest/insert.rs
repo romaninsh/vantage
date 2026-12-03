@@ -161,7 +161,9 @@ impl RestApi {
             .transpose()?;
         Ok(RestInsertEndpoint {
             api: self.clone(),
-            table: endpoint.to_string(),
+            // The label goes into log lines and errors, which redaction
+            // doesn't cover: a query string there may carry a secret.
+            table: endpoint.split('?').next().unwrap_or(endpoint).to_string(),
             path: block.path.clone().unwrap_or_else(|| endpoint.to_string()),
             query: block
                 .query

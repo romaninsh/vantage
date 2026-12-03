@@ -132,37 +132,6 @@ async fn retries_stop_after_five_attempts() {
     assert_eq!(started.elapsed(), Duration::from_secs(1 + 2 + 4 + 8));
 }
 
-/// A 429 means the server refused the request without acting on it, so it is
-/// resent even on a table that never declared a repeat safe.
-#[tokio::test(start_paused = true)]
-async fn retry_after_is_honoured_up_to_thirty_seconds() {
-    for (asked, waited) in [(10, 10), (120, 30)] {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(
-                ResponseTemplate::new(429).insert_header("Retry-After", asked.to_string()),
-            )
-            .up_to_n_times(1)
-            .with_priority(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(204))
-            .mount(&server)
-            .await;
-        let ep = endpoint(&server, "{}");
-
-        let started = Instant::now();
-        ep.send(&[record("a")]).await.unwrap();
-
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed >= Duration::from_secs(waited) && elapsed < Duration::from_secs(waited + 1),
-            "Retry-After {asked} waited {elapsed:?}"
-        );
-    }
-}
-
 /// The lines the `tracing` subscriber writes, kept for the test to read.
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
@@ -188,8 +157,11 @@ impl Captured {
     }
 }
 
+/// A 429 means the server refused the request without acting on it, so it is
+/// resent even on a table that never declared a repeat safe. Each wait is
+/// logged once, at INFO, with the server, the wait and the attempt.
 #[tokio::test(start_paused = true)]
-async fn retried_429_logs_the_wait() {
+async fn retry_after_is_honoured_up_to_thirty_seconds() {
     let captured = Captured::default();
     let writer = captured.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -199,29 +171,47 @@ async fn retried_429_logs_the_wait() {
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
 
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "16"))
-        .up_to_n_times(1)
-        .with_priority(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200))
-        .mount(&server)
-        .await;
-    endpoint(&server, "{}").send(&[record("a")]).await.unwrap();
+    for (asked, waited) in [(10, 10), (120, 30)] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(429).insert_header("Retry-After", asked.to_string()),
+            )
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        let ep = endpoint(&server, "{}");
+
+        let started = Instant::now();
+        ep.send(&[record("a")]).await.unwrap();
+
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_secs(waited) && elapsed < Duration::from_secs(waited + 1),
+            "Retry-After {asked} waited {elapsed:?}"
+        );
+    }
 
     let retries: Vec<String> = captured
         .lines()
         .into_iter()
         .filter(|l| l.contains("retrying"))
         .collect();
-    assert_eq!(retries.len(), 1, "{retries:#?}");
+    assert_eq!(retries.len(), 2, "{retries:#?}");
     assert!(retries[0].contains(" INFO "), "{}", retries[0]);
     assert!(
-        retries[0].contains("events: 429 from 127.0.0.1, retrying in 16 s (attempt 2)"),
+        retries[0].contains("events: 429 from 127.0.0.1, retrying in 10 s (attempt 2)"),
         "{}",
         retries[0]
+    );
+    assert!(
+        retries[1].contains("retrying in 30 s (attempt 2)"),
+        "{}",
+        retries[1]
     );
 }
