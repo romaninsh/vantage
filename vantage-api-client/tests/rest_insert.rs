@@ -3,11 +3,13 @@
 mod support;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ciborium::Value as CborValue;
 use serde_json::json;
 use support::{mount, requests, test_client};
 use vantage_api_client::{ResponseShape, RestApi, RestApiVistaFactory, RestApiVistaSpec};
+use vantage_core::Priority;
 use vantage_dataset::Inserted;
 use vantage_dataset::traits::{InsertableValueSet, ReadableValueSet, WritableValueSet};
 use vantage_types::Record;
@@ -140,19 +142,60 @@ async fn rest_vista_insert_without_id_on_a_batching_target_is_accepted() {
     assert_eq!(inserted, Inserted::Accepted);
 }
 
+/// `Unavailable` is the kind callers retry, so only a table that declared a
+/// repeat safe reports it (see `retries_stop_after_five_attempts`).
 #[tokio::test]
-async fn rest_insert_503_is_unavailable() {
+async fn rest_insert_failure_is_not_unavailable_without_a_safe_repeat() {
     let server = MockServer::start().await;
     mount(&server, "POST", 503, "").await;
     let events = build(&server, EVENTS).unwrap();
     let err = events.insert_value("1", &record("x")).await.unwrap_err();
-    assert!(err.is_unavailable(), "{err}");
+    assert!(!err.is_unavailable(), "{err}");
+    assert!(err.to_string().contains("503"), "{err}");
 
     let server = MockServer::start().await;
     mount(&server, "POST", 400, "").await;
     let events = build(&server, EVENTS).unwrap();
     let err = events.insert_value("1", &record("x")).await.unwrap_err();
     assert!(!err.is_unavailable(), "{err}");
+}
+
+/// An insert-only table whose API refuses connections (nothing listens on
+/// the discard port).
+fn closed(yaml: &str) -> Vista {
+    let spec: RestApiVistaSpec = serde_yaml_ng::from_str(yaml).unwrap();
+    let api = RestApi::builder("http://127.0.0.1:9")
+        .http_client(test_client())
+        .build();
+    RestApiVistaFactory::new(api).build_from_spec(spec).unwrap()
+}
+
+#[tokio::test]
+async fn non_idempotent_insert_fails_on_first_transport_error() {
+    // Written as a Dio writes: `Essential`, someone waits on it.
+    let events = closed(&EVENTS.replace("{ method: POST }", "{ idempotent: false }"));
+    let row = record("x");
+    let insert = Priority::Essential.scope(events.insert_value("1", &row));
+    let err = tokio::time::timeout(Duration::from_secs(1), insert)
+        .await
+        .expect("a non-idempotent insert must not retry a transport error")
+        .unwrap_err();
+    // Not `Unavailable`: that is the kind callers retry.
+    assert!(!err.is_unavailable(), "{err}");
+    assert!(err.to_string().contains("not retried"), "{err}");
+}
+
+#[tokio::test]
+async fn idempotent_insert_still_retries() {
+    let events = closed(&EVENTS.replace("{ method: POST }", "{ idempotent: true }"));
+    let row = record("x");
+    let insert = Priority::Essential.scope(events.insert_value("1", &row));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), insert)
+            .await
+            .is_err(),
+        "an idempotent insert keeps retrying a transport error"
+    );
 }
 
 #[tokio::test]

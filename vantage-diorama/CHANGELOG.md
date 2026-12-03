@@ -6,6 +6,10 @@
 - A hub fact or re-check that leaves a cached row unchanged still announces it when the master has binary columns: the bytes may have changed, and a record view re-reads them.
 - A write through a set narrowed by a condition on a binary column is refused (unsupported): the held row has no bytes to judge, and an absent cell would read as NULL.
 
+## 2.2.3 — 2026-12-03
+
+- B6: a Dio whose views page their windows skips the refresher's `max_age` check at build and at open. Each view's opening window fetch is the fresh load, so one open no longer reads the same window twice.
+
 ## 2.2.2 — 2026-11-28
 
 - A write refused because it falls outside a Dio's set carries the context `outside_set` with the table's name, whichever rule refuses it (the residual query or a literal condition). Kinds and messages are unchanged.

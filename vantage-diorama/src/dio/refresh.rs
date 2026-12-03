@@ -130,9 +130,18 @@ impl DioInner {
     /// and the cache's last refresh is older than it, or was never recorded.
     /// Never blocks the caller, and at most one check runs per Dio at a time.
     /// Skipped while a detached eager start is still copying: that start is
-    /// the fresh load, and it records the time when it lands.
+    /// the fresh load, and it records the time when it lands. Skipped for a
+    /// Dio whose views page their windows and re-pull them on open.
     pub(crate) fn refresh_if_stale(self: &Arc<Self>) {
         if !self.seed_complete.load(Ordering::SeqCst) {
+            return;
+        }
+        // Each paged view's opening fetch re-reads its window from the master
+        // whatever the cache holds: that is the fresh load. A refresh here
+        // would only fetch the same window a second time.
+        if self.lens.tuning().refresh_on_open
+            && self.lens.callbacks.loader.pages(self.master.capabilities())
+        {
             return;
         }
         let Some(max_age) = self.max_age() else {

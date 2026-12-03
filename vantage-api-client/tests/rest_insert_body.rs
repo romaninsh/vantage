@@ -223,12 +223,55 @@ async fn a_body_secret_never_reaches_an_error_or_debug_output() {
 }
 
 #[tokio::test]
-async fn a_body_template_that_does_not_compile_fails_the_table_build() {
+async fn insert_body_with_let_statements_works() {
     let server = accepting().await;
-    let Err(err) = endpoint(&server, "{ body: '#{ broken: ' }").await else {
-        panic!("a template that does not compile must not build");
+    let body = "
+batch: 2
+body: |
+  let to = records.map(|r| r.name);
+  let kind = \"bulk\";
+  if records.len() < 2 { kind = \"single\"; }
+  #{ to: to, kind: kind }
+";
+    let ep = endpoint(&server, body).await.unwrap();
+    ep.send(&[record("a", 1), record("b", 1)]).await.unwrap();
+    assert_eq!(
+        bodies(&server).await,
+        vec![json!({"to": ["a", "b"], "kind": "bulk"})]
+    );
+
+    // A body that ends in a statement, or says nothing, has no request.
+    for body in ["{ body: 'let request = #{ x: 1 };' }", "{ body: '' }"] {
+        let server = accepting().await;
+        let ep = endpoint(&server, body).await.unwrap();
+        let err = ep.send(&[record("a", 1)]).await.unwrap_err().to_string();
+        assert!(err.contains("ends in a statement"), "{body}: {err}");
+        assert!(bodies(&server).await.is_empty(), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn broken_insert_body_fails_the_table_load_quoting_its_line() {
+    let yaml = "
+name: events
+api:
+  read: false
+  insert:
+    body: |
+      let to = record.name;
+      #{ to: to, broken: }
+columns:
+  name: { type: string }
+";
+    let spec: RestApiVistaSpec = serde_yaml_ng::from_str(yaml).unwrap();
+    let factory = RestApiVistaFactory::new(RestApi::builder("http://127.0.0.1:9").build());
+    let Err(err) = factory.build_from_spec(spec) else {
+        panic!("a body that does not compile must fail the table load");
     };
-    assert!(err.to_string().contains("api.insert.body"), "{err}");
+    let err = err.to_string();
+    assert!(err.contains("api.insert.body does not compile"), "{err}");
+    assert!(err.contains("line 2"), "{err}");
+    assert!(err.contains("#{ to: to, broken: }"), "{err}");
 }
 
 #[tokio::test]
