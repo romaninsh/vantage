@@ -45,8 +45,14 @@ pub struct RestInsertEndpoint {
     secrets: IndexMap<String, String>,
 }
 
+/// `name` up to its query string, which may carry a secret.
+fn without_query(name: &str) -> &str {
+    name.split('?').next().unwrap_or_default()
+}
+
 impl std::fmt::Debug for RestInsertEndpoint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redaction = self.redaction();
         let query: Vec<String> = self
             .query
             .iter()
@@ -54,8 +60,8 @@ impl std::fmt::Debug for RestInsertEndpoint {
             .collect();
         f.debug_struct("RestInsertEndpoint")
             .field("api", &self.api)
-            .field("table", &self.table)
-            .field("path", &self.path)
+            .field("table", &redaction.text(without_query(&self.table)))
+            .field("path", &redaction.text(without_query(&self.path)))
             .field("query", &query)
             .field("accept", &self.accept)
             .field("batch", &self.batch)
@@ -381,7 +387,7 @@ impl RestInsertEndpoint {
             true => &self.path,
             false => &self.table,
         };
-        redaction.text(name.split('?').next().unwrap_or_default())
+        redaction.text(without_query(name))
     }
 
     /// `email_out: 429 from api.mailtrap.io, retrying in 16 s (attempt 2)`.

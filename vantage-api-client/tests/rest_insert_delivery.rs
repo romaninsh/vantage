@@ -200,6 +200,8 @@ async fn retry_after_is_honoured_up_to_thirty_seconds() {
             .mount(&server)
             .await;
         let ep = endpoint_named(&server, block, name);
+        let debug = format!("{ep:?}");
+        assert!(!debug.contains("s3cret"), "{debug}");
 
         let started = Instant::now();
         ep.send(&[record("a")]).await.unwrap();
