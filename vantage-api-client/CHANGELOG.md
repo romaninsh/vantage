@@ -4,7 +4,7 @@
 
 - B2: `api.insert.body` is a script whose last expression is the request, so `let` and `if` statements work. A body that doesn't compile fails the table build, naming the line and quoting it. A body that ends in a statement, or is empty, is refused when rendered instead of sending `null`.
 - B4: **Changed kind.** An insert on a table with neither `idempotent` nor `idempotency_key` that fails with a transport error, 408 or 5xx is no longer `Unavailable`. It is a Generic error, "REST insert failed and is not retried", with the transport error as its source. Callers that retry `Unavailable` (vantage-table under `Priority::Essential`, and so a Dio write) no longer repeat it until their deadline.
-- B5: each insert retry after a 429 or a `Retry-After` logs one info line naming the table, the status, the host, the wait and the attempt: `email_out: 429 from api.mailtrap.io, retrying in 16 s (attempt 2)`. The table label in that line and in the "not retried" error leaves out the endpoint's query string, which redaction doesn't cover.
+- B5: each insert retry after a 429 or a `Retry-After` logs one info line naming the table, the status, the host, the wait and the attempt: `email_out: 429 from api.mailtrap.io, retrying in 16 s (attempt 2)`. The table label in that line and in the "not retried" error (the table's name, or the path when unnamed) leaves out any query string and masks every registered secret.
 
 ## 3.0.1 — 2026-11-26
 

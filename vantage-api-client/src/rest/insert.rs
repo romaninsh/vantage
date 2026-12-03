@@ -161,9 +161,7 @@ impl RestApi {
             .transpose()?;
         Ok(RestInsertEndpoint {
             api: self.clone(),
-            // The label goes into log lines and errors, which redaction
-            // doesn't cover: a query string there may carry a secret.
-            table: endpoint.split('?').next().unwrap_or(endpoint).to_string(),
+            table: endpoint.to_string(),
             path: block.path.clone().unwrap_or_else(|| endpoint.to_string()),
             query: block
                 .query
@@ -356,7 +354,7 @@ impl RestInsertEndpoint {
                 return Err(failure.error).context(error!(
                     "REST insert failed and is not retried: the table declares \
                      neither idempotent nor idempotency_key",
-                    table = self.table.as_str()
+                    table = self.label(redaction)
                 ));
             }
             if !failure.retryable || attempt >= MAX_ATTEMPTS {
@@ -369,14 +367,31 @@ impl RestInsertEndpoint {
             attempt += 1;
             // A server holding us back is worth a line: the wait adds up.
             if failure.rate_limited || failure.retry_after.is_some() {
-                self.log_held_back(&failure, delay, attempt);
+                self.log_held_back(&failure, delay, attempt, redaction);
             }
             tokio::time::sleep(delay).await;
         }
     }
 
+    /// The table's name for log lines and errors, which redaction doesn't
+    /// otherwise cover: the path when unnamed, without a query string, and
+    /// with every registered secret masked.
+    fn label(&self, redaction: &Redaction) -> String {
+        let name = match self.table.is_empty() {
+            true => &self.path,
+            false => &self.table,
+        };
+        redaction.text(name.split('?').next().unwrap_or_default())
+    }
+
     /// `email_out: 429 from api.mailtrap.io, retrying in 16 s (attempt 2)`.
-    fn log_held_back(&self, failure: &Failure, delay: Duration, attempt: usize) {
+    fn log_held_back(
+        &self,
+        failure: &Failure,
+        delay: Duration,
+        attempt: usize,
+        redaction: &Redaction,
+    ) {
         let host = reqwest::Url::parse(self.api.base_url())
             .ok()
             .and_then(|url| url.host_str().map(str::to_string))
@@ -389,12 +404,7 @@ impl RestInsertEndpoint {
         } else {
             format!("{} s", delay.as_secs())
         };
-        // Neither name may bring a query string, which can carry a secret.
-        let table = if self.table.is_empty() {
-            self.path.split('?').next().unwrap_or_default()
-        } else {
-            self.table.as_str()
-        };
+        let table = self.label(redaction);
         tracing::info!(
             target: "vantage_api_client::rest",
             table,

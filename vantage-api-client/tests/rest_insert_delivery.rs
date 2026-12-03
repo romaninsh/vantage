@@ -29,13 +29,17 @@ fn no_idle_timers_client() -> reqwest::Client {
 }
 
 fn endpoint(server: &MockServer, block: &str) -> RestInsertEndpoint {
+    endpoint_named(server, block, "events")
+}
+
+fn endpoint_named(server: &MockServer, block: &str, name: &str) -> RestInsertEndpoint {
     let api = RestApi::builder(server.uri())
         .response_shape(ResponseShape::BareArray)
         .http_client(no_idle_timers_client())
         .no_request_timeout()
         .build();
     let block: ApiInsertBlock = serde_yaml_ng::from_str(block).unwrap();
-    api.insert_endpoint(&block, "events").unwrap()
+    api.insert_endpoint(&block, name).unwrap()
 }
 
 fn record(name: &str) -> Record<CborValue> {
@@ -171,7 +175,17 @@ async fn retry_after_is_honoured_up_to_thirty_seconds() {
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
 
-    for (asked, waited) in [(10, 10), (120, 30)] {
+    // The second endpoint is named with a secret, in its path and its query:
+    // the log line masks one and leaves the other out.
+    for (asked, waited, name, block) in [
+        (10, 10, "events", "{}"),
+        (
+            120,
+            30,
+            "events-s3cret?key=s3cret",
+            "query: { key: s3cret }",
+        ),
+    ] {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .respond_with(
@@ -185,7 +199,7 @@ async fn retry_after_is_honoured_up_to_thirty_seconds() {
             .respond_with(ResponseTemplate::new(204))
             .mount(&server)
             .await;
-        let ep = endpoint(&server, "{}");
+        let ep = endpoint_named(&server, block, name);
 
         let started = Instant::now();
         ep.send(&[record("a")]).await.unwrap();
@@ -210,8 +224,9 @@ async fn retry_after_is_honoured_up_to_thirty_seconds() {
         retries[0]
     );
     assert!(
-        retries[1].contains("retrying in 30 s (attempt 2)"),
+        retries[1].contains("events-***: 429 from 127.0.0.1, retrying in 30 s (attempt 2)"),
         "{}",
         retries[1]
     );
+    assert!(!retries[1].contains("s3cret"), "{}", retries[1]);
 }
