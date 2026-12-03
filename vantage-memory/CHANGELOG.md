@@ -1,5 +1,14 @@
 # Changelog
 
+## 5.2.0 — 2026-12-03
+
+- After-write hooks: `MemoryStore::set_after_write(Vec<AfterWrite>)` and `clear_after_write()`. A hook is `Fn(&MemoryStore, table, id, Option<&Record>)`, fired after `insert`, `insert_as`, `replace`, `upsert` (when it changed a row), `patch` (the merged row) and `delete` (`None`), in order, stopping at the first error. Hooks fire after the table lock is released, so a hook may read or write any table.
+- The hook gets the store the write landed in. A `fork()` copies the hooks, and its hooks receive the fork.
+- `without_hooks(|| …)` runs a synchronous closure with hooks off for every store on the thread, so a hook can write back without re-entering.
+- `take_after_write_error()` returns and clears the first hook error from any write path. `insert` and `insert_as` also return it, with the row already stored; `replace`, `upsert`, `patch` and `delete` can't, so use this.
+- Writes in a transaction fire hooks at commit, in order, after the locks are released. A read inside the open transaction doesn't see a hook's value until commit.
+- A generated id on an int-keyed table is stored and read back as an integer, so `where("id", Eq, int)` finds it. It used to come back as text.
+
 ## 5.1.0 — 2026-11-28
 
 - A write refused because it falls outside a conditioned table's set (a record that doesn't belong, a patch that moves the row out, a patch of a row the set doesn't hold, an id held by a row outside it) carries the context `outside_set` with the table's name. Kinds and messages are unchanged.

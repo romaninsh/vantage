@@ -2,6 +2,7 @@
 //! call it directly; the async trait layers wrap it.
 
 mod events;
+mod hooks;
 pub(crate) mod ids;
 mod index;
 mod query;
@@ -17,7 +18,10 @@ use parking_lot::RwLock;
 use tokio::sync::Mutex;
 use vantage_types::Record;
 
+use hooks::Hooks;
+
 pub use events::MemoryChange;
+pub use hooks::AfterWrite;
 pub use table::MemoryTable;
 pub use write::UpsertOutcome;
 
@@ -55,15 +59,19 @@ pub struct MemoryStore {
     /// until it finishes; callers outside a transaction never take it.
     claim: Arc<Mutex<()>>,
     transaction_wait: Duration,
+    after_write: Hooks,
 }
 
 impl Default for MemoryStore {
     fn default() -> Self {
-        Self {
+        let store = Self {
             tables: Arc::default(),
             claim: Arc::default(),
+            after_write: Hooks::default(),
             transaction_wait: TRANSACTION_WAIT,
-        }
+        };
+        store.after_write.bind(&store);
+        store
     }
 }
 
@@ -78,12 +86,50 @@ impl MemoryStore {
     /// on each other for good.
     pub fn with_transaction_wait(mut self, wait: Duration) -> Self {
         self.transaction_wait = wait;
+        self.after_write.bind(&self);
         self
+    }
+
+    /// Replace the after-write hooks. Each runs after every direct write to
+    /// any table of this store (insert, replace, upsert that changed the row,
+    /// patch, delete), in order, and the first error stops the rest. A
+    /// transaction's writes run them at commit, once the store holds them,
+    /// so a read inside the open transaction doesn't see a hook's writes
+    /// until then.
+    ///
+    /// A hook's error is kept, first one wins, for
+    /// [`take_after_write_error`](Self::take_after_write_error); `insert` and
+    /// `insert_as` also return it, though the row is already stored.
+    ///
+    /// Each hook is handed the store the write landed in, so one copied into
+    /// a [`fork`](Self::fork) writes back to the fork, never the parent.
+    pub fn set_after_write(&self, hooks: Vec<AfterWrite>) {
+        self.after_write.set(hooks);
+    }
+
+    /// The first error an after-write hook returned since the last call, from
+    /// any write path; clears it.
+    pub fn take_after_write_error(&self) -> Option<vantage_core::VantageError> {
+        self.after_write.take_error()
+    }
+
+    /// Remove every after-write hook.
+    pub fn clear_after_write(&self) {
+        self.after_write.set(Vec::new());
+    }
+
+    /// Runs `f` with after-write hooks off for writes made on this thread, so
+    /// a hook can write back without calling itself. It suppresses the hooks
+    /// of every store on the thread, not only this one. `f` is synchronous: the
+    /// suppression ends when it returns and can't straddle an await.
+    pub fn without_hooks<R>(&self, f: impl FnOnce() -> R) -> R {
+        hooks::without_hooks(f)
     }
 
     /// An independent store holding the same data: rows and indexes are
     /// copied, each table's id counter continues from where the source's
-    /// stands, and nothing else is shared. Writes, ids and transactions on
+    /// stands, and the after-write hooks are copied (setting or clearing them
+    /// on one side leaves the other alone). Nothing else is shared. Writes, ids and transactions on
     /// one side never reach the other, and watchers of the source hear
     /// nothing from the fork.
     ///
@@ -100,17 +146,21 @@ impl MemoryStore {
     /// assert_eq!((store.table("t").len(), fork.table("t").len()), (1, 2));
     /// ```
     pub fn fork(&self) -> MemoryStore {
+        let after_write = self.after_write.forked();
         let tables = self
             .tables
             .read()
             .iter()
-            .map(|(name, t)| (name.clone(), Arc::new(t.detached_copy())))
+            .map(|(name, t)| (name.clone(), Arc::new(t.detached_copy(after_write.clone()))))
             .collect();
-        MemoryStore {
+        let fork = MemoryStore {
             tables: Arc::new(RwLock::new(tables)),
             claim: Arc::default(),
             transaction_wait: self.transaction_wait,
-        }
+            after_write,
+        };
+        fork.after_write.bind(&fork);
+        fork
     }
 
     pub(crate) fn claim(&self) -> &Arc<Mutex<()>> {
@@ -135,7 +185,11 @@ impl MemoryStore {
         self.tables
             .write()
             .entry(name.to_string())
-            .or_insert_with(|| Arc::new(MemoryTable::new(name.to_string(), def)))
+            .or_insert_with(|| {
+                let mut table = MemoryTable::new(name.to_string(), def);
+                table.hooks = self.after_write.clone();
+                Arc::new(table)
+            })
             .clone()
     }
 

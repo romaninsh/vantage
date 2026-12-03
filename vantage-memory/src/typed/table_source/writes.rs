@@ -157,6 +157,8 @@ impl MemoryDB {
             )
             .mark_conflict());
         }
-        self.write(table, |store| store.insert(row)).await
+        let int_id = Self::int_id(table);
+        self.write(table, |store| store.insert_new(row, int_id))
+            .await
     }
 }

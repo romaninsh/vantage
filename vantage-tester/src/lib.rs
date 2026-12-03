@@ -18,7 +18,10 @@ pub use file::{
     Stubs, VarDef, WhatIf,
 };
 pub use host::{ScenarioHost, StepFailure, StepRun};
-pub use report::{FileReport, Outcome, Report, ScenarioReport, Status, StepReport, Write, WriteOp};
+pub use report::{
+    Assumed, AssumedDelete, FileReport, Outcome, Report, ScenarioReport, Status, StepReport, Write,
+    WriteOp,
+};
 pub use seed::seed;
 pub use tree::{Branch, Node, PlannedStep, ResolvedStep, Tree, Unwritten, plan};
 pub use walk::{Event, walk};

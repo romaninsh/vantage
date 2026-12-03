@@ -3,7 +3,7 @@ use indexmap::IndexMap;
 use vantage_core::{Result, VantageError};
 
 use crate::file::{ClockOffset, Scenario, ScenarioFile, VarDef};
-use crate::report::Write;
+use crate::report::{Assumed, AssumedDelete, Write};
 use crate::tree::ResolvedStep;
 
 /// Everything that touches data. The engine decides what runs and in which state; the host
@@ -53,11 +53,13 @@ pub trait ScenarioHost: Send + Sync {
     ) -> Result<()>;
 }
 
-/// What a step's `do` returned and what it wrote.
+/// What a step's `do` returned and what it wrote, apart from what its `db:` callbacks wrote.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StepRun {
     pub result: serde_json::Value,
     pub writes: Vec<Write>,
+    pub assumed: Vec<Assumed>,
+    pub assumed_deletes: Vec<AssumedDelete>,
 }
 
 /// A `do` that failed. A `fails:` step matches its text against `message`, unless `harness` is

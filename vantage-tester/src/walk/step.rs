@@ -105,6 +105,8 @@ async fn passed<H: ScenarioHost>(
         outcome: Outcome::Passed,
         result: run.result,
         writes: run.writes,
+        assumed: run.assumed,
+        assumed_deletes: run.assumed_deletes,
     }
 }
 
@@ -123,5 +125,7 @@ fn failed(
         },
         result: run.result,
         writes: run.writes,
+        assumed: run.assumed,
+        assumed_deletes: run.assumed_deletes,
     }
 }

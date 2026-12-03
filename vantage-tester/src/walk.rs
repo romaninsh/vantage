@@ -220,5 +220,7 @@ fn not_run(step: &ResolvedStep, reason: &str) -> StepReport {
         },
         result: serde_json::Value::Null,
         writes: Vec::new(),
+        assumed: Vec::new(),
+        assumed_deletes: Vec::new(),
     }
 }

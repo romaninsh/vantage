@@ -65,7 +65,8 @@ pub(crate) fn validate(file: &ScenarioFile) -> Result<()> {
                 }
             }
         }
-        check_steps(name, &scenario.steps, &file.vars)?;
+        let branch = named.contains(name.as_str());
+        check_steps(name, &scenario.steps, &file.vars, branch)?;
     }
     Ok(())
 }
@@ -102,12 +103,25 @@ pub(crate) fn check_unique_sentences<'a>(
     Ok(())
 }
 
-fn check_steps(scenario: &str, steps: &[Step], file_vars: &IndexMap<String, VarDef>) -> Result<()> {
-    for step in steps {
+/// `branch`: the scenario is a what-if, whose first step takes `do` from the step it replaces.
+fn check_steps(
+    scenario: &str,
+    steps: &[Step],
+    file_vars: &IndexMap<String, VarDef>,
+    branch: bool,
+) -> Result<()> {
+    for (i, step) in steps.iter().enumerate() {
         if step.step.trim().is_empty() {
             return Err(error!(
                 "a step needs a sentence in `step`",
                 scenario = scenario
+            ));
+        }
+        if step.db.is_some() && step.do_.is_none() && !(branch && i == 0) {
+            return Err(error!(
+                "`db:` callbacks fire on the writes of the step's `do`; this step has no `do`",
+                scenario = scenario,
+                step = step.step
             ));
         }
         if step.fails.is_some() && !step.vars.is_empty() {
@@ -145,7 +159,14 @@ fn check_steps(scenario: &str, steps: &[Step], file_vars: &IndexMap<String, VarD
             _ => None,
         });
         let assert = step.assert.iter().flat_map(|a| a.iter());
-        for rhai in step.before.iter().chain(script).chain(assert).chain(from) {
+        for rhai in step
+            .before
+            .iter()
+            .chain(step.db.iter())
+            .chain(script)
+            .chain(assert)
+            .chain(from)
+        {
             check_not_cut(scenario, &step.step, rhai)?;
         }
     }

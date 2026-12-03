@@ -9,6 +9,7 @@ use ciborium::Value as CborValue;
 use vantage_types::Record;
 
 use super::events::MemoryChange;
+use super::hooks::Hooks;
 use super::ids::supplied_id;
 use super::table::Rows;
 use super::{MemoryTable, Row};
@@ -21,6 +22,10 @@ pub enum UpsertOutcome {
     /// The row already held identical content; nothing was broadcast.
     Unchanged,
 }
+
+/// An applied write awaiting its hooks: the live table's hooks, its name, the id and the row
+/// (`None` for a delete).
+type Fired = (Hooks, String, String, Option<Row>);
 
 /// One row-level write, as a transaction's copy of a table records it for
 /// [`MemoryTable::apply_all`].
@@ -83,15 +88,35 @@ impl MemoryTable {
     /// Insert a new row. The id comes from the id column when supplied,
     /// else from the table's counter. An existing id is an error.
     pub fn insert(&self, record: Record<CborValue>) -> vantage_core::Result<String> {
-        let mut rows = self.rows.write();
-        let id = match supplied_id(record.get(&self.def.id_column)) {
-            Some(id) if rows.map.contains_key(&id) => return Err(self.duplicate(&id)),
-            Some(id) => id,
-            None => self.ids.next(|candidate| rows.map.contains_key(candidate)),
+        self.insert_new(record, false)
+    }
+
+    /// [`Self::insert`]; with `int_id`, a generated id that is a number is
+    /// stored in the id column as an integer, as a supplied one would be.
+    pub(crate) fn insert_new(
+        &self,
+        mut record: Record<CborValue>,
+        int_id: bool,
+    ) -> vantage_core::Result<String> {
+        let (id, row) = {
+            let mut rows = self.rows.write();
+            let id = match supplied_id(record.get(&self.def.id_column)) {
+                Some(id) if rows.map.contains_key(&id) => return Err(self.duplicate(&id)),
+                Some(id) => id,
+                None => {
+                    let id = self.ids.next(|candidate| rows.map.contains_key(candidate));
+                    if let Some(n) = id.parse::<i64>().ok().filter(|_| int_id) {
+                        record.insert(self.def.id_column.clone(), CborValue::Integer(n.into()));
+                    }
+                    id
+                }
+            };
+            let row = self.with_id(record, &id);
+            self.put_new(&mut rows, &id, row.clone());
+            self.journal(|| Change::Insert(id.clone(), row.clone()));
+            (id, row)
         };
-        let row = self.with_id(record, &id);
-        self.put_new(&mut rows, &id, row.clone());
-        self.journal(|| Change::Insert(id.clone(), row));
+        self.hooks.fire(&self.name, &id, Some(&row))?;
         Ok(id)
     }
 
@@ -99,12 +124,15 @@ impl MemoryTable {
     /// id is an error.
     pub fn insert_as(&self, id: &str, record: Record<CborValue>) -> vantage_core::Result<Row> {
         let row = self.with_id(record, id);
-        let mut rows = self.rows.write();
-        if rows.map.contains_key(id) {
-            return Err(self.duplicate(id));
+        {
+            let mut rows = self.rows.write();
+            if rows.map.contains_key(id) {
+                return Err(self.duplicate(id));
+            }
+            self.put_new(&mut rows, id, row.clone());
+            self.journal(|| Change::Insert(id.to_string(), row.clone()));
         }
-        self.put_new(&mut rows, id, row.clone());
-        self.journal(|| Change::Insert(id.to_string(), row.clone()));
+        self.hooks.fire(&self.name, id, Some(&row))?;
         Ok(row)
     }
 
@@ -112,29 +140,38 @@ impl MemoryTable {
     /// nothing written, when the row is missing.
     pub fn replace(&self, id: &str, record: Record<CborValue>) -> Option<Row> {
         let row = self.with_id(record, id);
-        let mut rows = self.rows.write();
-        let old = rows.map.get(id)?.clone();
-        self.put_over(&mut rows, id, old, row.clone());
-        self.journal(|| Change::Replace(id.to_string(), row.clone()));
+        {
+            let mut rows = self.rows.write();
+            let old = rows.map.get(id)?.clone();
+            self.put_over(&mut rows, id, old, row.clone());
+            self.journal(|| Change::Replace(id.to_string(), row.clone()));
+        }
+        let _ = self.hooks.fire(&self.name, id, Some(&row));
         Some(row)
     }
 
     /// Insert or replace the row `id`.
     pub fn upsert(&self, id: &str, record: Record<CborValue>) -> UpsertOutcome {
         let row = self.with_id(record, id);
-        let mut rows = self.rows.write();
-        let outcome = match rows.map.get(id).cloned() {
-            None => {
-                self.put_new(&mut rows, id, row.clone());
-                UpsertOutcome::Inserted
+        let outcome = {
+            let mut rows = self.rows.write();
+            let outcome = match rows.map.get(id).cloned() {
+                None => {
+                    self.put_new(&mut rows, id, row.clone());
+                    UpsertOutcome::Inserted
+                }
+                Some(old) => match self.put_over(&mut rows, id, old, row.clone()) {
+                    true => UpsertOutcome::Updated,
+                    false => UpsertOutcome::Unchanged,
+                },
+            };
+            if outcome != UpsertOutcome::Unchanged {
+                self.journal(|| Change::Upsert(id.to_string(), row.clone()));
             }
-            Some(old) => match self.put_over(&mut rows, id, old, row.clone()) {
-                true => UpsertOutcome::Updated,
-                false => UpsertOutcome::Unchanged,
-            },
+            outcome
         };
         if outcome != UpsertOutcome::Unchanged {
-            self.journal(|| Change::Upsert(id.to_string(), row));
+            let _ = self.hooks.fire(&self.name, id, Some(&row));
         }
         outcome
     }
@@ -142,25 +179,26 @@ impl MemoryTable {
     /// Merge `partial` into row `id`. The id column is never changed; a
     /// value for it in `partial` is ignored. `false` when the row is missing.
     pub fn patch(&self, id: &str, partial: &Record<CborValue>) -> bool {
-        let patched = self.merge(&mut self.rows.write(), id, partial);
-        if patched {
-            self.journal(|| Change::Patch(id.to_string(), partial.clone()));
-        }
-        patched
-    }
-
-    fn merge(&self, rows: &mut Rows, id: &str, partial: &Record<CborValue>) -> bool {
-        let Some(old) = rows.map.get(id).cloned() else {
+        let Some(row) = self.merge(&mut self.rows.write(), id, partial) else {
             return false;
         };
+        self.journal(|| Change::Patch(id.to_string(), partial.clone()));
+        let _ = self.hooks.fire(&self.name, id, Some(&row));
+        true
+    }
+
+    /// The row `id` after `partial` is merged into it; `None` when it is missing.
+    fn merge(&self, rows: &mut Rows, id: &str, partial: &Record<CborValue>) -> Option<Row> {
+        let old = rows.map.get(id).cloned()?;
         let mut next = (*old).clone();
         for (k, v) in partial.iter() {
             if *k != self.def.id_column {
                 next.insert(k.clone(), v.clone());
             }
         }
-        self.put_over(rows, id, old, Arc::new(next));
-        true
+        let next = Arc::new(next);
+        self.put_over(rows, id, old, next.clone());
+        Some(next)
     }
 
     fn take_out(&self, rows: &mut Rows, id: &str) -> bool {
@@ -181,6 +219,7 @@ impl MemoryTable {
         let deleted = self.take_out(&mut self.rows.write(), id);
         if deleted {
             self.journal(|| Change::Delete(id.to_string()));
+            let _ = self.hooks.fire(&self.name, id, None);
         }
         deleted
     }
@@ -211,25 +250,44 @@ impl MemoryTable {
     /// since deleted is skipped, as an SQL `UPDATE` that matches no row,
     /// a patch merges into the current row, and rows the block never
     /// wrote are untouched.
-    fn replay(&self, rows: &mut Rows, work: &MemoryTable) {
+    /// Each applied write is appended to `fired` as `(id, row)`, for the hooks.
+    fn replay(&self, rows: &mut Rows, work: &MemoryTable, fired: &mut Vec<Fired>) {
         let Some(journal) = &work.journal else {
             return;
         };
         for change in std::mem::take(&mut *journal.lock()) {
-            match change {
-                Change::Insert(id, row) | Change::Upsert(id, row) => self.put(rows, &id, row),
-                Change::Replace(id, row) => {
-                    if let Some(old) = rows.map.get(&id).cloned() {
-                        self.put_over(rows, &id, old, row);
+            let (id, row) = match change {
+                Change::Insert(id, row) => {
+                    self.put(rows, &id, row.clone());
+                    (id, Some(row))
+                }
+                Change::Upsert(id, row) => {
+                    let unchanged = rows.map.get(&id) == Some(&row);
+                    self.put(rows, &id, row.clone());
+                    if unchanged {
+                        continue;
                     }
+                    (id, Some(row))
                 }
-                Change::Patch(id, partial) => {
-                    self.merge(rows, &id, &partial);
+                Change::Replace(id, row) => {
+                    let Some(old) = rows.map.get(&id).cloned() else {
+                        continue;
+                    };
+                    self.put_over(rows, &id, old, row.clone());
+                    (id, Some(row))
                 }
+                Change::Patch(id, partial) => match self.merge(rows, &id, &partial) {
+                    Some(row) => (id, Some(row)),
+                    None => continue,
+                },
                 Change::Delete(id) => {
-                    self.take_out(rows, &id);
+                    if !self.take_out(rows, &id) {
+                        continue;
+                    }
+                    (id, None)
                 }
-            }
+            };
+            fired.push((self.hooks.clone(), self.name.clone(), id, row));
         }
     }
 
@@ -247,8 +305,14 @@ impl MemoryTable {
                 )));
             }
         }
+        let mut fired = Vec::new();
         for ((live, work), rows) in pairs.iter().zip(&mut locked) {
-            live.replay(rows, work);
+            live.replay(rows, work, &mut fired);
+        }
+        drop(locked);
+        for (hooks, table, id, row) in fired {
+            // An error is kept by the hooks for `take_after_write_error`.
+            let _ = hooks.fire(&table, &id, row.as_deref());
         }
         Ok(())
     }

@@ -205,15 +205,19 @@ impl MemoryDB {
         if crate::store::ids::supplied_id(row.get(&id_column)).as_deref() == Some(id) {
             return row;
         }
-        let int_id = table
-            .id_field()
-            .is_some_and(|c| ColumnLike::get_type(c).ends_with("i64"));
         let cell = match id.parse::<i64>() {
-            Ok(n) if int_id && n.to_string() == id => CborValue::Integer(n.into()),
+            Ok(n) if Self::int_id(table) && n.to_string() == id => CborValue::Integer(n.into()),
             _ => CborValue::Text(id.to_string()),
         };
         row.insert(id_column, cell);
         row
+    }
+
+    /// Whether `table`'s id field is an integer.
+    pub(crate) fn int_id<E: Entity<AnyMemoryType>>(table: &Table<Self, E>) -> bool {
+        table
+            .id_field()
+            .is_some_and(|c| ColumnLike::get_type(c).ends_with("i64"))
     }
 
     /// Row `id` with its roll-ups filled when it is in the set: a condition
