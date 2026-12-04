@@ -48,6 +48,13 @@ Feature: Random-access load strategy — viewport-driven sparse paging (v4)
     Then on_load_chunk has been called 2 times
     And the last on_load_chunk range is 980..1000
 
+  Scenario: a viewport longer than a page fetches every row it asks for
+    When the table scenery viewport is set to 0..500
+    And I wait for 4 events
+    Then on_load_chunk has been called 2 times
+    And the last on_load_chunk range is 100..500
+    And the cache contains 500 rows
+
   Scenario: scrolling backwards into an uncached region fills the gap, not the cache edge
     Given the cache already contains rows 800..900
     When the table scenery viewport is set to 750..770
