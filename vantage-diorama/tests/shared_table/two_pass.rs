@@ -153,7 +153,9 @@ async fn an_incomplete_row_is_rechecked_not_judged() -> Result<()> {
         cell(&view, "x", "amount").as_deref() == Some("11")
     })
     .await;
-    assert_eq!(shell.calls().get - gets, 1, "one re-read of x");
+    // A reads x once to stage its patch over the whole row; the noted Dio
+    // re-reads it once.
+    assert_eq!(shell.calls().get - gets, 2, "one re-read of x");
     assert_eq!(ids(&view), ["x"]);
     Ok(())
 }

@@ -117,22 +117,26 @@ async fn an_earlier_commit_does_not_overwrite_a_later_staged_value() -> Result<(
     Ok(())
 }
 
-/// On a narrowed Dio a patch of a row the cache doesn't hold stages over the
-/// master's whole row. Its commit confirms that whole row, so the later
-/// flash's rollback keeps every column.
+/// On a narrowed Dio and on a whole one, a patch of a row the cache doesn't
+/// hold stages over the master's whole row. Its commit confirms that whole
+/// row, so the later flash's rollback keeps every column.
 #[tokio::test]
 async fn a_rollback_over_an_uncached_patched_row_keeps_every_column() -> Result<()> {
-    let gate = Arc::new(Semaphore::new(0));
-    let lens = refusing_lens(gate.clone(), &["3"]);
     let red = Vista::new("counters", counters()).with_condition("team", FilterOp::Eq, "red")?;
-    let dio = lens.dio(red).build().await?;
-    assert!(cached(&dio, "a").await?.is_none(), "the row isn't cached");
-    let [first, second] = two_flashes_on_a(&dio).await;
+    for master in [red, Vista::new("counters", counters())] {
+        let gate = Arc::new(Semaphore::new(0));
+        let lens = refusing_lens(gate.clone(), &["3"]);
+        let dio = lens.dio(master).build().await?;
+        assert!(cached(&dio, "a").await?.is_none(), "the row isn't cached");
+        let [first, second] = two_flashes_on_a(&dio).await;
+        let staged = cached(&dio, "a").await?.expect("staged");
+        assert_eq!(staged, record(&[("id", "a"), ("team", "red"), ("n", "3")]));
 
-    gate.add_permits(2);
-    first.await.unwrap()?;
-    assert!(second.await.unwrap().is_err());
-    let row = cached(&dio, "a").await?.expect("the row stays");
-    assert_eq!(row, record(&[("id", "a"), ("team", "red"), ("n", "2")]));
+        gate.add_permits(2);
+        first.await.unwrap()?;
+        assert!(second.await.unwrap().is_err());
+        let row = cached(&dio, "a").await?.expect("the row stays");
+        assert_eq!(row, record(&[("id", "a"), ("team", "red"), ("n", "2")]));
+    }
     Ok(())
 }

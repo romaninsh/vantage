@@ -125,6 +125,15 @@ impl Dio {
             }
             flash.ensure_before(held.as_ref());
         }
+        // The cache stores whole rows: a patch of a row it doesn't hold
+        // stages over the master's, as a narrowed Dio's does above.
+        if *flash.kind() == FlashKind::Patch
+            && pre.is_none()
+            && held.is_none()
+            && let Some(id) = &id
+        {
+            held = inner.master_row(id).await?;
+        }
         if matches!(*flash.kind(), FlashKind::Replace | FlashKind::Upsert) {
             let base = pre.as_ref().or(held.as_ref());
             if let Some(id) = &id
