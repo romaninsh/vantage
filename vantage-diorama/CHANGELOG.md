@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.6 — 2026-12-04
+
+- Fix: a patch of a row the cache doesn't hold (a paged Dio, a REST `PATCH`, a script's `table(..).patch(..)`) stages over the master's whole row, so readers of the cache see the full record with its id while the write is in flight, not only the patched fields.
+
 ## 2.2.5 — 2026-12-04
 
 - Fix: a table scenery whose viewport is longer than a page fetches every uncached row of it, not only the first page. Since 2.2.3, an API collection whose window outgrew a page waited for its rows' deadline: vantage-server's 30 opens of a 5000-row table took 15.6 s, now 1.3 s.
