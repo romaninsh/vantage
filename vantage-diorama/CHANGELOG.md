@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.5 — 2026-12-04
+
+- Fix: a table scenery whose viewport is longer than a page fetches every uncached row of it, not only the first page. Since 2.2.3, an API collection whose window outgrew a page waited for its rows' deadline: vantage-server's 30 opens of a 5000-row table took 15.6 s, now 1.3 s.
+
 ## 2.2.4 — 2026-12-03
 
 - A Dio's cache never holds binary cells (columns of `ColumnFamily::Binary`): rows read from the master by id are stripped before they are cached or announced, and every cache write drops them. A record view and a facade `get` read a row's binary columns from the master for that row and don't store them. A list, a window and a grid leave them out. Requires vantage-vista 3.5.0.
