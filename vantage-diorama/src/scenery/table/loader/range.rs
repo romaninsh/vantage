@@ -107,7 +107,8 @@ pub(super) fn choose_window(
 /// by `page_size` rows. This eliminates the heavy overlap that happens
 /// when the user drags slowly across a cached region — e.g. visible
 /// `29..49` with cache `30..50` becomes a fetch of `10..30` instead of
-/// re-fetching the cached portion.
+/// re-fetching the cached portion. The fetch always covers every uncached
+/// row of `visible`, so a viewport longer than a page grows past it.
 ///
 /// Returns `None` when the visible range is fully cached.
 pub(super) fn compute_fetch_range(
@@ -165,6 +166,9 @@ pub(super) fn compute_fetch_range(
             (first_uncached, first_uncached + page_size)
         }
     };
+    // A viewport longer than a page asks for all its rows, not the first
+    // page of them: nothing else fetches the rest.
+    let (start, end) = (start.min(first_uncached), end.max(last_uncached + 1));
 
     let end = match total {
         Some(t) => end.min(t),
