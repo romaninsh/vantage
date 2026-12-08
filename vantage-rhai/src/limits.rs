@@ -35,7 +35,9 @@ impl Limits {
         engine.set_max_string_size(8 * 1024 * 1024);
         engine.set_max_array_size(1_000_000);
         engine.set_max_map_size(100_000);
-        engine.set_max_call_levels(64);
+        // Scripts run on 2 MiB tokio worker stacks; in a debug build 64
+        // levels overflow the native stack first, and the thread hangs.
+        engine.set_max_call_levels(16);
         engine.set_max_expr_depths(256, 256);
     }
 }
