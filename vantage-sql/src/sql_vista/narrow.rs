@@ -207,16 +207,12 @@ where
             CborValue::Bool(b) => Some(b.to_string()),
             _ => None,
         };
+        // An operand that isn't a text, number or bool is refused like the
+        // operators below, so the caller still evaluates it over the rows.
         let cell = |value: &CborValue| {
             text(value)
                 .map(|t| T::cell(CborValue::Text(t)))
-                .ok_or_else(|| {
-                    error!(
-                        "a condition into a JSON column compares a text, number or bool",
-                        field = field
-                    )
-                    .mark_invalid_value()
-                })
+                .ok_or_else(refused)
         };
         let value = &condition.value;
         let condition = match condition.op {
