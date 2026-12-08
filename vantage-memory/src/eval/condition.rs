@@ -161,6 +161,15 @@ impl MemoryCondition {
                 Self::And(all) => Self::And(resolve_all(all, db).await?),
                 Self::Or(any) => Self::Or(resolve_all(any, db).await?),
                 Self::Not(inner) => Self::Not(Box::new(inner.resolve(db).await?)),
+                Self::Contains {
+                    path,
+                    many,
+                    conditions,
+                } => Self::Contains {
+                    path,
+                    many,
+                    conditions: resolve_all(conditions, db).await?,
+                },
                 other => other,
             })
         })
