@@ -1,4 +1,4 @@
-//! [`KafkaShell`]: a topic behind a [`Vista`]. It produces and consumes; it
+//! [`KafkaShell`]: a topic behind a [`Vista`](vantage_vista::Vista). It produces and consumes; it
 //! has nothing to list, since a topic is read message by message. Its
 //! conditions are kept and evaluated in memory on each consumed message.
 

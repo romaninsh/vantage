@@ -22,13 +22,13 @@ fn modify_script_narrows_self() {
     assert_eq!(ids(&vista), ["r3", "r1"]);
 }
 
-/// A backend without native conditions (memory here, CSV and REST alike)
+/// A backend without native conditions (the mock here, CSV and REST alike)
 /// can't narrow by a relation expression: refused, naming the table.
 #[test]
 fn vista_where_expr_refused_without_native_conditions() {
     let store = store();
     let host = host(&store, Terminals::Describe);
-    let plain = resolver(&store).vista("t").unwrap();
+    let plain = resolver(&store).vista("mock").unwrap();
     let err = eval_modify_script(&host, r#"self.where_expr(|t| t.ref("x").exists())"#, plain)
         .unwrap_err()
         .to_string();
@@ -36,7 +36,7 @@ fn vista_where_expr_refused_without_native_conditions() {
         err.contains("`where_expr` needs a backend that takes native conditions"),
         "{err}"
     );
-    assert!(err.contains("`t`"), "names the table: {err}");
+    assert!(err.contains("`mock`"), "names the table: {err}");
 }
 
 /// The Vista `t` over `store`, taking native conditions: each is a
