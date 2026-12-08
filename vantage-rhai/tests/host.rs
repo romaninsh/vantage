@@ -195,13 +195,14 @@ mod limits {
 
     #[test]
     fn nesting_within_the_call_level_cap_runs() {
-        let script = "fn f(n) { if n == 0 { 0 } else { 1 + f(n - 1) } } f(30)";
-        assert_eq!(eval_int(&ui(), script), 30);
+        let script = "fn f(n) { if n == 0 { 0 } else { 1 + f(n - 1) } } f(12)";
+        assert_eq!(eval_int(&ui(), script), 12);
     }
 
+    // Test threads have 2 MiB stacks, like tokio workers: at 64 levels a
+    // debug build ran out of native stack first and this never returned.
     #[test]
-    #[ignore = "possible bug: recursion that reaches the call-level cap never returns (hangs past 60s) instead of LimitExceeded"]
-    fn call_nesting_is_capped_at_sixty_four_levels() {
+    fn call_nesting_is_capped_at_sixteen_levels() {
         let script = "fn f(n) { if n == 0 { 0 } else { f(n - 1) } } f(200)";
         assert!(is_limit(run(&ui(), script)));
     }

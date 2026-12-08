@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.3 — 2026-12-08
+
+- Fix: scripts may nest calls 16 deep, down from 64. On a 2 MiB tokio worker stack in a debug
+  build, 64 levels ran out of native stack first, and a runaway recursion hung its thread
+  instead of failing with "call depth limit".
+
 ## 1.6.2 — 2026-12-02
 
 - Engines built by `Host` no longer have Rhai's built-in `sleep` (seconds).
