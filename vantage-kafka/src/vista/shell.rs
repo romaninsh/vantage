@@ -141,7 +141,14 @@ impl TableShell for KafkaShell {
         let (conditions, metadata) = (self.conditions.clone(), self.metadata.clone());
         let (tx, rx) = tokio::sync::mpsc::channel(16);
         tokio::spawn(async move {
-            while let Some(delivery) = subscription.next().await {
+            // A dropped stream ends the tail before another message is
+            // acked; dropping the subscription releases what it holds.
+            loop {
+                let delivery = tokio::select! {
+                    _ = tx.closed() => break,
+                    delivery = subscription.next() => delivery,
+                };
+                let Some(delivery) = delivery else { break };
                 let change = match delivery {
                     Err(e) => Err(e),
                     Ok(delivery) => {
