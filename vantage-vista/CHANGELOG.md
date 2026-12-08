@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.5.1 — 2026-12-08
+
+- Tests: the `where_expr` refusal for a backend without native conditions runs on the mock, since a memory Vista now takes them.
+
 ## 3.5.0 — 2026-12-03
 
 - `Capability::Binary` (`binary`): the backend stores a `binary` column's bytes and reads them back as CBOR bytes. The capability set is now a `u32` bitset, with room for 32 capabilities (16 used).
