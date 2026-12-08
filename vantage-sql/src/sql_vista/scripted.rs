@@ -18,7 +18,7 @@ use super::Shell;
 use super::dialect::SqlShellDialect;
 use crate::primitives::identifier::Identifier;
 use crate::rhai_engine::RhaiExpr;
-use crate::rhai_engine::relation::{RhaiTable, register_relations};
+use crate::rhai_engine::relation::{ContainedSql, RhaiTable, register_relations};
 
 /// The shell's table as the `table` a `where_expr` closure gets.
 pub(crate) fn script_table<T, E>(shell: &Shell<T, E>) -> Option<Dynamic>
@@ -55,7 +55,12 @@ type Rhai<R> = std::result::Result<R, Box<EvalAltResult>>;
 /// vocabulary a `where_expr` closure's `table` needs.
 pub(crate) fn register_handle_verbs<T>(engine: &mut Engine)
 where
-    T: SqlShellDialect + SelectableDataSource<T::Value, T::Condition> + Send + Sync + 'static,
+    T: SqlShellDialect
+        + SelectableDataSource<T::Value, T::Condition>
+        + ContainedSql
+        + Send
+        + Sync
+        + 'static,
     T::Condition: From<Expression<T::Value>> + Into<Expression<T::Value>> + Send + Sync + 'static,
     T::Source: SelectSeed<T::Select, T::Value, T::Condition>,
     T::Select: Expressive<T::Value>,
@@ -79,7 +84,12 @@ where
 /// and returns the boolean expression the rule narrows by.
 pub(crate) fn register_rule_where_expr<T>(engine: &mut Engine)
 where
-    T: SqlShellDialect + SelectableDataSource<T::Value, T::Condition> + Send + Sync + 'static,
+    T: SqlShellDialect
+        + SelectableDataSource<T::Value, T::Condition>
+        + ContainedSql
+        + Send
+        + Sync
+        + 'static,
     T::Condition: From<Expression<T::Value>> + Into<Expression<T::Value>> + Send + Sync + 'static,
     T::Source: SelectSeed<T::Select, T::Value, T::Condition>,
     T::Select: Expressive<T::Value>,

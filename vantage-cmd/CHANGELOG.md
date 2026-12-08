@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.0 — 2026-12-06
+
+- `CmdExecutor` and `Cmd::with_executor`: a host decides where the locked command runs, e.g. `docker exec` into a container. The executor gets the locked command, the script's argv and the declared env only; the script still can't change the command. `LocalExecutor` is the default and behaves as before (`pass_path` and `base_dir` apply to it alone).
+
 ## 0.8.2 — 2026-11-26
 
 - `build_from_spec_in(spec, cx)`: `lazy:` columns compile on the context's script host. Requires vantage-table 6.0.0.

@@ -5,10 +5,89 @@
 //! the async runtime. The child gets a *cleared* environment plus only
 //! the declared vars (and optionally `PATH`/`HOME`).
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 use vantage_core::{Result, error};
+
+/// Runs the locked command. `program` and `env` come from the datasource,
+/// never from the script; `env` is the declared environment only, so an
+/// executor must not add the host's own variables to it.
+pub trait CmdExecutor: Send + Sync {
+    fn run(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        stdin: Option<&[u8]>,
+    ) -> std::io::Result<Output>;
+}
+
+/// The default executor: a local child process with a cleared environment,
+/// plus `PATH`/`HOME` when `pass_path`. A `base_dir` resolves a relative
+/// program path and is the child's working directory.
+#[derive(Clone, Debug, Default)]
+pub struct LocalExecutor {
+    pass_path: bool,
+    base_dir: Option<Arc<Path>>,
+}
+
+impl LocalExecutor {
+    pub fn new(pass_path: bool, base_dir: Option<Arc<Path>>) -> Self {
+        Self {
+            pass_path,
+            base_dir,
+        }
+    }
+}
+
+impl CmdExecutor for LocalExecutor {
+    fn run(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        stdin: Option<&[u8]>,
+    ) -> std::io::Result<Output> {
+        let base_dir = self.base_dir.as_deref();
+        let mut cmd = std::process::Command::new(resolve_program(program, base_dir));
+        cmd.args(args);
+        cmd.env_clear();
+
+        if let Some(dir) = base_dir {
+            cmd.current_dir(dir);
+        }
+
+        if self.pass_path {
+            if let Ok(path) = std::env::var("PATH") {
+                cmd.env("PATH", path);
+            }
+            if let Ok(home) = std::env::var("HOME") {
+                cmd.env("HOME", home);
+            }
+        }
+        cmd.envs(env.iter().map(|(k, v)| (k, v)));
+
+        let Some(input) = stdin else {
+            return cmd.output();
+        };
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn()?;
+        let mut pipe = child.stdin.take().expect("stdin is piped");
+        let input = input.to_vec();
+        let writer = std::thread::spawn(move || pipe.write_all(&input));
+        let output = child.wait_with_output()?;
+        writer
+            .join()
+            .map_err(|_| std::io::Error::other("stdin writer panicked"))??;
+        Ok(output)
+    }
+}
 
 /// Captured result of a single command invocation.
 #[derive(Clone, Debug)]
@@ -31,39 +110,17 @@ fn resolve_program(command: &str, base_dir: Option<&Path>) -> PathBuf {
     }
 }
 
-/// Run `command` with `args`, passing only `env` (plus `PATH`/`HOME` when
-/// `pass_path`). When `base_dir` is set it resolves a relative `command`
-/// path against it and runs the child with `base_dir` as its working
-/// directory. Returns the captured output; a non-zero exit is *not* an
-/// error here — the Rhai script decides what to do with `exit_code`.
-pub fn run_command(
+/// Run `command` with `args` and the declared `env` through `executor`.
+/// Returns the captured output; a non-zero exit is *not* an error here —
+/// the Rhai script decides what to do with `exit_code`.
+pub(crate) fn run_command(
+    executor: &dyn CmdExecutor,
     command: &str,
     args: &[String],
     env: &IndexMap<String, String>,
-    pass_path: bool,
-    base_dir: Option<&Path>,
 ) -> Result<CmdOutput> {
-    let mut cmd = std::process::Command::new(resolve_program(command, base_dir));
-    cmd.args(args);
-    cmd.env_clear();
-
-    if let Some(dir) = base_dir {
-        cmd.current_dir(dir);
-    }
-
-    if pass_path {
-        if let Ok(path) = std::env::var("PATH") {
-            cmd.env("PATH", path);
-        }
-        if let Ok(home) = std::env::var("HOME") {
-            cmd.env("HOME", home);
-        }
-    }
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-
-    let output = cmd.output().map_err(|e| {
+    let env: Vec<(String, String)> = env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let output = executor.run(command, args, &env, None).map_err(|e| {
         error!(
             "failed to execute command",
             command = command.to_string(),

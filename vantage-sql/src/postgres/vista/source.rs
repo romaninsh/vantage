@@ -7,7 +7,7 @@ mod watch;
 
 use ciborium::Value as CborValue;
 use vantage_core::Result;
-use vantage_expressions::Expression;
+use vantage_expressions::{Expression, Expressive as _};
 #[cfg(feature = "rhai")]
 use vantage_rhai::rhai::{Engine, EvalAltResult};
 use vantage_table::sorting::{OrderBy, SortDirection};
@@ -29,6 +29,7 @@ use crate::postgres::operation::PostgresOperation;
 use crate::postgres::types::AnyPostgresType;
 use crate::postgres::vista::factory::PostgresVistaFactory;
 use crate::primitives::identifier::ident;
+use crate::primitives::json_extract::json_extract;
 use crate::sql_vista::{Shell, SqlShellDialect, SqlTableShell};
 
 pub type PostgresTableShell<E = EmptyEntity> = SqlTableShell<PostgresDB, E, PostgresChannels>;
@@ -117,6 +118,14 @@ impl SqlShellDialect for PostgresDB {
     /// so it is case-insensitive on Postgres too.
     fn like(subject: Expression<AnyPostgresType>, pattern: String) -> PostgresCondition {
         crate::postgres_expr!("{}::text ILIKE {} ESCAPE '$'", (subject), pattern).into()
+    }
+
+    /// `"payload" -> 'data' ->> 'type'`.
+    fn json_text(
+        subject: Expression<AnyPostgresType>,
+        path: &[String],
+    ) -> Option<Expression<AnyPostgresType>> {
+        Some(json_extract(subject, path.to_vec()).expr())
     }
 
     fn order_term(field: &str) -> PostgresCondition {

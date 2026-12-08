@@ -24,6 +24,7 @@ members = [
     "vantage-sql",
     "vantage-surrealdb",
     "vantage-mongodb",
+    "vantage-kafka",
     "vantage-api-client",
     "vantage-api-pool",
     "vantage-cli-util",

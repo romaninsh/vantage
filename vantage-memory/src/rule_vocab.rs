@@ -2,8 +2,9 @@
 //! and `!…exists()` on a rule script's table, lowered to a
 //! [`MemoryCondition::DeferredIn`]: the parent's key `IN` (or `NOT IN`) the
 //! key of the relation's target rows, the target built by its relation, so
-//! its own rules apply. `or()`, `and()` and `t.where(..)` are SQL's: here
-//! they fail the rule's load.
+//! its own rules apply. A contained relation is lowered to a
+//! [`MemoryCondition::Contains`] on the column holding its records. `or()`,
+//! `and()` and `t.where(..)` are SQL's: here they fail the rule's load.
 
 use ciborium::Value as CborValue;
 use vantage_core::{Result, error};
@@ -11,8 +12,8 @@ use vantage_rhai::rhai::{Array, Dynamic, Engine, EvalAltResult, FnPtr, NativeCal
 use vantage_table::table::{Aggregate, RelationQuery, Table};
 use vantage_table::traits::table_source::TableSource;
 use vantage_types::EmptyEntity;
-use vantage_vista::FilterOp;
 use vantage_vista::rhai::{RuleHandle, condition_arg, register_null};
+use vantage_vista::{FilterOp, ReferenceKind};
 
 use crate::{MemoryCondition, MemoryDB};
 
@@ -41,6 +42,34 @@ struct RuleRelation {
     wheres: Vec<(String, FilterOp, CborValue)>,
 }
 
+impl RuleRelation {
+    /// The relation's records held in a column of the parent row, when it is
+    /// a contained relation: the condition on the parent that any of them
+    /// (its one, for `contains_one`) meets every `where`.
+    fn contained(&self) -> Option<Result<MemoryCondition>> {
+        let rel = self.parent.contained_relation(&self.relation)?;
+        let target = rel.build_target(self.parent.data_source().clone());
+        // A record that declares no columns (one from YAML) takes any field.
+        let declared = !target.columns().is_empty();
+        let mut conditions = Vec::with_capacity(self.wheres.len());
+        for (column, op, value) in &self.wheres {
+            if declared && !target.columns().contains_key(column) {
+                return Some(Err(error!(
+                    format!("relation `{}` has no column `{column}`", self.relation),
+                    relation = self.relation.clone(),
+                    column = column.clone()
+                )));
+            }
+            conditions.push(MemoryCondition::cmp(column, *op, value.clone()));
+        }
+        Some(Ok(MemoryCondition::Contains {
+            path: rel.host_column().to_string(),
+            many: rel.kind() == ReferenceKind::ContainsMany,
+            conditions,
+        }))
+    }
+}
+
 /// `….exists()`, or its negation: what a closure returns.
 #[derive(Clone)]
 struct RelationTest {
@@ -60,6 +89,17 @@ impl RuleRelation {
 impl RelationTest {
     /// The condition on the parent, and how it reads for people.
     fn lower(&self) -> Result<(MemoryCondition, String)> {
+        if let Some(contained) = self.relation.contained() {
+            let contained = contained?;
+            let preview = contained.describe();
+            return Ok(match self.negated {
+                true => (
+                    MemoryCondition::Not(Box::new(contained)),
+                    format!("NOT {preview}"),
+                ),
+                false => (contained, preview),
+            });
+        }
         let RuleRelation {
             parent,
             relation,
@@ -122,8 +162,10 @@ pub fn register_memory_rule_vocab(engine: &mut Engine) {
     engine.register_fn(
         "ref",
         |t: &mut RuleTable, name: &str| -> Rhai<RuleRelation> {
-            t.0.ref_cardinality(name)
-                .map_err(|_| format!("`{}` has no relation `{name}`", t.0.table_name()))?;
+            if t.0.contained_relation(name).is_none() {
+                t.0.ref_cardinality(name)
+                    .map_err(|_| format!("`{}` has no relation `{name}`", t.0.table_name()))?;
+            }
             Ok(RuleRelation {
                 parent: t.0.clone(),
                 relation: name.to_string(),
@@ -222,4 +264,19 @@ pub fn register_memory_rule_vocab(engine: &mut Engine) {
             },
         );
     }
+}
+
+/// `table` as the `t` a data script's `where(|t| …)` closure gets, for the
+/// vocabulary [`register_memory_rule_vocab`] registers.
+pub(crate) fn script_table(table: Typed) -> Dynamic {
+    Dynamic::from(RuleTable(table))
+}
+
+/// What such a closure returned, as the condition it narrows by, and how
+/// it reads for people.
+pub(crate) fn script_condition(expr: Dynamic) -> Result<(MemoryCondition, String)> {
+    let test = expr.try_cast::<RelationTest>().ok_or_else(|| {
+        error!("a memory `where(|t| …)` closure returns `t.ref(…)….exists()` or its `!`")
+    })?;
+    test.lower()
 }

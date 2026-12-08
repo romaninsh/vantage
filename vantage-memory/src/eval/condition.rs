@@ -46,6 +46,13 @@ pub enum MemoryCondition {
         path: String,
         read: RelatedRead,
     },
+    /// A record contained at `path` meets every one of `conditions`: any
+    /// map of the array there when `many`, else the map there.
+    Contains {
+        path: String,
+        many: bool,
+        conditions: Vec<MemoryCondition>,
+    },
 }
 
 impl MemoryCondition {
@@ -83,6 +90,12 @@ impl MemoryCondition {
             MemoryCondition::Column(name) => name.clone(),
             MemoryCondition::Deferred(_) => "<deferred>".to_string(),
             MemoryCondition::DeferredIn { path, .. } => format!("{path} IN <deferred>"),
+            MemoryCondition::Contains {
+                path, conditions, ..
+            } if conditions.is_empty() => format!("{path} has a record"),
+            MemoryCondition::Contains {
+                path, conditions, ..
+            } => format!("{path} has a record where {}", join(conditions, " AND ")),
         }
     }
 
@@ -90,14 +103,7 @@ impl MemoryCondition {
         Ok(match self {
             Self::Cmp { path, op, value } => cmp_matches(lookup(record, path), *op, value),
             Self::Search { text, columns } => search_matches(record, text, columns),
-            Self::And(all) => {
-                for c in all {
-                    if !c.matches(record)? {
-                        return Ok(false);
-                    }
-                }
-                true
-            }
+            Self::And(all) => all_match(all, record)?,
             Self::Or(any) => {
                 for c in any {
                     if c.matches(record)? {
@@ -112,6 +118,33 @@ impl MemoryCondition {
             }
             Self::Deferred(_) | Self::DeferredIn { .. } => {
                 return Err(error!("Deferred condition used before resolve()"));
+            }
+            Self::Contains {
+                path,
+                many,
+                conditions,
+            } => {
+                let held = match (lookup(record, path), many) {
+                    (Some(CborValue::Array(items)), true) => items.iter().collect(),
+                    (Some(one @ CborValue::Map(_)), false) => vec![one],
+                    _ => Vec::new(),
+                };
+                for item in held {
+                    let CborValue::Map(entries) = item else {
+                        continue;
+                    };
+                    let element: Record<CborValue> = entries
+                        .iter()
+                        .filter_map(|(k, v)| match k {
+                            CborValue::Text(k) => Some((k.clone(), v.clone())),
+                            _ => None,
+                        })
+                        .collect();
+                    if all_match(conditions, &element)? {
+                        return Ok(true);
+                    }
+                }
+                false
             }
         })
     }
@@ -132,6 +165,15 @@ impl MemoryCondition {
             })
         })
     }
+}
+
+fn all_match(conditions: &[MemoryCondition], record: &Record<CborValue>) -> Result<bool> {
+    for c in conditions {
+        if !c.matches(record)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 async fn resolve_all(list: Vec<MemoryCondition>, db: &MemoryDB) -> Result<Vec<MemoryCondition>> {

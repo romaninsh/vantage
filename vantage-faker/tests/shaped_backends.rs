@@ -139,14 +139,12 @@ async fn a_shape_grants_nothing_the_inner_shell_lacks() {
         },
     );
     let caps = vista.capabilities();
-    // Memory has no native conditions; import and traversal are never shaped.
-    for refused in [
-        Capability::NativeConditions,
-        Capability::Import,
-        Capability::Traverse,
-    ] {
+    // Import and traversal are never shaped.
+    for refused in [Capability::Import, Capability::Traverse] {
         assert!(!caps.has(refused), "{refused} must not be advertised");
     }
+    // Memory's own: its `where(|t| …)` conditions pass through the shape.
+    assert!(caps.has(Capability::NativeConditions));
     assert!(caps.has(Capability::Cursor) && caps.has(Capability::ConfineWrites));
 }
 

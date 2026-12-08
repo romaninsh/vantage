@@ -19,6 +19,7 @@ use vantage_vista::{
 use super::dialect::{Shell, SqlShellDialect};
 use super::shell::cbor_record;
 use crate::declared::{is_absent, is_temporal, without_option};
+use crate::primitives::json_extract::valid_json_key;
 use crate::table_writes::InsertCheck;
 use crate::where_subject;
 
@@ -111,16 +112,18 @@ where
         condition
     }
 
-    /// A dotted column is refused with [`condition_column_error`] rather than
-    /// compared as a column name, so a caller can evaluate it over the rows
-    /// it reads: SQL evaluates neither a nested path into a column's value
-    /// (`address.city`) nor a condition on an imported column (`author.name`),
-    /// which exists only as a projection alias. A path under an unknown
-    /// column is a plain error.
+    /// A dotted column into a `json` column (`payload.data.type`) is read in
+    /// SQL where the dialect reads JSON ([`apply_json_path`](Self::apply_json_path)).
+    /// Any other dotted column is refused with [`condition_column_error`]
+    /// rather than compared as a column name, so a caller can evaluate it
+    /// over the rows it reads: SQL evaluates neither a nested path into a
+    /// column's value (`address.city`) nor a condition on an imported column
+    /// (`author.name`), which exists only as a projection alias. A path under
+    /// an unknown column is a plain error.
     pub(super) fn apply_condition(&mut self, condition: &Condition) -> Result<()> {
         let field = condition.column.as_str();
         if field.contains('.') {
-            return Err(condition_column_error(&self.metadata, field));
+            return self.apply_json_path(condition);
         }
         if !self.table.columns().contains_key(field) {
             return Err(error!("Unknown column for condition", field = field));
@@ -165,6 +168,83 @@ where
             }
             _ => return unsupported(Capability::FilterOps),
         }
+        Ok(())
+    }
+
+    /// `root.a.b <op> value` where `root` is a declared `json` column and the
+    /// dialect reads JSON: the text at `a.b` compared with the value's text,
+    /// so `size = 5` matches the JSON number 5 and an absent key is NULL.
+    /// Equality, `is`, `in` and `like` only: ordering text would put `10`
+    /// before `9`, unlike the same condition evaluated on the rows. The rest
+    /// is refused with [`condition_column_error`], for the caller to
+    /// evaluate.
+    fn apply_json_path(&mut self, condition: &Condition) -> Result<()> {
+        let field = condition.column.as_str();
+        let refused = || condition_column_error(&self.metadata, field);
+        let Some((root, rest)) = field.split_once('.') else {
+            return Err(refused());
+        };
+        let path: Vec<String> = rest.split('.').map(str::to_string).collect();
+        let json = type_name::<serde_json::Value>();
+        let into_json = !self.table.columns().contains_key(field)
+            && self
+                .table
+                .columns()
+                .get(root)
+                .is_some_and(|c| without_option(c.get_type()) == json)
+            && path.iter().all(|key| valid_json_key(key));
+        if !into_json {
+            return Err(refused());
+        }
+        let root_subject = where_subject(&self.table, root, T::quoted(root))?;
+        let Some(subject) = T::json_text(root_subject, &path) else {
+            return Err(refused());
+        };
+        let text = |value: &CborValue| match value {
+            CborValue::Text(t) => Some(t.clone()),
+            CborValue::Integer(i) => Some(i128::from(*i).to_string()),
+            CborValue::Float(f) => Some(f.to_string()),
+            CborValue::Bool(b) => Some(b.to_string()),
+            _ => None,
+        };
+        let cell = |value: &CborValue| {
+            text(value)
+                .map(|t| T::cell(CborValue::Text(t)))
+                .ok_or_else(|| {
+                    error!(
+                        "a condition into a JSON column compares a text, number or bool",
+                        field = field
+                    )
+                    .mark_invalid_value()
+                })
+        };
+        let value = &condition.value;
+        let condition = match condition.op {
+            op @ (FilterOp::Eq | FilterOp::Ne) => {
+                let template = comparison(op).expect("eq and ne compare");
+                T::compare(subject, template, cell(value)?)
+            }
+            op @ (FilterOp::Is | FilterOp::IsNot) => {
+                let operand = match value {
+                    CborValue::Null => None,
+                    value => Some(cell(value)?),
+                };
+                T::is(subject, operand, op == FilterOp::IsNot)
+            }
+            op @ (FilterOp::InSet | FilterOp::NotInSet) => {
+                let CborValue::Array(items) = value else {
+                    return Err(error!(
+                        "in_set/not_in_set requires an array value",
+                        field = field
+                    ));
+                };
+                let values = items.iter().map(cell).collect::<Result<Vec<_>>>()?;
+                T::in_list(subject, &values, op == FilterOp::NotInSet)
+            }
+            FilterOp::Like => T::like(subject, crate::like_pattern(value)),
+            _ => return Err(refused()),
+        };
+        self.table.add_condition(condition);
         Ok(())
     }
 

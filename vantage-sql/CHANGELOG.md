@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.21.0 — 2026-12-07
+
+- PostgreSQL: a dotted condition into a declared `json` column (`payload.data.type = "image.uploaded"`) is read in SQL, `"payload" -> 'data' ->> 'type' = $1`, the value compared as its text, so `size = 5` matches the JSON number 5 and an absent key is NULL. Equality, `is`, `in` and `like` are lowered; an ordering, a key that isn't a plain JSON key, a column declared with a dot in its name (an imported one), and every dotted condition on SQLite and MySQL are refused as before, for the caller to evaluate.
+- `t.ref(rel)` in a closure takes a contained relation (`with_contained_many` / `with_contained_one`): `t.ref("tags").where("name", "urgent").exists()` is `EXISTS (SELECT 1 FROM jsonb_array_elements(…) e WHERE e ->> 'name' = $1)` on PostgreSQL, over the array the column holds (its one object, for `contains_one`); a column holding anything else holds no records. `where` takes `eq`, `is`, `is_not` and `in`, compared as text; other aggregates, `order_by` and `limit` are refused. SQLite and MySQL refuse a contained relation in a closure. `register_relations` requires the new `ContainedSql` trait, which every dialect implements. A contained relation's host may be a path into a JSON column (`payload.tags`, read as `"payload" -> 'tags'`), and a contained record that declares no columns takes a `where` on any field.
+
 ## 0.20.0 — 2026-12-03
 
 - YAML `type: binary`: a column of bytes (`BYTEA` on PostgreSQL, `BLOB` on SQLite), read and written as CBOR bytes. NULL reads as NULL. Text written to it is refused as an invalid value, "`content`: expected bytes, got …", not stored as its UTF-8. `type: bytes` is still a byte count.

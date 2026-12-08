@@ -28,7 +28,8 @@ fn reads(
     match c {
         MemoryCondition::Cmp { path, .. }
         | MemoryCondition::Column(path)
-        | MemoryCondition::DeferredIn { path, .. } => named(path),
+        | MemoryCondition::DeferredIn { path, .. }
+        | MemoryCondition::Contains { path, .. } => named(path),
         MemoryCondition::Search { columns, .. } => searched(columns),
         MemoryCondition::And(all) | MemoryCondition::Or(all) => {
             all.iter().any(|c| reads(c, named, searched))

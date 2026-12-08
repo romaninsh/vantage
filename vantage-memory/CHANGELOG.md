@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.4.0 — 2026-12-07
+
+- `t.ref(rel)` in a rule closure takes a contained relation: `t.ref("tags").where("name", "urgent").exists()` (and its `!`) is `MemoryCondition::Contains`, met when any record of the array the column holds (its one map, for `contains_one`) meets every `where`. A `where` on a column the contained record doesn't declare fails the rule's load.
+- A YAML spec's `contained:` relations are lowered onto the table (`with_contained_specs`) instead of refused; the host may be a dotted path into a column (`payload.tags`). A contained record that declares no columns takes a `where` on any field.
+- A memory Vista advertises `Capability::NativeConditions`: a data script's `where(|t| …)` closure gets the table with the rule vocabulary (`register_rhai_extensions`, `script_table`), and the `MemoryCondition` it returns narrows the table (`add_native_condition`). A native condition of any other type is refused as incorrect usage.
+- Tests: a dotted condition into a `json` column reads the nested map; a column declared with a dot is read as its own cell.
+
 ## 5.3.0 — 2026-12-03
 
 - A memory Vista advertises `Capability::Binary`. A binary column (`binary`, `bytea`, `blob`, `Vec<u8>`, as `Column::family` reads it) keeps CBOR bytes as given; NULL and `""` store NULL; any other value is refused as an invalid value, "`content`: expected bytes". Requires vantage-vista 3.5.0.

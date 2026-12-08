@@ -1,6 +1,6 @@
 [package]
 name = "vantage-memory"
-version = "5.3.0"
+version = "5.4.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["Romans Malinovskis <me@nearly.guru>"]
@@ -49,4 +49,8 @@ tempfile = "3"
 
 [[test]]
 name = "rule_relation"
+required-features = ["rhai"]
+
+[[test]]
+name = "contained_ref"
 required-features = ["rhai"]

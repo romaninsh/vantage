@@ -70,6 +70,16 @@ pub(crate) trait SqlShellDialect:
     /// `subject` matched against a `LIKE` pattern that escapes with `$`.
     fn like(subject: Expression<Self::Value>, pattern: String) -> Self::Condition;
 
+    /// The text at `path` inside JSON `subject`, for a dotted condition into
+    /// a `json` column; `None` where the dialect leaves such a condition to
+    /// the caller.
+    fn json_text(
+        _subject: Expression<Self::Value>,
+        _path: &[String],
+    ) -> Option<Expression<Self::Value>> {
+        None
+    }
+
     /// `field` as an ORDER BY term.
     fn order_term(field: &str) -> Self::Condition;
 

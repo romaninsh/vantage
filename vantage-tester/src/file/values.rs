@@ -152,6 +152,9 @@ pub enum Do {
     },
     /// A Rhai block that runs as an action body would.
     Script(String),
+    /// `{ workflow: <name> }`: the workflow's passes, until its set is empty
+    /// or a pass changes nothing.
+    Workflow(String),
 }
 
 #[derive(Deserialize)]
@@ -162,12 +165,23 @@ struct RawAction {
     record: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawWorkflow {
+    workflow: String,
+}
+
 impl TryFrom<Value> for Do {
     type Error = VantageError;
 
     fn try_from(v: Value) -> Result<Self> {
         match v {
             Value::String(s) => Ok(Do::Script(s)),
+            v @ Value::Object(_) if v.get("workflow").is_some() => {
+                let raw: RawWorkflow =
+                    serde_json::from_value(v).map_err(|e| error!(format!("`do`: {e}")))?;
+                Ok(Do::Workflow(raw.workflow))
+            }
             v @ Value::Object(_) => {
                 let raw: RawAction =
                     serde_json::from_value(v).map_err(|e| error!(format!("`do`: {e}")))?;
@@ -178,7 +192,7 @@ impl TryFrom<Value> for Do {
                 })
             }
             other => Err(error!(
-                "`do` is `{ action: … }` or a Rhai block",
+                "`do` is `{ action: … }`, `{ workflow: … }` or a Rhai block",
                 got = other
             )),
         }

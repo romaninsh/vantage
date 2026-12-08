@@ -243,6 +243,20 @@ scenarios:
 }
 
 #[test]
+fn a_step_runs_a_workflow() {
+    let yaml = "scenarios:\n  a:\n    steps:\n      - step: mail goes out\n        do: { workflow: send_mail }\n";
+    let file = parse(yaml, "t.yaml").unwrap();
+    assert_eq!(
+        file.scenarios["a"].steps[0].do_,
+        Some(Do::Workflow("send_mail".into()))
+    );
+
+    let with_args = yaml.replace("send_mail }", "send_mail, args: {} }");
+    let error = parse(&with_args, "t.yaml").unwrap_err().to_string();
+    assert!(error.contains("unknown field `args`"), "{error}");
+}
+
+#[test]
 fn extends_overrides_settings_and_appends_steps() {
     let yaml = r#"
 scenarios:
