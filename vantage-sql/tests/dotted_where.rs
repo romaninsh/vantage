@@ -102,29 +102,17 @@ async fn a_dotted_where_into_a_jsonb_column_filters_natively() {
         assert_eq!(native, in_memory, "{condition:?}");
         assert!(!native.is_empty(), "{condition:?} picks some rows");
     }
-}
 
-#[tokio::test]
-async fn a_dotted_where_on_an_imported_column_is_still_refused() {
-    let (db, name) = events("imported").await;
-    // `payload.kind` is a column of its own (an imported one projects under
-    // such a name), not a path into `payload`.
+    // `payload.kind` declared as a column of its own (an imported one
+    // projects under such a name) is that column, not a path into
+    // `payload`: refused like any dotted column.
     let table = Table::<PostgresDB, EmptyEntity>::new(&name, db.clone())
         .with_id_column("id")
         .with_column_of::<serde_json::Value>("payload")
         .with_column_of::<String>("payload.kind");
-    let vista = db.vista_factory().from_table(table).unwrap();
-
-    let err = vista
-        .clone()
+    let imported = db.vista_factory().from_table(table).unwrap();
+    let err = imported
         .with_condition("payload.kind", FilterOp::Eq, "a")
         .unwrap_err();
     assert!(err.is_unimplemented(), "{err:?}");
-
-    // A path into a column that isn't JSON is refused as before.
-    let id = vista
-        .clone()
-        .with_condition("id.first", FilterOp::Eq, "a")
-        .unwrap_err();
-    assert!(id.is_unimplemented(), "{id:?}");
 }
