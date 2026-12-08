@@ -57,6 +57,9 @@ impl<T: TableSource> RhaiTable<T> {
 pub struct RhaiRelation<T: TableSource> {
     table: Table<T, EmptyEntity>,
     q: RelationQuery<T::Condition>,
+    /// Set when `name` is a contained relation: its records are read out of
+    /// the outer row's JSON column, not from a table.
+    contained: Option<ContainedQuery>,
 }
 
 impl<T: TableSource> Clone for RhaiRelation<T> {
@@ -64,7 +67,130 @@ impl<T: TableSource> Clone for RhaiRelation<T> {
         Self {
             table: self.table.clone(),
             q: self.q.clone(),
+            contained: self.contained.clone(),
         }
+    }
+}
+
+/// `t.ref(rel)` over a contained relation: the JSON column holding its
+/// records, whether that is an array of them or one, the columns a record
+/// declares, and the tests on its records so far.
+#[derive(Clone)]
+struct ContainedQuery {
+    host: String,
+    many: bool,
+    columns: Vec<String>,
+    tests: Vec<ElementTest>,
+}
+
+/// One test on a contained record: its field `column` read as text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ElementTest {
+    pub column: String,
+    pub op: ElementOp,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ElementOp {
+    Eq(String),
+    /// NULL-safe equality (`None` is NULL), negated when the flag is set.
+    Is(Option<String>, bool),
+    In(Vec<String>),
+}
+
+/// How a dialect reads the records a JSON column holds, for `t.ref(rel)`
+/// over a contained relation in a closure. The default refuses.
+pub trait ContainedSql: TableSource {
+    /// Whether any record held at `path` inside JSON column `host` (at
+    /// `host` itself when `path` is empty; an array of them when `many`,
+    /// else one object) passes every test.
+    fn contained_exists(
+        _host: Expression<Self::Value>,
+        _path: &[String],
+        _many: bool,
+        _tests: &[ElementTest],
+    ) -> Result<Expression<Self::Value>, String> {
+        Err("a contained relation can't be read in a closure on this backend".to_string())
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl ContainedSql for crate::sqlite::SqliteDB {}
+
+#[cfg(feature = "mysql")]
+impl ContainedSql for crate::mysql::MysqlDB {}
+
+/// `EXISTS (SELECT 1 FROM jsonb_array_elements(<host>) e WHERE e->>'k' = $1)`:
+/// a host that isn't an array (one that isn't an object, for a
+/// `contains_one`) holds no records rather than failing the query.
+#[cfg(feature = "postgres")]
+impl ContainedSql for crate::postgres::PostgresDB {
+    fn contained_exists(
+        host: Expression<Self::Value>,
+        path: &[String],
+        many: bool,
+        tests: &[ElementTest],
+    ) -> Result<Expression<Self::Value>, String> {
+        use crate::postgres::types::AnyPostgresType;
+        use crate::primitives::json_extract::{json_extract, valid_json_key};
+        if let Some(key) = path.iter().find(|k| !valid_json_key(k)) {
+            return Err(format!(
+                "`{key}` isn't a JSON key a contained relation may name"
+            ));
+        }
+        let host = match path {
+            [] => host,
+            path => json_extract(host, path.to_vec()).as_json().expr(),
+        };
+        let text = |t: &str| ExpressiveEnum::Scalar(AnyPostgresType::from(t.to_string()));
+        let records = if many {
+            "CASE WHEN jsonb_typeof(({})::jsonb) = 'array' THEN ({})::jsonb ELSE '[]'::jsonb END"
+        } else {
+            "CASE WHEN jsonb_typeof(({})::jsonb) = 'object' THEN jsonb_build_array(({})::jsonb) \
+             ELSE '[]'::jsonb END"
+        };
+        let mut wheres = Vec::new();
+        for test in tests {
+            if !valid_json_key(&test.column) {
+                return Err(format!(
+                    "`{}` isn't a JSON key a closure may read",
+                    test.column
+                ));
+            }
+            let field = format!("e ->> '{}'", test.column);
+            wheres.push(match &test.op {
+                ElementOp::Eq(v) => Expression::new(format!("{field} = {{}}"), vec![text(v)]),
+                ElementOp::Is(None, negate) => {
+                    let not = if *negate { " NOT" } else { "" };
+                    Expression::new(format!("{field} IS{not} NULL"), vec![])
+                }
+                ElementOp::Is(Some(v), negate) => {
+                    let not = if *negate { "" } else { " NOT" };
+                    Expression::new(format!("{field} IS{not} DISTINCT FROM {{}}"), vec![text(v)])
+                }
+                ElementOp::In(values) if values.is_empty() => Expression::new("FALSE", vec![]),
+                ElementOp::In(values) => {
+                    let marks = vec!["{}"; values.len()].join(", ");
+                    Expression::new(
+                        format!("{field} IN ({marks})"),
+                        values.iter().map(|v| text(v)).collect(),
+                    )
+                }
+            });
+        }
+        let filter = if wheres.is_empty() {
+            Expression::new("TRUE", vec![])
+        } else {
+            Expression::from_vec(wheres, " AND ")
+        };
+        Ok(Expression::new(
+            format!("EXISTS (SELECT 1 FROM jsonb_array_elements({records}) e WHERE {{}})"),
+            vec![
+                ExpressiveEnum::Nested(host.clone()),
+                ExpressiveEnum::Nested(host),
+                ExpressiveEnum::Nested(filter),
+            ],
+        ))
     }
 }
 
@@ -99,6 +225,26 @@ where
         Err(rhai_err(format!(
             "where(column, value) takes a scalar or a query expression, got '{}'",
             super::convert::friendly_type_name(value)
+        )))
+    }
+}
+
+/// A scalar Rhai value as the text a JSON field reads as (`5`, `true`).
+fn scalar_text(value: &Dynamic) -> Rhai<String> {
+    if let Some(v) = value.clone().try_cast::<i64>() {
+        Ok(v.to_string())
+    } else if let Some(v) = value.clone().try_cast::<f64>() {
+        Ok(v.to_string())
+    } else if let Some(v) = value.clone().try_cast::<bool>() {
+        Ok(v.to_string())
+    } else if let Some(v) = value.clone().try_cast::<rhai::ImmutableString>() {
+        Ok(v.to_string())
+    } else if let Some(v) = value.clone().try_cast::<String>() {
+        Ok(v)
+    } else {
+        Err(rhai_err(format!(
+            "a contained relation's where takes a text, number or bool, got '{}'",
+            friendly_type_name(value)
         )))
     }
 }
@@ -296,7 +442,7 @@ where
 
 impl<T> RhaiRelation<T>
 where
-    T: SelectableDataSource<T::Value, T::Condition> + TableSource + 'static,
+    T: SelectableDataSource<T::Value, T::Condition> + TableSource + ContainedSql + 'static,
     T::Source: SelectSeed<T::Select, T::Value, T::Condition>,
     T::Select: Expressive<T::Value>,
     T::Value: From<String> + From<i64> + From<f64> + From<bool> + Debug + Display,
@@ -333,7 +479,64 @@ where
         Ok((computed, target))
     }
 
+    /// `where(column, [op,] value)` on a contained relation: a test on its
+    /// records' `column`, read as text, so `5` matches the JSON number 5.
+    fn contained_where(mut self, column: &str, op: FilterOp, value: Dynamic) -> Rhai<Self> {
+        let Some(contained) = self.contained.as_mut() else {
+            return Err(rhai_err("not a contained relation"));
+        };
+        // A record that declares no columns (one from YAML) takes any field.
+        if !contained.columns.is_empty() && !contained.columns.iter().any(|c| c == column) {
+            return Err(rhai_err(format!(
+                "relation `{}` has no column `{column}`",
+                self.q.relation
+            )));
+        }
+        let text = |value: Dynamic| -> Rhai<String> {
+            let value = condition_value(column, op, value)?;
+            scalar_text(&value)
+        };
+        let op = match op {
+            FilterOp::Eq => ElementOp::Eq(text(value)?),
+            FilterOp::Is | FilterOp::IsNot => {
+                let value = condition_value(column, op, value)?;
+                let operand = if value.is::<Null>() {
+                    None
+                } else {
+                    Some(scalar_text(&value)?)
+                };
+                ElementOp::Is(operand, op == FilterOp::IsNot)
+            }
+            FilterOp::InSet => {
+                let value = condition_value(column, op, value)?;
+                let list = value.try_cast::<rhai::Array>().ok_or_else(|| {
+                    rhai_err(format!(
+                        "where({column}, \"in\", values) needs an array of values"
+                    ))
+                })?;
+                ElementOp::In(list.into_iter().map(text).collect::<Rhai<_>>()?)
+            }
+            other => {
+                return Err(rhai_err(format!(
+                    "operator \"{}\" isn't supported in a contained relation's where \
+                     (expected eq/is/is_not/in)",
+                    other.key_symbol()
+                )));
+            }
+        };
+        contained.tests.push(ElementTest {
+            column: column.to_string(),
+            op,
+        });
+        Ok(self)
+    }
+
     fn where_op(self, column: &str, op: &str, value: Dynamic) -> Rhai<Self> {
+        if self.contained.is_some() {
+            let filter = FilterOp::parse(op)
+                .ok_or_else(|| rhai_err(format!("unknown operator \"{op}\"")))?;
+            return self.contained_where(column, filter, value);
+        }
         match FilterOp::parse(op) {
             Some(FilterOp::Eq) => self.where_eq(column, value),
             Some(op @ (FilterOp::Is | FilterOp::IsNot)) => {
@@ -392,6 +595,9 @@ where
     }
 
     fn where_eq(mut self, column: &str, value: Dynamic) -> Rhai<Self> {
+        if self.contained.is_some() {
+            return self.contained_where(column, FilterOp::Eq, value);
+        }
         let value = condition_value(column, FilterOp::Eq, value)?;
         let (computed, target) = self.child_column(column)?;
         let condition = match (value.clone().try_cast::<RhaiExpr<T::Value>>(), computed) {
@@ -412,12 +618,14 @@ where
     }
 
     fn where_expr(mut self, condition: RhaiExpr<T::Value>) -> Rhai<Self> {
+        self.not_contained("where(<expression>)")?;
         let condition = self.condition(condition.0)?;
         self.q.conditions.push(condition);
         Ok(self)
     }
 
     fn order_by(mut self, column: &str, direction: &str) -> Rhai<Self> {
+        self.not_contained("order_by")?;
         let direction = match direction.to_lowercase().as_str() {
             "asc" => SortDirection::Ascending,
             "desc" => SortDirection::Descending,
@@ -432,6 +640,7 @@ where
     }
 
     fn limit(mut self, limit: i64) -> Rhai<Self> {
+        self.not_contained("limit")?;
         if limit < 0 {
             return Err(rhai_err(format!("limit must be 0 or more, got {limit}")));
         }
@@ -439,7 +648,42 @@ where
         Ok(self)
     }
 
+    /// A contained relation takes `where` and `exists()` only.
+    fn not_contained(&self, verb: &str) -> Rhai<()> {
+        match self.contained {
+            Some(_) => Err(rhai_err(format!(
+                "`{verb}` isn't supported on contained relation `{}`; it takes `where` and \
+                 `exists()`",
+                self.q.relation
+            ))),
+            None => Ok(()),
+        }
+    }
+
     fn aggregate(&self, aggregate: Aggregate) -> Rhai<RhaiExpr<T::Value>> {
+        if let Some(contained) = &self.contained {
+            if !matches!(aggregate, Aggregate::Exists) {
+                self.not_contained("an aggregate other than exists()")?;
+            }
+            // `payload.tags`: the column `payload`, then the path in it.
+            let mut segments = contained.host.split('.');
+            let root = segments.next().unwrap_or_default();
+            let path: Vec<String> = segments.map(str::to_string).collect();
+            let host = self
+                .table
+                .columns()
+                .get(root)
+                .map(|c| ident(c.alias().unwrap_or(root)).expr())
+                .ok_or_else(|| {
+                    rhai_err(format!(
+                        "contained relation `{}` is held in `{}`, which isn't a column",
+                        self.q.relation, contained.host
+                    ))
+                })?;
+            return T::contained_exists(host, &path, contained.many, &contained.tests)
+                .map(RhaiExpr)
+                .map_err(rhai_err);
+        }
         self.table
             .relation_expression(&self.q, &aggregate)
             .map(RhaiExpr)
@@ -451,7 +695,12 @@ where
 /// and aggregates on [`RhaiRelation`], and `or()` / `and()`, for backend `T`.
 pub fn register_relations<T>(engine: &mut Engine)
 where
-    T: SelectableDataSource<T::Value, T::Condition> + TableSource + Send + Sync + 'static,
+    T: SelectableDataSource<T::Value, T::Condition>
+        + TableSource
+        + ContainedSql
+        + Send
+        + Sync
+        + 'static,
     T::Source: SelectSeed<T::Select, T::Value, T::Condition>,
     T::Select: Expressive<T::Value>,
     T::Value: From<String> + From<i64> + From<f64> + From<bool> + Debug + Display + Send + Sync,
@@ -467,11 +716,24 @@ where
     register_null(engine);
 
     engine.register_fn("ref", |t: &mut RhaiTable<T>, name: &str| -> Rhai<Rel<T>> {
-        t.0.ref_cardinality(name)
-            .map_err(|_| rhai_err(format!("`{}` has no relation `{name}`", t.0.table_name())))?;
+        let contained = t.0.contained_relation(name).map(|rel| {
+            let target = rel.build_target(t.0.data_source().clone());
+            ContainedQuery {
+                host: rel.host_column().to_string(),
+                many: rel.kind() == vantage_vista::ReferenceKind::ContainsMany,
+                columns: target.columns().keys().cloned().collect(),
+                tests: Vec::new(),
+            }
+        });
+        if contained.is_none() {
+            t.0.ref_cardinality(name).map_err(|_| {
+                rhai_err(format!("`{}` has no relation `{name}`", t.0.table_name()))
+            })?;
+        }
         Ok(RhaiRelation {
             table: t.0.clone(),
             q: RelationQuery::new(name),
+            contained,
         })
     });
 

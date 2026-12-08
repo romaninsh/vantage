@@ -10,6 +10,10 @@
 //!   *cleared* environment plus only the vars declared on the datasource
 //!   / table (and `PATH`/`HOME` so the binary is locatable, toggleable
 //!   via [`Cmd::with_pass_path`]).
+//! - **Where it runs is the host's choice** — a local process by default,
+//!   or any [`CmdExecutor`] installed with [`Cmd::with_executor`] (e.g.
+//!   `docker exec` into a container). The executor gets the same locked
+//!   command and declared environment.
 //! - The **arguments and the output parsing are scripted in Rhai**. When
 //!   a table is read, the script runs with the table's `conditions`,
 //!   `columns`, `limit`, `offset` and `id_column` in scope; it builds an
@@ -58,6 +62,6 @@ pub mod vista;
 
 pub use cmd::{Cmd, CmdSpec};
 pub use condition::{CmdCondition, eq};
-pub use exec::CmdOutput;
+pub use exec::{CmdExecutor, CmdOutput, LocalExecutor};
 pub use operation::CmdOperation;
 pub use types::AnyCmdType;

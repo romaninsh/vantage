@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use indexmap::IndexMap;
 use vantage_core::{Result, error};
 
+use crate::exec::{CmdExecutor, LocalExecutor};
 use crate::rhai_engine::CompiledScript;
 
 /// Per-table configuration registered on a [`Cmd`]: the Rhai script that
@@ -67,6 +68,8 @@ pub struct Cmd {
     env: Arc<IndexMap<String, String>>,
     pass_path: bool,
     base_dir: Option<Arc<Path>>,
+    /// Where the command runs; `None` is a local [`LocalExecutor`].
+    executor: Option<Arc<dyn CmdExecutor>>,
     scripts: Arc<IndexMap<String, CmdSpec>>,
     /// Memoized compiled scripts, keyed by script name. Shared across
     /// clones so a per-row detail loop reuses one engine + AST. Built
@@ -84,6 +87,7 @@ impl std::fmt::Debug for Cmd {
             .field("env", &self.env)
             .field("pass_path", &self.pass_path)
             .field("base_dir", &self.base_dir)
+            .field("custom_executor", &self.executor.is_some())
             .field("scripts", &self.scripts)
             .finish()
     }
@@ -97,6 +101,7 @@ impl Cmd {
             env: Arc::new(IndexMap::new()),
             pass_path: true,
             base_dir: None,
+            executor: None,
             scripts: Arc::new(IndexMap::new()),
             compiled: Arc::new(Mutex::new(HashMap::new())),
             compile_counts: Arc::new(Mutex::new(HashMap::new())),
@@ -132,6 +137,15 @@ impl Cmd {
         self
     }
 
+    /// Run the locked command through `executor` instead of a local
+    /// process (e.g. `docker exec` into a container). The executor gets the
+    /// declared env only; `pass_path` and `base_dir` apply to the local
+    /// default alone.
+    pub fn with_executor(mut self, executor: Arc<dyn CmdExecutor>) -> Self {
+        self.executor = Some(executor);
+        self
+    }
+
     /// Register a script under `name` with no overrides.
     pub fn with_script(self, name: impl Into<String>, script: impl Into<Arc<str>>) -> Self {
         self.with_table(name, CmdSpec::new(script))
@@ -148,12 +162,10 @@ impl Cmd {
         &self.command
     }
 
-    pub(crate) fn pass_path(&self) -> bool {
-        self.pass_path
-    }
-
-    pub(crate) fn base_dir(&self) -> Option<Arc<Path>> {
-        self.base_dir.clone()
+    fn executor(&self) -> Arc<dyn CmdExecutor> {
+        self.executor
+            .clone()
+            .unwrap_or_else(|| Arc::new(LocalExecutor::new(self.pass_path, self.base_dir.clone())))
     }
 
     pub(crate) fn spec_for(&self, name: &str) -> Result<&CmdSpec> {
@@ -221,8 +233,7 @@ impl Cmd {
         let compiled = Arc::new(CompiledScript::compile(
             command,
             env,
-            self.pass_path(),
-            self.base_dir(),
+            self.executor(),
             script,
         )?);
         *self

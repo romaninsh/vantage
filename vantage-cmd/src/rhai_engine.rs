@@ -6,7 +6,6 @@
 //! `tokio::task::spawn_blocking` — the engine and the subprocess call
 //! never cross a thread boundary, so the async runtime stays unblocked.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
@@ -17,7 +16,7 @@ use vantage_rhai::rhai::{Dynamic, Engine, EvalAltResult, Map, Position};
 use vantage_rhai::{Block, Compiled, Env, Host, Limits, Vocab};
 
 use crate::condition::CmdCondition;
-use crate::exec::run_command;
+use crate::exec::{CmdExecutor, run_command};
 
 /// Everything the script needs about the current read, seeded as scope
 /// variables before evaluation.
@@ -58,8 +57,7 @@ fn dynamic_to_arg(d: Dynamic) -> String {
 pub(crate) struct CmdVocab {
     pub command: String,
     pub env: IndexMap<String, String>,
-    pub pass_path: bool,
-    pub base_dir: Option<Arc<Path>>,
+    pub executor: Arc<dyn CmdExecutor>,
 }
 
 /// A script compiled once, on a host carrying its [`CmdVocab`], and reused
@@ -76,16 +74,14 @@ impl CompiledScript {
     pub(crate) fn compile(
         command: String,
         env: IndexMap<String, String>,
-        pass_path: bool,
-        base_dir: Option<Arc<Path>>,
+        executor: Arc<dyn CmdExecutor>,
         script: &str,
     ) -> Result<Self> {
         let host = Host::builder(Limits::background())
             .vocab(CmdVocab {
                 command,
                 env,
-                pass_path,
-                base_dir,
+                executor,
             })
             .build();
         let script = host.compile_uncached(&Block::from(script)).map_err(|e| {
@@ -102,8 +98,7 @@ impl Vocab for CmdVocab {
     fn register(&self, engine: &mut Engine) {
         let command = self.command.clone();
         let env = self.env.clone();
-        let pass_path = self.pass_path;
-        let base_dir = self.base_dir.clone();
+        let executor = self.executor.clone();
 
         // parse_json(string) -> Dynamic
         engine.register_fn(
@@ -135,7 +130,7 @@ impl Vocab for CmdVocab {
             "run",
             move |args: rhai::Array| -> std::result::Result<Map, Box<EvalAltResult>> {
                 let argv: Vec<String> = args.into_iter().map(dynamic_to_arg).collect();
-                let out = run_command(&command, &argv, &env, pass_path, base_dir.as_deref())
+                let out = run_command(executor.as_ref(), &command, &argv, &env)
                     .map_err(|e| runtime_err(e.to_string()))?;
                 // Surface the child's stderr into the host app's log so tool
                 // diagnostics (e.g. "stats requires both step lists", "HTTP

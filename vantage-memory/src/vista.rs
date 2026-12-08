@@ -81,12 +81,14 @@ impl MemoryTableShell {
     }
 }
 
-/// Everything but cursors and native conditions: the store evaluates
-/// every operator, search, order and window itself, and every write is
-/// checked against the table's conditions, so writes stay inside the set.
-/// Cells are CBOR, so a `binary` column keeps its bytes as given.
+/// Everything but cursors: the store evaluates every operator, search,
+/// order and window itself, and every write is checked against the table's
+/// conditions, so writes stay inside the set. Cells are CBOR, so a `binary`
+/// column keeps its bytes as given. Native conditions are the memory
+/// conditions a `where(|t| …)` closure makes.
 fn memory_capabilities() -> VistaCapabilities {
     [
+        Capability::NativeConditions,
         Capability::Insert,
         Capability::Update,
         Capability::Delete,

@@ -15,8 +15,8 @@ use vantage_table::table::Table;
 use vantage_table::traits::table_source::TableSource;
 use vantage_types::{EmptyEntity, Record};
 use vantage_vista::{
-    Condition, Page, Preview, SortDirection, TableShell, Transaction, Vista, VistaCapabilities,
-    VistaChangeStream, VistaMetadata,
+    Condition, NativeCondition, Page, Preview, SortDirection, TableShell, Transaction, Vista,
+    VistaCapabilities, VistaChangeStream, VistaMetadata,
 };
 
 use super::affinity::{Affinity, conform_record, read_record};
@@ -241,6 +241,38 @@ impl TableShell for MemoryTableShell {
 
     fn add_condition(&mut self, condition: &Condition) -> Result<()> {
         self.narrow_by(condition)
+    }
+
+    /// A [`MemoryCondition`](crate::MemoryCondition), as a `where(|t| …)`
+    /// closure makes one.
+    fn add_native_condition(&mut self, condition: NativeCondition) -> Result<()> {
+        let condition = condition
+            .downcast::<crate::MemoryCondition>()
+            .map_err(|other| {
+                error!(
+                    "a memory table takes a memory condition",
+                    key = other.key().to_string()
+                )
+                .mark_incorrect_usage()
+            })?;
+        self.table.add_condition(condition);
+        Ok(())
+    }
+
+    #[cfg(feature = "rhai")]
+    fn register_rhai_extensions(&self, engine: &mut vantage_rhai::rhai::Engine) {
+        crate::register_memory_rule_vocab(engine);
+    }
+
+    #[cfg(feature = "rhai")]
+    fn script_table(&self) -> Option<vantage_rhai::rhai::Dynamic> {
+        Some(crate::rule_vocab::script_table(self.table.clone()))
+    }
+
+    #[cfg(feature = "rhai")]
+    fn script_condition(&self, expr: vantage_rhai::rhai::Dynamic) -> Result<NativeCondition> {
+        let (condition, preview) = crate::rule_vocab::script_condition(expr)?;
+        Ok(NativeCondition::new(condition, preview))
     }
 
     fn set_search(&mut self, text: Option<&str>) -> Result<()> {

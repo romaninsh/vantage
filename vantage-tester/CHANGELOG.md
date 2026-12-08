@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0 — 2026-12-06
+
+- Breaking: `Do` gains `Workflow(name)`, written `do: { workflow: <name> }`, so exhaustive matches need an arm. The host runs the workflow's passes in the step. A `workflow:` map takes no other key.
+
 ## 0.3.0 — 2026-12-03
 
 - Steps take `db:`, a script that installs callbacks on the store for that step only. It is refused without `do:`, and on a scenario (a scenario still refuses unknown keys). `ResolvedStep` gains `db`. A what-if's first step inherits `db:` from the step it replaces, as it does `before:` and `do:`; one left with `db:` but no `do` after inheriting is refused too.

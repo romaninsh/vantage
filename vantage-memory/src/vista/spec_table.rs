@@ -25,12 +25,6 @@ pub(super) fn build_memory_table(
     db: MemoryDB,
     env: &BuildEnv<MemoryVistaSpec, MemoryDB>,
 ) -> Result<Table<MemoryDB, EmptyEntity>> {
-    if !spec.contained.is_empty() {
-        return Err(error!(
-            "Contained relations are not supported by vantage-memory",
-            vista = spec.name
-        ));
-    }
     if let Some(name) = spec
         .columns
         .iter()
@@ -54,6 +48,9 @@ pub(super) fn build_memory_table(
     if table.columns().contains_key(&id_column) {
         table.set_spec_id(&id_column, &spec.columns)?;
     }
+    // A contained relation is read by a rule closure's `t.ref(..)` on the
+    // row; the vista doesn't traverse into it.
+    let table = table.with_contained_specs(&spec.contained, build_column)?;
     let mut table = table.with_spec_references(spec, env, build_memory_table)?;
     env.inject(&spec.name, &mut table, build_memory_table)?;
     Ok(table)
