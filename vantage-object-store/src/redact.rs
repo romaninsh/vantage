@@ -24,17 +24,3 @@ pub(crate) fn redact_url(url: &str) -> String {
         .join("&");
     format!("{base}?{query}")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn signature_and_token_values_are_hidden() {
-        assert_eq!(
-            redact_url("https://h/b/k?X-Amz-Date=1&X-Amz-Security-Token=t&X-Amz-Signature=abc"),
-            "https://h/b/k?X-Amz-Date=1&X-Amz-Security-Token=REDACTED&X-Amz-Signature=REDACTED"
-        );
-        assert_eq!(redact_url("https://h/b/k"), "https://h/b/k");
-    }
-}

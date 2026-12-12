@@ -52,13 +52,3 @@ pub(crate) fn uri_encode(s: &str) -> String {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn segments_are_encoded_and_slashes_kept() {
-        assert_eq!(encode_key("a b/c+d/é.jpg"), "a%20b/c%2Bd/%C3%A9.jpg");
-    }
-}

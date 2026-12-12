@@ -232,9 +232,9 @@ fn keys() -> Auth {
     }
 }
 
-/// The url a presigned PUT to `a.jpg` gets, up to its query: the host in
+/// The url a presigned PUT to `key` gets, up to its query: the host in
 /// it is the host signed.
-async fn presigned_base(url: &str) -> String {
+async fn presigned_base(url: &str, key: &str) -> String {
     let store = ObjectStore::new(StoreConfig {
         url: url.into(),
         auth: keys(),
@@ -242,7 +242,7 @@ async fn presigned_base(url: &str) -> String {
     })
     .unwrap();
     let link = store
-        .presign_put("a.jpg", "image/jpeg", 1, Duration::from_secs(60))
+        .presign_put(key, "image/jpeg", 1, Duration::from_secs(60))
         .await
         .unwrap();
     link.url.split('?').next().unwrap().to_string()
@@ -251,11 +251,22 @@ async fn presigned_base(url: &str) -> String {
 #[tokio::test]
 async fn url_forms() {
     // A default port is dropped, so the signed host is what is sent.
-    assert_eq!(presigned_base("https://h:443/b").await, "https://h/b/a.jpg");
-    assert_eq!(presigned_base("http://H:80/b/").await, "http://h/b/a.jpg");
     assert_eq!(
-        presigned_base("http://localhost:9000/b").await,
+        presigned_base("https://h:443/b", "a.jpg").await,
+        "https://h/b/a.jpg"
+    );
+    assert_eq!(
+        presigned_base("http://H:80/b/", "a.jpg").await,
+        "http://h/b/a.jpg"
+    );
+    assert_eq!(
+        presigned_base("http://localhost:9000/b", "a.jpg").await,
         "http://localhost:9000/b/a.jpg"
+    );
+    // Each key segment is percent-encoded; the slashes between them stay.
+    assert_eq!(
+        presigned_base("https://h/b", "a b/c+d/é.jpg").await,
+        "https://h/b/a%20b/c%2Bd/%C3%A9.jpg"
     );
     for bad in [
         "https://u:p@h/b",
