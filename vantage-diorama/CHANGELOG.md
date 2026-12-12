@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.7 — 2026-12-12
+
+- Fix: an empty viewport no longer answers a paged view. A grid that closes, or one that mounts over a view with no rows yet, declares rows `0..0`; when that coalesced with the view's opening fetch, the fetch read no rows and the view settled as an empty set (a page reloaded twice in a row showed "0 rows" over a full table until something scrolled it). A re-pull of an empty viewport, and any request while the view has no answer, reads the first page.
+- Fix: a refresh that finds the same rows and the same total no longer moves a paged view's generation. A forced re-pull always moved it, so a page polling its source every two seconds redrew its grid every two seconds. The generation still moves when a row or the total changed, and on a view's first answer.
+- Fix: a refresh of a view over an empty table finds the rows the table gained. Its viewport is empty, so the refresh re-pulled nothing.
+- Fix: the redb cache lists rows in the order they first arrived, as the memory cache does, not by id as text (1, 10, 2). A paged view opened over a warm cache showed its rows in the text order of their ids, then moved to the source's order when its fetch landed. Rows cached before this are listed after the numbered ones, whole-number ids in number order, until they are written again.
+- Fix: a paged view opened over a warm cache drops the cached rows it opened with when its order, filters or search change before the source has confirmed them, and reads as loading until the new query's first window lands. A page that opens a view and then sets its sort painted the cached rows first, and kept them below the first window afterwards. Rows the source has delivered still stay on screen while a new query loads.
+
 ## 2.2.6 — 2026-12-04
 
 - Fix: a patch of a row the cache doesn't hold (a paged Dio, a REST `PATCH`, a script's `table(..).patch(..)`) stages over the master's whole row, so readers of the cache see the full record with its id while the write is in flight, not only the patched fields.

@@ -186,3 +186,54 @@ async fn a_narrowed_query_sorts_from_the_source_not_the_cached_sample() -> Resul
 
     Ok(())
 }
+
+fn thirty_rows() -> Backend {
+    Arc::new(Mutex::new(
+        (0..30)
+            .map(|i| (format!("id{i:02}"), rec(&format!("a{i:02}"))))
+            .collect::<Vec<_>>(),
+    ))
+}
+
+/// A page opens its view, then sets the order it shows it in. Over a warm
+/// cache the rows it opened with are the cache's guess, which the source
+/// hasn't confirmed: they are dropped, not painted while the new order loads.
+#[tokio::test]
+async fn an_order_set_over_an_unconfirmed_warm_seed_drops_it() -> Result<()> {
+    let tmp = TempDir::new().expect("tempdir");
+    let lens = source_lens(tmp.path().join("cache.redb"), thirty_rows());
+    let dio = lens.dio(orderable_master()).build().await?;
+    {
+        let cold = dio.table_scenery().open().await?;
+        cold.set_viewport(0..30, 0..0);
+        settle().await;
+    }
+
+    let warm = dio.table_scenery().open().await?;
+    assert_eq!(warm.row_count(), 30);
+    warm.set_order(Some(("name".to_string(), SortDirection::Descending)));
+    assert_eq!(warm.row_count(), 0);
+
+    settle().await;
+    assert_eq!(col_at(&warm, 0, "name").as_deref(), Some("a29"));
+    Ok(())
+}
+
+/// A header click re-sorts rows the source has delivered: they stay on
+/// screen until the new order lands.
+#[tokio::test]
+async fn an_order_set_over_loaded_rows_keeps_them_until_the_new_ones_land() -> Result<()> {
+    let tmp = TempDir::new().expect("tempdir");
+    let lens = source_lens(tmp.path().join("cache.redb"), thirty_rows());
+    let dio = lens.dio(orderable_master()).build().await?;
+    let view = dio.table_scenery().open().await?;
+    view.set_viewport(0..30, 0..0);
+    settle().await;
+
+    view.set_order(Some(("name".to_string(), SortDirection::Descending)));
+    assert_eq!(view.row_count(), 30);
+
+    settle().await;
+    assert_eq!(col_at(&view, 0, "name").as_deref(), Some("a29"));
+    Ok(())
+}

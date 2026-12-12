@@ -22,6 +22,16 @@ pub(super) fn meta_table_name(name: &str) -> String {
     format!("{name}{META_MARKER}meta")
 }
 
+/// The sibling table of cache table `name` that numbers its rows in the
+/// order they first arrived.
+pub(super) fn order_table_name(name: &str) -> String {
+    format!("{name}{META_MARKER}order")
+}
+
+/// The key the order table keeps its next number under. No row id starts
+/// with the marker.
+pub(super) const NEXT_ARRIVAL: &str = "\u{1}next";
+
 impl RedbCacheTable {
     fn meta_table(&self) -> String {
         meta_table_name(self.name())

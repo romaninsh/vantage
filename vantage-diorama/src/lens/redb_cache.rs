@@ -202,7 +202,11 @@ impl CacheBackend for RedbCache {
             .shift_remove(name);
         delete_tables(
             self.db.clone(),
-            vec![name.to_string(), meta::meta_table_name(name)],
+            vec![
+                name.to_string(),
+                meta::meta_table_name(name),
+                meta::order_table_name(name),
+            ],
         )
         .await
     }

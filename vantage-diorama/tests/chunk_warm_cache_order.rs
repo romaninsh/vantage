@@ -14,8 +14,8 @@ use vantage_vista::Vista;
 
 mod support;
 use support::chunk::{
-    Backend, master as master_cols, order as order_col, paged_lens_native_desc, settle,
-    wait_for_gen,
+    Backend, master as master_cols, order as order_col, paged_lens as paged_lens_in_arrival_order,
+    paged_lens_native_desc, settle, wait_for_gen,
 };
 
 fn rec(name: &str, pos: i64) -> Record<CborValue> {
@@ -178,5 +178,31 @@ async fn warm_reopen_is_settled_at_once_cold_open_is_loading() -> Result<()> {
         warm.row(0).is_some(),
         "the first cached row is present immediately, so no skeleton renders",
     );
+    Ok(())
+}
+
+/// The cache lists rows in the order they first arrived, so a warm reopen
+/// shows the source's order before any fetch: not the ids as text (10, 2,
+/// a, b) and not as numbers.
+#[tokio::test]
+async fn warm_reopen_seats_rows_in_the_order_they_arrived() -> Result<()> {
+    let tmp = TempDir::new().unwrap();
+    let cache = tmp.path().join("c.redb");
+    let ids = ["b", "10", "a", "2"];
+    let backend: Backend = Arc::new(Mutex::new(
+        ids.iter().map(|id| (id.to_string(), rec(id, 0))).collect(),
+    ));
+    let lens = paged_lens_in_arrival_order(cache, backend);
+    let dio = lens.dio(master()).build().await?;
+
+    {
+        let cold = dio.table_scenery().open().await?;
+        cold.set_viewport(0..4, 0..0);
+        settle().await;
+        assert_eq!(order(&cold), ids);
+    }
+
+    let warm = dio.table_scenery().open().await?;
+    assert_eq!(order(&warm), ids);
     Ok(())
 }

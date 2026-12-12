@@ -134,6 +134,12 @@ pub(crate) struct SharedRows {
     /// changed row is spliced in only once the rows match their query.
     pub(crate) placed: AtomicBool,
 
+    /// Whether the rows are a warm cache's, seated at open, that no window
+    /// from the source has confirmed yet: a guess at the answer and at its
+    /// order. A view that changes its query in that moment drops them
+    /// instead of carrying the guess over to a query it was never made for.
+    pub(crate) unconfirmed_seed: AtomicBool,
+
     /// Whether the visible map leaves out a listed row its query couldn't
     /// judge, because the row's detail fetch failed. The view then reads
     /// `Partial`: its set is short by those rows.

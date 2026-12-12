@@ -42,6 +42,7 @@ pub(super) async fn seed_paged(state: &Arc<SharedRows>, dio: &Arc<DioInner>) -> 
         if !state.view_narrows() {
             restore_meta_total(state, dio).await;
         }
+        state.unconfirmed_seed.store(true, Ordering::SeqCst);
         state.mark_settled("open: paged view seeded from warm cache");
         tracing::debug!(
             target: "vantage_diorama::cache",

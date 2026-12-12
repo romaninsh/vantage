@@ -70,6 +70,20 @@ pub(super) async fn run_chunk_callback(
         return None;
     }
 
+    // An empty viewport asks for no rows, and no rows is not an answer. A
+    // closing grid declares one, and so does a grid mounted over a view
+    // with nothing to show yet; either can coalesce with the load the view
+    // still waits for, or with a refresh, and take its range. So a re-pull
+    // of no rows, and any request while the view has no answer, reads the
+    // first page: that is what says what the set holds.
+    let visible = if visible.is_empty()
+        && (force_load || !state.settled.load(std::sync::atomic::Ordering::SeqCst))
+    {
+        0..state.page_size.max(1)
+    } else {
+        visible
+    };
+
     let Window {
         range: effective_range,
         horizon_probe,
