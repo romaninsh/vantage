@@ -145,7 +145,7 @@ impl MongoVistaFactory {
 /// pages by window and by keyset cursor, and traverses its references.
 ///
 /// - `writable`: a stored collection. A pipeline view or a declared server
-///   view only reads, so it takes no writes.
+///   view only reads, so it takes no writes, and no `binary` columns.
 /// - `live`: a writable collection on a deployment with change streams
 ///   (or forced on). Import needs a transaction, which those same
 ///   deployments serve.
@@ -165,6 +165,7 @@ pub(crate) fn mongo_capabilities(writable: bool, live: bool) -> VistaCapabilitie
         Capability::Delete,
         Capability::ConfineWrites,
         Capability::WritesReachHooks,
+        Capability::Binary,
     ];
     let streams = [Capability::Subscribe, Capability::Import];
     reads

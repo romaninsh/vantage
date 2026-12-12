@@ -9,6 +9,8 @@ mod refs;
 mod scripted;
 mod watch;
 
+use std::borrow::Cow;
+
 use async_trait::async_trait;
 use ciborium::Value as CborValue;
 use indexmap::IndexMap;
@@ -22,8 +24,8 @@ use vantage_table::table::Table;
 use vantage_table::traits::column_like::ColumnLike;
 use vantage_types::{EmptyEntity, Entity, Record, rfc3339_to_tag12, temporal};
 use vantage_vista::{
-    Condition, NativeCondition, Page, Preview, SortDirection, TableShell, Transaction, Vista,
-    VistaCapabilities, VistaChangeStream, VistaMetadata, direct,
+    ColumnFamily, Condition, NativeCondition, Page, Preview, SortDirection, TableShell,
+    Transaction, Vista, VistaCapabilities, VistaChangeStream, VistaMetadata, direct,
 };
 
 use crate::surrealdb::SurrealDB;
@@ -82,6 +84,26 @@ where
         } else {
             Thing::new(self.table.table_name(), id)
         }
+    }
+
+    /// The table a list or a window reads: without its binary columns, so
+    /// listing a hundred rows reads no file. A get of one row reads them.
+    fn listed(&self) -> Result<Cow<'_, Table<SurrealDB, E>>> {
+        let mut binary = self
+            .metadata
+            .columns
+            .iter()
+            .filter(|(_, c)| c.family() == Some(ColumnFamily::Binary))
+            .map(|(name, _)| name.as_str())
+            .peekable();
+        if binary.peek().is_none() {
+            return Ok(Cow::Borrowed(&self.table));
+        }
+        let mut table = self.table.clone();
+        for name in binary {
+            table.remove_column(name)?;
+        }
+        Ok(Cow::Owned(table))
     }
 }
 
@@ -285,7 +307,11 @@ where
     }
 
     fn preview_window(&self, offset: usize, limit: Option<usize>) -> Preview {
-        let mut select = match self.table.try_select() {
+        let listed = match self.listed() {
+            Ok(listed) => listed,
+            Err(e) => return Preview::new().with_note(format!("the query can't be built: {e}")),
+        };
+        let mut select = match listed.try_select() {
             Ok(select) => select,
             Err(e) => return Preview::new().with_note(format!("the query can't be built: {e}")),
         };
@@ -300,7 +326,7 @@ where
     }
 
     async fn list(&self) -> Result<IndexMap<String, Record<CborValue>>> {
-        to_cbor_rows(&self.table, self.table.list_values().await?)
+        to_cbor_rows(&self.table, self.listed()?.list_values().await?)
     }
 
     async fn get(&self, id: &str) -> Result<Option<Record<CborValue>>> {
@@ -315,7 +341,7 @@ where
     /// `LIMIT limit START offset`, applied to a clone so the shell's query
     /// is left as it was.
     async fn fetch_window(&self, offset: usize, limit: usize) -> Result<Page> {
-        let mut window = self.table.clone();
+        let mut window = self.listed()?.into_owned();
         window.set_pagination(Some(Pagination::window(offset as i64, limit as i64)));
         let rows = to_cbor_rows(&self.table, window.list_values().await?)?;
         Ok(Page::new(rows.into_iter().collect()))

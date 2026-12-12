@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.4.0 — 2026-12-12
+
+- `type: binary` columns: the declared type maps to SurrealDB `bytes`, and table vistas advertise `Capability::Binary` (read-only `rhai:` and `base:` vistas don't). Only CBOR bytes are written; `""` and null store `NONE`, and text is refused with "`content`: expected bytes". A list and a window leave the column out (the SELECT doesn't name it), and a change event comes without it (the live query still sends the bytes; the vista drops them); a get of one row reads it. A 20 MB file round-trips (surreal-client 1.2.4).
+
 ## 3.3.1 — 2026-11-27
 
 - A table with an integer record key (`CREATE todo:7`) reads again instead of failing with `row missing id field`: the key reads as id `"7"`, and an id written as an integer (`"7"`, `"-1"`) addresses the integer key for get, patch, delete and insert. `"007"` and `"+7"` stay text keys (`todo:⟨007⟩`), so a zero-padded row is written back to itself, not to `todo:7`. A record whose key is an array or an object fails the list with ``list_table_values: `todo:[1, 2]` has an array key, which Vantage tables can't address``. Text keys made only of digits (`todo:⟨7⟩`), including ones vantage-surrealdb 3.3.0 and earlier wrote when given an id like `"7"`, can no longer be reached by id.

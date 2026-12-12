@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.1.0 — 2026-12-12
+
+- `type: binary` columns: stored as BSON binary (generic subtype), and writable collections advertise `Capability::Binary` (a pipeline view doesn't). Only CBOR bytes are written; `""` and null store null, and text is refused with "`content`: expected bytes". Other binary subtypes (UUID, MD5) read and write as before.
+- A list, a window and a keyset page leave binary columns out of the query (`{ "content": 0 }` in the projection); a get of one row reads them. A joined binary column (`client.avatar`) is still read, through its join. A change event comes without them (the change stream still sends the bytes; the vista drops them). The preview shows the projection a list really sends.
+- A table's inactive stored columns are now left out of its lists (`with_active_columns`), as on SQL; before, active columns had no effect on MongoDB reads. A get of one row, the check a patch makes against the table's filter, and `column_values_expr` still read rows whole, and a sort key stays in the projection so a keyset page finds the next one. Tables the vista factory builds keep every column active.
+- Vistas take `FilterOp::Is` and `FilterOp::IsNot` (`{ f: value }` and `{ f: { $ne: value } }`, which MongoDB already compares NULL-safely: a missing field is null). Before, both were refused as unsupported, so the file route's write-once check (`content is null`) failed on MongoDB.
+
 ## 5.0.1 — 2026-11-27
 
 - A `nested_path` column saved as null removes its field from the host document (vantage-table 6.0.0); before, the document kept `de_DE: null`. Writes stay read-merge-write.

@@ -410,6 +410,7 @@ surreal:
         Capability::Delete,
         Capability::ConfineWrites,
         Capability::Subscribe,
+        Capability::Binary,
     ] {
         assert!(!caps.has(table_only), "{table_only:?}");
     }

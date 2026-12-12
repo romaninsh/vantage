@@ -83,6 +83,41 @@ fn names(rows: &indexmap::IndexMap<String, vantage_types::Record<CborValue>>) ->
     out
 }
 
+/// `Is` and `IsNot` compare NULL-safely: a missing or null field is null,
+/// and a null cell is not any value.
+#[tokio::test]
+async fn is_and_is_not_are_null_safe() -> TestResult {
+    let (db, name) = setup().await;
+    db.doc_collection("products")
+        .insert_many(vec![
+            bson::doc! { "name": "Dark Chocolate", "price": 120 },
+            bson::doc! { "name": "Vanilla Cupcake", "price": bson::Bson::Null },
+            bson::doc! { "name": "Plain Bread" },
+        ])
+        .await?;
+    let cases = [
+        (
+            FilterOp::Is,
+            CborValue::Null,
+            vec!["Plain Bread", "Vanilla Cupcake"],
+        ),
+        (FilterOp::IsNot, CborValue::Null, vec!["Dark Chocolate"]),
+        (FilterOp::Is, int(120), vec!["Dark Chocolate"]),
+        (
+            FilterOp::IsNot,
+            int(120),
+            vec!["Plain Bread", "Vanilla Cupcake"],
+        ),
+    ];
+    for (op, value, want) in cases {
+        let mut v = products(&db);
+        v.add_condition("price", op, value.clone())?;
+        assert_eq!(names(&v.list_values().await?), want, "{op:?} {value:?}");
+    }
+    teardown(&db, &name).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn vista_op_conditions_push_down() -> TestResult {
     let (db, name) = setup().await;

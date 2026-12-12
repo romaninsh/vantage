@@ -36,6 +36,10 @@ pub struct MongoSelect {
     pub(crate) joins: Vec<JoinColumn>,
     /// Field names to include in projection. Empty = all fields.
     pub fields: Vec<String>,
+    /// Stored fields a read leaves out (a table's inactive columns, such as
+    /// a vista list's binary columns). Ignored when `fields` is set: those
+    /// are asked for by name, and MongoDB refuses a projection mixing 1 and 0.
+    pub(crate) excluded: Vec<String>,
     /// Filter conditions (combined with $and at resolve time).
     pub conditions: Vec<MongoCondition>,
     /// Sort specification: field name → 1 (asc) or -1 (desc).
