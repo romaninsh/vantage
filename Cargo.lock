@@ -5838,7 +5838,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-aws"
-version = "0.11.5"
+version = "0.12.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6155,6 +6155,28 @@ dependencies = [
  "vantage-expressions",
  "vantage-rhai",
  "vantage-table",
+ "vantage-types",
+ "vantage-vista",
+]
+
+[[package]]
+name = "vantage-object-store"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "chrono",
+ "ciborium",
+ "http-body",
+ "indexmap 2.14.0",
+ "quick-xml",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "vantage-api-pool",
+ "vantage-aws",
+ "vantage-core",
+ "vantage-dataset",
  "vantage-types",
  "vantage-vista",
 ]

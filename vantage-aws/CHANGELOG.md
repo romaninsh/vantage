@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.0 — 2026-12-12
+
+- `vantage_aws::sign` is public. `presign_v4` returns a URL with the SigV4 query parameters, so a
+  browser or `curl` can fetch or upload an S3 object without credentials until it expires (1 s to
+  7 days; anything else is an error).
+- `sign_v4_with_payload_hash` signs a request whose body hash you supply. Pass `UNSIGNED-PAYLOAD`
+  to stream an upload without reading it into memory first; the hash is returned and signed as
+  `x-amz-content-sha256`.
+- Locks vantage-vista 3.5.1.
+
 ## 0.11.5 — 2026-12-03
 
 - Locks vantage-vista 3.5.0 and vantage-types 1.3.0.

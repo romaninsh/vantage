@@ -29,6 +29,7 @@ members = [
     "vantage-api-pool",
     "vantage-cli-util",
     "vantage-inventory",
+    "vantage-object-store",
     "bakery_model3",
     "bakery_model4",
     "docs4",
