@@ -141,6 +141,40 @@ references:
     assert_eq!(raw.get("client"), Some(&bson::Bson::ObjectId(ids.marty)));
     assert_eq!(raw.get_str("note")?, "late");
 
+    // A table that leaves `client` inactive and is confined by it still
+    // patches: the set check reads the stored row whole.
+    let martys = db
+        .vista_factory()
+        .with_resolver(resolver())
+        .table_from_spec(&spec(
+            r#"
+name: ticket
+columns:
+  _id: { type: string, flags: [id] }
+  client: { type: string }
+  note: { type: string }
+  client.name: { type: string }
+mongo:
+  collection: tickets
+references:
+  client:
+    table: client
+    kind: has_one
+    foreign_key: client
+"#,
+        ))?
+        .with_condition(doc! { "client": ids.marty })
+        .with_active_columns(&["note", "client.name"])?;
+    let mut partial: Record<AnyMongoType> = Record::new();
+    partial.insert("note".into(), AnyMongoType::untyped("on time".into()));
+    martys.patch_value("t1", &partial).await?;
+    let raw = db
+        .doc_collection("tickets")
+        .find_one(doc! { "_id": "t1" })
+        .await?
+        .expect("stored t1");
+    assert_eq!(raw.get_str("note")?, "on time");
+
     teardown(&db, &name).await;
     Ok(())
 }

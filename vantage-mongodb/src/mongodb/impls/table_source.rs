@@ -657,6 +657,9 @@ impl TableSource for MongoDB {
         E: Entity<Self::Value>,
     {
         let mut select = read_select(table)?;
+        // A row is read whole, as `find_one` reads it below: a write checks
+        // the stored row against the table's filter, inactive columns too.
+        select.excluded.clear();
         if self.reads_pipeline(&select) {
             select.conditions.push(doc! { "_id": id }.into());
             select.sort.clear();
@@ -686,6 +689,7 @@ impl TableSource for MongoDB {
         E: Entity<Self::Value>,
     {
         let mut select = read_select(table)?;
+        select.excluded.clear();
         if self.reads_pipeline(&select) {
             (select.skip, select.limit) = (None, Some(1));
             let d = self.read_docs(&select).await?.into_iter().next();
@@ -1066,10 +1070,15 @@ impl TableSource for MongoDB {
                 let table = table_clone.clone();
                 let col = col.clone();
                 Box::pin(async move {
-                    let records = db.list_table_values(&table).await?;
-                    let values: Vec<AnyMongoType> = records
-                        .values()
-                        .filter_map(|r| r.get(&col).cloned())
+                    // The column named is read even where the table left it
+                    // inactive, which a list would leave out.
+                    let mut select = read_select(&table)?;
+                    select.excluded.clear();
+                    let values: Vec<AnyMongoType> = db
+                        .read_docs(&select)
+                        .await?
+                        .into_iter()
+                        .filter_map(|d| doc_to_record(d, &select.joins).1.get(&col).cloned())
                         .collect();
                     Ok(ExpressiveEnum::Scalar(AnyMongoType::new(values)))
                 })
