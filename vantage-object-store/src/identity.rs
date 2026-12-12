@@ -137,7 +137,7 @@ impl TokenSource {
             Some(p) => p.clone(),
             None => default_adc_path()?,
         };
-        let text = std::fs::read_to_string(&path).map_err(|e| {
+        let text = tokio::fs::read_to_string(&path).await.map_err(|e| {
             error!(
                 "No Google credentials: no metadata server and no Application Default Credentials file; run `gcloud auth application-default login`",
                 path = path.display().to_string(),
