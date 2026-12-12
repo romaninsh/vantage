@@ -101,6 +101,7 @@ impl SharedRows {
             total_ever_stated: AtomicBool::new(false),
             settled: AtomicBool::new(false),
             placed: AtomicBool::new(false),
+            unconfirmed_seed: AtomicBool::new(false),
             omits_failed_rows: AtomicBool::new(false),
             paged: init.paged,
             master_capabilities: *dio.master.capabilities(),

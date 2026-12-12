@@ -78,7 +78,11 @@ pub(super) async fn finish_chunk_load(state: &SharedRows, pending: PendingChunk)
             tap_cache_write(tap, state, flush_report.as_ref());
             // The window came back — whatever it contained, this view now has
             // an answer rather than a not-yet.
+            let first_answer = !state.settled.load(std::sync::atomic::Ordering::SeqCst);
             state.mark_settled("chunk load succeeded");
+            state
+                .unconfirmed_seed
+                .store(false, std::sync::atomic::Ordering::SeqCst);
             let pushed = state.load_push_count();
             let ms = t.elapsed().as_millis() as u64;
             // One line per fetch is for reading a session; the ledger is for
@@ -126,14 +130,16 @@ pub(super) async fn finish_chunk_load(state: &SharedRows, pending: PendingChunk)
             );
 
             // Drain the dirty flag regardless (so it doesn't leak into the next
-            // load). Bump when this was a forced refetch (a refresh or load-more —
-            // it carries the single repaint for the whole refresh, including a
-            // `refresh_total` that updated the count without bumping), when a
-            // row changed (a refresh of byte-identical rows leaves the flag
-            // clear), or when the total moved (so `row_count` consumers —
-            // scrollbars, `ListDio` — repaint).
+            // load). Bump when a row changed (a refresh of byte-identical rows
+            // leaves the flag clear), when the total moved (so `row_count`
+            // consumers — scrollbars, `ListDio` — repaint), or when this load
+            // is the view's first answer: a view that read as loading now
+            // reads as loaded, with or without rows. A forced refetch that
+            // found the same rows and the same total repaints nothing: a page
+            // polling every two seconds would otherwise redraw its grid every
+            // two seconds.
             let dirty = state.take_load_dirty();
-            if force_load || dirty || total_changed {
+            if dirty || total_changed || first_answer {
                 state.bump_generation();
             }
             state.note_state("chunk load");

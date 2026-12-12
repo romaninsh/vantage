@@ -85,18 +85,62 @@ impl RedbCacheTable {
         blocking(move || write_txn(&db, |txn| write(&mut open_for_write(txn, &table)?))).await
     }
 
+    /// The rows in the order they first arrived, as the memory cache lists
+    /// its own. redb iterates by key, and a key is the id as text (1, 10,
+    /// 11, 2), which is no order a source ever served. A view opened over a
+    /// warm cache shows the rows as listed here until its fetch lands, and
+    /// rows cached a window at a time arrived in the source's order.
+    ///
+    /// A row with no arrival number (cached before rows were numbered)
+    /// comes after the numbered ones, whole-number ids in number order.
     async fn list_rows(&self) -> Result<IndexMap<String, Row>> {
-        self.read(self.name.clone(), IndexMap::new(), |table| {
-            let mut out = IndexMap::new();
+        let db = self.db.clone();
+        let name = self.name.clone();
+        blocking(move || {
+            let txn = db
+                .begin_read()
+                .map_err(|e| error!("redb begin_read failed", detail = e.to_string()))?;
+            let table = match txn.open_table(table_def(&name)) {
+                Ok(table) => table,
+                Err(redb::TableError::TableDoesNotExist(_)) => return Ok(IndexMap::new()),
+                Err(e) => {
+                    return Err(error!(
+                        "redb open_table failed",
+                        table = name,
+                        detail = e.to_string()
+                    ));
+                }
+            };
+            let order = match txn.open_table(table_def(&meta::order_table_name(&name))) {
+                Ok(order) => Some(order),
+                Err(redb::TableError::TableDoesNotExist(_)) => None,
+                Err(e) => {
+                    return Err(error!(
+                        "redb open_table failed",
+                        table = name,
+                        detail = e.to_string()
+                    ));
+                }
+            };
+            let mut rows = Vec::new();
             let iter = table
                 .iter()
                 .map_err(|e| error!("redb iter failed", detail = e.to_string()))?;
             for entry in iter {
                 let (k, v) =
                     entry.map_err(|e| error!("redb iter entry failed", detail = e.to_string()))?;
-                out.insert(k.value().to_string(), status::decode(v.value())?);
+                let arrived = match &order {
+                    Some(order) => arrival(order, k.value())?,
+                    None => None,
+                };
+                rows.push((
+                    arrived.unwrap_or(u64::MAX),
+                    k.value().to_string(),
+                    status::decode(v.value())?,
+                ));
             }
-            Ok(out)
+            rows.sort_by(|(a, a_id, _), (b, b_id, _)| a.cmp(b).then_with(|| id_order(a_id, b_id)));
+            Ok(rows.into_iter().map(|(_, id, row)| (id, row)).collect())
         })
         .await
     }
@@ -112,17 +156,59 @@ impl RedbCacheTable {
         .await
     }
 
+    /// Write `rows`, numbering each id the table hasn't held before, in one
+    /// transaction. A row written again keeps its number.
     async fn put_rows(&self, rows: Vec<(String, Vec<u8>)>) -> Result<()> {
-        self.write(self.name.clone(), move |table| {
-            for (id, bytes) in &rows {
-                table
-                    .insert(id.as_str(), bytes.as_slice())
-                    .map_err(|e| error!("redb insert failed", detail = e.to_string()))?;
-            }
-            Ok(())
+        let db = self.db.clone();
+        let name = self.name.clone();
+        blocking(move || {
+            write_txn(&db, |txn| {
+                let mut table = open_for_write(txn, &name)?;
+                let mut order = open_for_write(txn, &meta::order_table_name(&name))?;
+                let first = arrival(&order, meta::NEXT_ARRIVAL)?.unwrap_or(0);
+                let mut next = first;
+                for (id, bytes) in &rows {
+                    table
+                        .insert(id.as_str(), bytes.as_slice())
+                        .map_err(|e| error!("redb insert failed", detail = e.to_string()))?;
+                    if arrival(&order, id)?.is_none() {
+                        number(&mut order, id, next)?;
+                        next += 1;
+                    }
+                }
+                if next != first {
+                    number(&mut order, meta::NEXT_ARRIVAL, next)?;
+                }
+                Ok(())
+            })
         })
         .await
     }
+}
+
+/// The arrival number the order table holds under `key`.
+fn arrival(
+    order: &impl ReadableTable<&'static str, &'static [u8]>,
+    key: &str,
+) -> Result<Option<u64>> {
+    let Some(raw) = order
+        .get(key)
+        .map_err(|e| error!("redb get failed", detail = e.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let bytes: [u8; 8] = raw
+        .value()
+        .try_into()
+        .map_err(|_| error!("redb order: malformed value", key = key))?;
+    Ok(Some(u64::from_le_bytes(bytes)))
+}
+
+fn number(order: &mut Table<'_, &'static str, &'static [u8]>, key: &str, value: u64) -> Result<()> {
+    order
+        .insert(key, value.to_le_bytes().as_slice())
+        .map_err(|e| error!("redb insert failed", detail = e.to_string()))?;
+    Ok(())
 }
 
 #[async_trait]
@@ -155,11 +241,17 @@ impl CacheTable for RedbCacheTable {
 
     async fn delete_value(&self, id: &str) -> Result<()> {
         let id = id.to_string();
-        self.write(self.name.clone(), move |table| {
-            table
-                .remove(id.as_str())
-                .map_err(|e| error!("redb remove failed", detail = e.to_string()))?;
-            Ok(())
+        let db = self.db.clone();
+        let name = self.name.clone();
+        blocking(move || {
+            write_txn(&db, |txn| {
+                for table in [name.clone(), meta::order_table_name(&name)] {
+                    open_for_write(txn, &table)?
+                        .remove(id.as_str())
+                        .map_err(|e| error!("redb remove failed", detail = e.to_string()))?;
+                }
+                Ok(())
+            })
         })
         .await
     }
@@ -180,8 +272,10 @@ impl CacheTable for RedbCacheTable {
                             .map_err(|e| error!("redb remove failed", detail = e.to_string()))?;
                     }
                 }
-                txn.delete_table(table_def(&rows))
-                    .map_err(|e| error!("redb delete_table failed", detail = e.to_string()))?;
+                for table in [rows.clone(), meta::order_table_name(&rows)] {
+                    txn.delete_table(table_def(&table))
+                        .map_err(|e| error!("redb delete_table failed", detail = e.to_string()))?;
+                }
                 Ok(())
             })
         })
@@ -238,5 +332,17 @@ impl CacheTable for RedbCacheTable {
 
     async fn list_values_with_status(&self) -> Result<IndexMap<String, Row>> {
         self.list_rows().await
+    }
+}
+
+/// Ids that are whole numbers in number order, before every other id; the
+/// rest as text.
+fn id_order(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a.parse::<i128>(), b.parse::<i128>()) {
+        (Ok(x), Ok(y)) => x.cmp(&y).then_with(|| a.cmp(b)),
+        (Ok(_), Err(_)) => Ordering::Less,
+        (Err(_), Ok(_)) => Ordering::Greater,
+        (Err(_), Err(_)) => a.cmp(b),
     }
 }

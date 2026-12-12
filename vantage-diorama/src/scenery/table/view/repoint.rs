@@ -75,8 +75,22 @@ impl TableView {
         } else {
             self.publish(&dio, key, copy)
         };
+        // A page opens its view, then sets the order and filters it shows
+        // it in. Over a warm cache the rows it opened with are the cache's,
+        // seated before the source said anything: copied, they would paint
+        // first, in an order nobody asked for, and stay below the new
+        // query's first window. So a copy of an unconfirmed seed is dropped,
+        // as a flip's is, and reads as loading until that window lands. Rows
+        // the source has confirmed stay on screen meanwhile, so a header
+        // click or a search doesn't blank the grid.
+        let guess = old
+            .unconfirmed_seed
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let dropped =
+            !joined && !reloaded && (change == Change::Flip || (guess && rows.is_chunk_loaded()));
         if !joined {
             match change {
+                _ if dropped => rows.drop_rows(),
                 Change::Filters => {
                     rows.set_total(None);
                 }
@@ -89,8 +103,11 @@ impl TableView {
         }
         // A reload the change of serving ran inside `copied_from` bumped
         // before the swap, so it bumps again once the view points here; so
-        // does a flip, whose dropped copy shows nothing until it reloads.
-        self.point_at(rows, joined || reloaded || change == Change::Flip);
+        // does a dropped copy, which shows nothing until it reloads.
+        self.point_at(
+            rows,
+            joined || reloaded || dropped || change == Change::Flip,
+        );
     }
 
     /// Register `copy` under `key`, or join the rows a concurrent re-point
