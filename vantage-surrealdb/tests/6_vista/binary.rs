@@ -45,29 +45,22 @@ fn is_none(value: Option<&CborValue>) -> bool {
     )
 }
 
+/// Bytes come back whole, a file at Vantage's 20 MB limit too: its reply is
+/// over the WebSocket library's default 16 MiB message size.
 #[tokio::test]
 async fn bytes_round_trip() -> TestResult {
     let vista = files().await;
-    let bytes: Vec<u8> = (0..300_000).map(|i| (i % 256) as u8).collect();
-    vista
-        .insert_value("a", &row("a.bin", CborValue::Bytes(bytes.clone())))
-        .await?;
-    let got = vista.get_value("a").await?.expect("inserted");
-    assert!(got["content"] == CborValue::Bytes(bytes), "bytes differ");
-    Ok(())
-}
-
-/// A file at Vantage's 20 MB limit comes back whole: the reply is over the
-/// WebSocket library's default 16 MiB message size.
-#[tokio::test]
-async fn a_20_mb_file_round_trips() -> TestResult {
-    let vista = files().await;
-    let bytes: Vec<u8> = (0..20 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
-    vista
-        .insert_value("big", &row("big.bin", CborValue::Bytes(bytes.clone())))
-        .await?;
-    let got = vista.get_value("big").await?.expect("inserted");
-    assert!(got["content"] == CborValue::Bytes(bytes), "bytes differ");
+    for (id, len) in [("a", 300_000), ("big", 20 * 1024 * 1024)] {
+        let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+        vista
+            .insert_value(id, &row(id, CborValue::Bytes(bytes.clone())))
+            .await?;
+        let got = vista.get_value(id).await?.expect("inserted");
+        assert!(
+            got["content"] == CborValue::Bytes(bytes),
+            "{id}: bytes differ"
+        );
+    }
     Ok(())
 }
 

@@ -92,33 +92,26 @@ async fn stored(db: &MongoDB, id: &str) -> Option<Bson> {
         .and_then(|d| d.get("content").cloned())
 }
 
+/// Bytes come back whole, a file at MongoDB's 12 MB limit too, stored as BSON
+/// binary of the generic subtype.
 #[tokio::test]
 async fn bytes_round_trip() -> TestResult {
     let (db, vista) = files().await;
-    let bytes: Vec<u8> = (0..300_000).map(|i| (i % 256) as u8).collect();
-    vista
-        .insert_value("a", &row("a.bin", CborValue::Bytes(bytes.clone())))
-        .await?;
-    let got = vista.get_value("a").await?.expect("inserted");
-    assert!(got["content"] == CborValue::Bytes(bytes), "bytes differ");
-    match stored(&db, "a").await {
-        Some(Bson::Binary(bin)) => assert_eq!(bin.subtype, BinarySubtype::Generic),
-        other => panic!("stored as {other:?}"),
+    for (id, len) in [("a", 300_000), ("big", 12 * 1024 * 1024)] {
+        let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+        vista
+            .insert_value(id, &row(id, CborValue::Bytes(bytes.clone())))
+            .await?;
+        let got = vista.get_value(id).await?.expect("inserted");
+        assert!(
+            got["content"] == CborValue::Bytes(bytes),
+            "{id}: bytes differ"
+        );
+        match stored(&db, id).await {
+            Some(Bson::Binary(bin)) => assert_eq!(bin.subtype, BinarySubtype::Generic),
+            other => panic!("{id} stored as {other:?}"),
+        }
     }
-    teardown(&db).await;
-    Ok(())
-}
-
-/// A file at MongoDB's 12 MB limit comes back whole.
-#[tokio::test]
-async fn a_12_mb_file_round_trips() -> TestResult {
-    let (db, vista) = files().await;
-    let bytes: Vec<u8> = (0..12 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
-    vista
-        .insert_value("big", &row("big.bin", CborValue::Bytes(bytes.clone())))
-        .await?;
-    let got = vista.get_value("big").await?.expect("inserted");
-    assert!(got["content"] == CborValue::Bytes(bytes), "bytes differ");
     teardown(&db).await;
     Ok(())
 }
