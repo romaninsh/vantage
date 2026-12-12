@@ -110,15 +110,19 @@ impl MongoTableShell {
         // A roll-up lives among the expressions only, so it would turn
         // inactive below and its refusal would be skipped: check first.
         self.table.check_expressions()?;
+        // A joined binary column stays: taking it out would drop its join
+        // and renumber the aliases conditions and orders already read.
         let binary: Vec<String> = self
             .table
             .columns()
             .keys()
             .filter(|name| {
-                self.metadata
-                    .columns
-                    .get(name.as_str())
-                    .is_some_and(|c| c.family() == Some(ColumnFamily::Binary))
+                !self.table.is_imported_column(name)
+                    && self
+                        .metadata
+                        .columns
+                        .get(name.as_str())
+                        .is_some_and(|c| c.family() == Some(ColumnFamily::Binary))
             })
             .cloned()
             .collect();
