@@ -235,6 +235,38 @@ macro_rules! relation_rules_or_tests {
             ));"#;
             assert_eq!(ids(script).await, ["1", "2", "4"]);
         }
+
+        /// `t.where(a).where(b)` is `and(t.where(a), t.where(b))`: the same
+        /// projects, the same SQL. A chain still takes `.or_()`, a single
+        /// `t.where` still stands alone, and a chain still goes inside `or`.
+        #[tokio::test]
+        async fn chained_where_in_a_rule_is_and() {
+            let script = r#"table.where(|t|
+                t.where("company_id", 1).or_(t.where("id", 2).where("company_id", 2))
+            );"#;
+            assert_eq!(ids(script).await, ["1", "2"]);
+
+            let chained = ruled(r#"table.where(|t|
+                t.where("id", "in", [1, 3]).where("company_id", "is", null())
+            );"#)
+            .await
+            .unwrap();
+            let and = ruled(r#"table.where(|t| and(
+                t.where("id", "in", [1, 3]),
+                t.where("company_id", "is", null()),
+            ));"#)
+            .await
+            .unwrap();
+            assert_eq!(chained.0, ["3"]);
+            assert_eq!(chained, and);
+
+            assert_eq!(ids(r#"table.where(|t| t.where("company_id", 2));"#).await, ["2"]);
+            let script = r#"table.where(|t| or(
+                t.where("id", 1).where("company_id", 1),
+                t.where("company_id", 3),
+            ));"#;
+            assert_eq!(ids(script).await, ["1", "4"]);
+        }
       }
     };
 }

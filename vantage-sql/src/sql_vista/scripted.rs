@@ -18,7 +18,7 @@ use super::Shell;
 use super::dialect::SqlShellDialect;
 use crate::primitives::identifier::Identifier;
 use crate::rhai_engine::RhaiExpr;
-use crate::rhai_engine::relation::{ContainedSql, RhaiTable, register_relations};
+use crate::rhai_engine::relation::{ContainedSql, RhaiTable, condition_expr, register_relations};
 
 /// The shell's table as the `table` a `where_expr` closure gets.
 pub(crate) fn script_table<T, E>(shell: &Shell<T, E>) -> Option<Dynamic>
@@ -39,10 +39,13 @@ where
 /// A closure's result as the dialect's native condition.
 pub(crate) fn script_condition<T>(expr: Dynamic) -> Result<NativeCondition>
 where
-    T: TableSource<Condition: From<Expression<T::Value>> + Send + Sync + 'static>,
+    T: TableSource<Condition: From<Expression<T::Value>> + Send + Sync + 'static>
+        + Send
+        + Sync
+        + 'static,
     T::Value: Clone + Debug + Display + Send + Sync + 'static,
 {
-    let expr = expr.try_cast::<RhaiExpr<T::Value>>().ok_or_else(|| {
+    let expr = condition_expr::<T>(expr).map_err(|_| {
         error!("a `where_expr` closure returns a query expression, such as `t.ref(…).exists()`")
     })?;
     let key = expr.0.preview();
@@ -109,7 +112,7 @@ where
                         format!("`{verb}` needs a backend that takes native conditions")
                     })?;
                 let expr: Dynamic = f.call_within_context(&ctx, (RhaiTable::new(*table),))?;
-                let expr = expr.try_cast::<RhaiExpr<T::Value>>().ok_or_else(|| {
+                let expr = condition_expr::<T>(expr).map_err(|_| {
                     format!(
                         "a `{verb}` closure returns a query expression, such as `t.ref(…).exists()`"
                     )

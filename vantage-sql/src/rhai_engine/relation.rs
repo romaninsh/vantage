@@ -13,7 +13,8 @@
 //!
 //! A rule closure combines conditions with `or(a, b, …)` / `and(a, b, …)`
 //! (1–8 arguments, or one array), and narrows the row itself with
-//! `t.where(column, [op,] value)`:
+//! `t.where(column, [op,] value)`, chained `t.where(..).where(..)` meaning
+//! `and`:
 //!
 //! ```rhai
 //! table.where(|t| or(t.where("company_id", "is", null()), t.ref("members").exists()))
@@ -50,6 +51,50 @@ impl<T: TableSource> RhaiTable<T> {
     pub fn new(table: Table<T, EmptyEntity>) -> Self {
         Self(table)
     }
+}
+
+/// `t.where(..)` inside a closure: the row conditions so far, with the table
+/// they came from, so a chained `.where(..)` can resolve its column. Each
+/// entry point that takes a condition turns it into an expression with
+/// [`condition_expr`]; a chain renders as `and(..)` over its conditions.
+pub(crate) struct RowCond<T: TableSource> {
+    table: RhaiTable<T>,
+    operands: Vec<Expression<T::Value>>,
+}
+
+impl<T: TableSource> Clone for RowCond<T> {
+    fn clone(&self) -> Self {
+        Self {
+            table: self.table.clone(),
+            operands: self.operands.clone(),
+        }
+    }
+}
+
+impl<T: TableSource> RowCond<T> {
+    fn into_expr(mut self) -> RhaiExpr<T::Value> {
+        if self.operands.len() == 1 {
+            return RhaiExpr(self.operands.remove(0));
+        }
+        RhaiExpr(ConditionGroup::new("AND", self.operands).expr())
+    }
+}
+
+/// A condition `value` as an expression: a query expression as it is,
+/// `t.where(..)`'s result as the `and(..)` of its chain. Anything else comes
+/// back unchanged.
+pub(crate) fn condition_expr<T>(value: Dynamic) -> Result<RhaiExpr<T::Value>, Dynamic>
+where
+    T: TableSource + Send + Sync + 'static,
+    T::Value: Send + Sync + 'static,
+{
+    if value.is::<RowCond<T>>() {
+        return Ok(value.cast::<RowCond<T>>().into_expr());
+    }
+    if value.is::<RhaiExpr<T::Value>>() {
+        return Ok(value.cast::<RhaiExpr<T::Value>>());
+    }
+    Err(value)
 }
 
 /// `table.ref(name)`: the rows `name` gives for the outer row, narrowed and
@@ -301,9 +346,10 @@ where
 /// `or(…)` / `and(…)`: `operator` over `args`, parenthesised. Every argument
 /// must be a condition, checked as the rule loads: a boolean or `()` would
 /// turn a branch into "every row".
-fn condition_group<V>(name: &str, operator: &'static str, args: Vec<Dynamic>) -> Rhai<Dynamic>
+fn condition_group<T>(name: &str, operator: &'static str, args: Vec<Dynamic>) -> Rhai<Dynamic>
 where
-    V: Clone + Send + Sync + 'static,
+    T: TableSource + Send + Sync + 'static,
+    T::Value: Send + Sync + 'static,
 {
     let Some(first) = args.first() else {
         return Err(rhai_err(format!("{name}() needs at least one condition")));
@@ -311,35 +357,36 @@ where
     // A host with every dialect (`register_relation_vocab`) has one `or`,
     // registered last; the conditions say which dialect they are.
     macro_rules! dialect {
-        ($v:ty) => {
-            if first.is::<RhaiExpr<$v>>() {
-                return group_of::<$v>(name, operator, args);
+        ($t:ty) => {
+            if first.is::<RhaiExpr<<$t as TableSource>::Value>>() || first.is::<RowCond<$t>>() {
+                return group_of::<$t>(name, operator, args);
             }
         };
     }
-    dialect!(V);
+    dialect!(T);
     #[cfg(feature = "sqlite")]
-    dialect!(crate::sqlite::types::AnySqliteType);
+    dialect!(crate::sqlite::SqliteDB);
     #[cfg(feature = "postgres")]
-    dialect!(crate::postgres::types::AnyPostgresType);
+    dialect!(crate::postgres::PostgresDB);
     #[cfg(feature = "mysql")]
-    dialect!(crate::mysql::types::AnyMysqlType);
-    group_of::<V>(name, operator, args)
+    dialect!(crate::mysql::MysqlDB);
+    group_of::<T>(name, operator, args)
 }
 
-fn group_of<V>(name: &str, operator: &'static str, args: Vec<Dynamic>) -> Rhai<Dynamic>
+fn group_of<T>(name: &str, operator: &'static str, args: Vec<Dynamic>) -> Rhai<Dynamic>
 where
-    V: Clone + Send + Sync + 'static,
+    T: TableSource + Send + Sync + 'static,
+    T::Value: Send + Sync + 'static,
 {
     let operands = args
         .into_iter()
         .enumerate()
         .map(|(n, arg)| {
-            let kind = friendly_type_name(&arg);
-            arg.try_cast::<RhaiExpr<V>>().map(|e| e.0).ok_or_else(|| {
+            condition_expr::<T>(arg).map(|e| e.0).map_err(|arg| {
                 rhai_err(format!(
-                    "{name}(): argument {} is a {kind}, not a condition",
-                    n + 1
+                    "{name}(): argument {} is a {}, not a condition",
+                    n + 1,
+                    friendly_type_name(&arg)
                 ))
             })
         })
@@ -352,23 +399,23 @@ where
 /// Register `name(a)` … `name(a, …, h)` and `name(array)` over
 /// [`condition_group`].
 macro_rules! register_group {
-    ($engine:ident, $V:ty, $name:expr, $operator:expr) => {
+    ($engine:ident, $T:ty, $name:expr, $operator:expr) => {
         let (name, operator): (&'static str, &'static str) = ($name, $operator);
         $engine.register_fn(name, move |list: rhai::Array| {
-            condition_group::<$V>(name, operator, list)
+            condition_group::<$T>(name, operator, list)
         });
-        register_group!(@arity $engine, $V, name, operator; a);
-        register_group!(@arity $engine, $V, name, operator; a b);
-        register_group!(@arity $engine, $V, name, operator; a b c);
-        register_group!(@arity $engine, $V, name, operator; a b c d);
-        register_group!(@arity $engine, $V, name, operator; a b c d e);
-        register_group!(@arity $engine, $V, name, operator; a b c d e f);
-        register_group!(@arity $engine, $V, name, operator; a b c d e f g);
-        register_group!(@arity $engine, $V, name, operator; a b c d e f g h);
+        register_group!(@arity $engine, $T, name, operator; a);
+        register_group!(@arity $engine, $T, name, operator; a b);
+        register_group!(@arity $engine, $T, name, operator; a b c);
+        register_group!(@arity $engine, $T, name, operator; a b c d);
+        register_group!(@arity $engine, $T, name, operator; a b c d e);
+        register_group!(@arity $engine, $T, name, operator; a b c d e f);
+        register_group!(@arity $engine, $T, name, operator; a b c d e f g);
+        register_group!(@arity $engine, $T, name, operator; a b c d e f g h);
     };
-    (@arity $engine:ident, $V:ty, $name:ident, $operator:ident; $($arg:ident)+) => {
+    (@arity $engine:ident, $T:ty, $name:ident, $operator:ident; $($arg:ident)+) => {
         $engine.register_fn($name, move |$($arg: Dynamic),+| {
-            condition_group::<$V>($name, $operator, vec![$($arg),+])
+            condition_group::<$T>($name, $operator, vec![$($arg),+])
         });
     };
 }
@@ -757,18 +804,67 @@ where
         },
     );
 
+    // `t.where(..)` starts a `RowCond`; each chained `.where(..)` adds a
+    // condition, resolved against the same table, meaning `and`.
+    engine.register_type_with_name::<RowCond<T>>("RowCondition");
+    fn row_cond<T: TableSource>(table: RhaiTable<T>, first: Ex<T>) -> RowCond<T> {
+        RowCond {
+            table,
+            operands: vec![first.0],
+        }
+    }
     engine.register_fn(
         "where",
-        |t: &mut RhaiTable<T>, column: &str, value: Dynamic| t.row_where(column, "eq", value),
-    );
-    engine.register_fn(
-        "where",
-        |t: &mut RhaiTable<T>, column: &str, op: &str, value: Dynamic| {
-            t.row_where(column, op, value)
+        |t: &mut RhaiTable<T>, column: &str, value: Dynamic| -> Rhai<RowCond<T>> {
+            Ok(row_cond(t.clone(), t.row_where(column, "eq", value)?))
         },
     );
-    register_group!(engine, T::Value, "or", "OR");
-    register_group!(engine, T::Value, "and", "AND");
+    engine.register_fn(
+        "where",
+        |t: &mut RhaiTable<T>, column: &str, op: &str, value: Dynamic| -> Rhai<RowCond<T>> {
+            Ok(row_cond(t.clone(), t.row_where(column, op, value)?))
+        },
+    );
+    engine.register_fn(
+        "where",
+        |c: &mut RowCond<T>, column: &str, value: Dynamic| -> Rhai<RowCond<T>> {
+            let mut c = c.clone();
+            c.operands.push(c.table.row_where(column, "eq", value)?.0);
+            Ok(c)
+        },
+    );
+    engine.register_fn(
+        "where",
+        |c: &mut RowCond<T>, column: &str, op: &str, value: Dynamic| -> Rhai<RowCond<T>> {
+            let mut c = c.clone();
+            c.operands.push(c.table.row_where(column, op, value)?.0);
+            Ok(c)
+        },
+    );
+    // `.or_()` / `.and_()` (`register_operators!`) take a query expression;
+    // these take a `RowCond` on either side.
+    for (name, operator) in [("or_", "OR"), ("and_", "AND")] {
+        let group = move |a: Dynamic, b: Dynamic| -> Rhai<Ex<T>> {
+            let operand = |d: Dynamic| match condition_expr::<T>(d) {
+                Ok(e) => Ok(e.0),
+                Err(d) => super::operators::to_expr::<T::Value>(d),
+            };
+            Ok(RhaiExpr(
+                ConditionGroup::new(operator, vec![operand(a)?, operand(b)?]).expr(),
+            ))
+        };
+        engine.register_fn(name, move |a: RowCond<T>, b: Dynamic| {
+            group(Dynamic::from(a), b)
+        });
+        engine.register_fn(name, move |a: Dynamic, b: RowCond<T>| {
+            group(a, Dynamic::from(b))
+        });
+        engine.register_fn(name, move |a: RowCond<T>, b: RowCond<T>| {
+            group(Dynamic::from(a), Dynamic::from(b))
+        });
+    }
+    register_group!(engine, T, "or", "OR");
+    register_group!(engine, T, "and", "AND");
 
     engine.register_fn("where", |r: &mut Rel<T>, column: &str, value: Dynamic| {
         r.clone().where_eq(column, value)
@@ -781,6 +877,9 @@ where
     );
     engine.register_fn("where", |r: &mut Rel<T>, condition: Ex<T>| {
         r.clone().where_expr(condition)
+    });
+    engine.register_fn("where", |r: &mut Rel<T>, condition: RowCond<T>| {
+        r.clone().where_expr(condition.into_expr())
     });
     engine.register_fn("order_by", |r: &mut Rel<T>, column: &str| {
         r.clone().order_by(column, "asc")
@@ -856,7 +955,16 @@ where
         None => env,
     };
     host.compile(&vantage_rhai::Block::from(code))
-        .and_then(|script| script.eval_as::<RhaiExpr<T::Value>>(&env))
+        .and_then(|script| script.eval(&env))
+        .and_then(|value| {
+            condition_expr::<T>(value).map_err(|value| {
+                vantage_rhai::RhaiError::wrong_type(
+                    code,
+                    std::any::type_name::<RhaiExpr<T::Value>>(),
+                    &value,
+                )
+            })
+        })
         .map(|expr| expr.0)
         .map_err(|e| vantage_core::error!(format!("expr: {e}"), detail = e.to_string()))
 }

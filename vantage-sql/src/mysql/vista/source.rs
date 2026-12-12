@@ -89,6 +89,15 @@ impl SqlShellDialect for MysqlDB {
         values: &[AnyMysqlType],
         negate: bool,
     ) -> MysqlCondition {
+        // `IN ()` is a syntax error. No value is in an empty list, and
+        // every value is outside it.
+        if values.is_empty() {
+            return if negate {
+                crate::mysql_expr!("TRUE").into()
+            } else {
+                crate::mysql_expr!("FALSE").into()
+            };
+        }
         if negate {
             subject.not_in_list(values)
         } else {

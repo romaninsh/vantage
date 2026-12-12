@@ -81,6 +81,14 @@ async fn vista_pushes_operator_conditions_server_side() -> TestResult {
     assert_eq!(rows.len(), 2);
     assert!(rows.contains_key("a") && rows.contains_key("c") && !rows.contains_key("b"));
 
+    // `in` an empty list picks no row; `not in` an empty list picks all.
+    let mut vista = db.vista_factory().from_table(product_table(db.clone()))?;
+    vista.add_condition("id", FilterOp::InSet, CborValue::Array(vec![]))?;
+    assert_eq!(vista.list_values().await?.len(), 0);
+    let mut vista = db.vista_factory().from_table(product_table(db.clone()))?;
+    vista.add_condition("id", FilterOp::NotInSet, CborValue::Array(vec![]))?;
+    assert_eq!(vista.list_values().await?.len(), 3);
+
     Ok(())
 }
 
