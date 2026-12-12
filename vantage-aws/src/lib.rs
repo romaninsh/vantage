@@ -61,11 +61,11 @@ mod operation;
 mod query;
 mod restjson;
 mod restxml;
-mod sign;
 mod unavailable;
 
 pub mod dynamodb;
 pub mod models;
+pub mod sign;
 pub mod types;
 pub mod vista;
 

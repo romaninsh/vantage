@@ -1,13 +1,14 @@
 //! Hand-rolled AWS Signature V4 for HTTP requests.
 //!
 //! Implements the algorithm documented at
-//! <https://docs.aws.amazon.com/general/latest/gr/sigv4-signing.html> for
-//! the simple non-streaming, non-presigned case — which is all the
-//! JSON-1.1 transport needs.
+//! <https://docs.aws.amazon.com/general/latest/gr/sigv4-signing.html> in
+//! three forms: [`sign_v4`] hashes the body, [`sign_v4_with_payload_hash`]
+//! takes the hash from the caller (`UNSIGNED-PAYLOAD` for a stream), and
+//! [`presign_v4`] moves the signature into the query string. Chunked
+//! (`STREAMING-*`) signing is not implemented.
 //!
-//! Only the canonical-example fixture from AWS's docs is the
-//! correctness backstop (`tests/sign.rs`). Don't extend this file
-//! without re-running that test.
+//! The fixtures from AWS's docs in `tests/sign.rs` are the correctness
+//! backstop. Don't change this file without re-running them.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -47,55 +48,177 @@ pub fn sign_v4(
     body: &[u8],
     time: SystemTime,
 ) -> Result<Vec<SignedHeader>> {
+    let body_sha = hex::encode(Sha256::digest(body));
+    sign_with_headers(
+        access_key,
+        secret_key,
+        session_token,
+        region,
+        service,
+        method,
+        url,
+        request_headers,
+        &body_sha,
+        false,
+        time,
+    )
+}
+
+/// [`sign_v4`] with the payload hash given by the caller instead of
+/// computed from a body: `UNSIGNED-PAYLOAD` lets S3 accept a body that is
+/// streamed and never held in memory. The hash also goes out as the
+/// `x-amz-content-sha256` header, which S3 requires and which is signed.
+#[allow(clippy::too_many_arguments)]
+pub fn sign_v4_with_payload_hash(
+    access_key: &str,
+    secret_key: &str,
+    session_token: Option<&str>,
+    region: &str,
+    service: &str,
+    method: &str,
+    url: &str,
+    request_headers: &[(String, String)],
+    payload_hash: &str,
+    time: SystemTime,
+) -> Result<Vec<SignedHeader>> {
+    sign_with_headers(
+        access_key,
+        secret_key,
+        session_token,
+        region,
+        service,
+        method,
+        url,
+        request_headers,
+        payload_hash,
+        true,
+        time,
+    )
+}
+
+/// Query-string SigV4: returns `url` with the `X-Amz-*` parameters and the
+/// signature appended, so anyone holding the URL can make the request
+/// until `expires_secs` (1 s to 7 days) runs out. The payload is never
+/// signed. `signed_headers` must hold every header the eventual request
+/// sends and wants covered — at least `host`.
+#[allow(clippy::too_many_arguments)]
+pub fn presign_v4(
+    access_key: &str,
+    secret_key: &str,
+    session_token: Option<&str>,
+    region: &str,
+    service: &str,
+    method: &str,
+    url: &str,
+    signed_headers: &[(String, String)],
+    expires_secs: u64,
+    time: SystemTime,
+) -> Result<String> {
+    if !(1..=MAX_PRESIGN_EXPIRES_SECS).contains(&expires_secs) {
+        return Err(error!(
+            "Presigned URL expiry must be between 1 and 604800 seconds",
+            expires_secs = expires_secs
+        ));
+    }
+    let (date, datetime) = format_amz_date(time)?;
+    let credential_scope = format!("{date}/{region}/{service}/aws4_request");
+    let (canonical_headers, signed_headers_list) = canonicalise_headers(signed_headers.to_vec());
+
+    let mut params = vec![
+        ("X-Amz-Algorithm", "AWS4-HMAC-SHA256".to_string()),
+        (
+            "X-Amz-Credential",
+            format!("{access_key}/{credential_scope}"),
+        ),
+        ("X-Amz-Date", datetime.clone()),
+        ("X-Amz-Expires", expires_secs.to_string()),
+        ("X-Amz-SignedHeaders", signed_headers_list.clone()),
+    ];
+    if let Some(tok) = session_token {
+        params.push(("X-Amz-Security-Token", tok.to_string()));
+    }
+    let extra: String = params
+        .iter()
+        .map(|(k, v)| format!("{k}={}", sigv4_encode(v)))
+        .collect::<Vec<_>>()
+        .join("&");
+    let (base, existing_query) = match url.split_once('?') {
+        Some((base, q)) if !q.is_empty() => (base, Some(q)),
+        Some((base, _)) => (base, None),
+        None => (url, None),
+    };
+    let unsigned_url = match existing_query {
+        Some(q) => format!("{base}?{q}&{extra}"),
+        None => format!("{base}?{extra}"),
+    };
+    let (path, query) = parse_url_path_query(&unsigned_url)?;
+
+    let canonical_request = format!(
+        "{method}\n{path}\n{query}\n{canonical_headers}\n{signed_headers_list}\nUNSIGNED-PAYLOAD",
+        method = method.to_ascii_uppercase(),
+    );
+    let signature = signature(
+        secret_key,
+        &date,
+        region,
+        service,
+        &datetime,
+        &credential_scope,
+        &canonical_request,
+    )?;
+    Ok(format!("{base}?{query}&X-Amz-Signature={signature}"))
+}
+
+const MAX_PRESIGN_EXPIRES_SECS: u64 = 604_800;
+
+/// Header-form signing shared by [`sign_v4`] and
+/// [`sign_v4_with_payload_hash`]. `send_content_hash` adds (and signs)
+/// `x-amz-content-sha256`; [`sign_v4`] leaves it off so the JSON and
+/// Query transports keep signing exactly what they did before.
+#[allow(clippy::too_many_arguments)]
+fn sign_with_headers(
+    access_key: &str,
+    secret_key: &str,
+    session_token: Option<&str>,
+    region: &str,
+    service: &str,
+    method: &str,
+    url: &str,
+    request_headers: &[(String, String)],
+    payload_hash: &str,
+    send_content_hash: bool,
+    time: SystemTime,
+) -> Result<Vec<SignedHeader>> {
     let (date, datetime) = format_amz_date(time)?;
     let credential_scope = format!("{date}/{region}/{service}/aws4_request");
 
-    // 1. Canonical request.
-    //    The headers we sign must include x-amz-date — we add it
-    //    ourselves rather than asking the caller to.
-    let mut signed_headers: Vec<(String, String)> = request_headers
-        .iter()
-        .map(|(k, v)| (k.to_ascii_lowercase(), v.trim().to_string()))
-        .collect();
-    signed_headers.push(("x-amz-date".to_string(), datetime.clone()));
+    // The headers we sign must include x-amz-date — we add it ourselves
+    // rather than asking the caller to.
+    let mut headers = request_headers.to_vec();
+    headers.push(("x-amz-date".to_string(), datetime.clone()));
     if let Some(tok) = session_token {
-        signed_headers.push(("x-amz-security-token".to_string(), tok.to_string()));
+        headers.push(("x-amz-security-token".to_string(), tok.to_string()));
     }
-    signed_headers.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let canonical_headers: String = signed_headers
-        .iter()
-        .map(|(k, v)| format!("{k}:{v}\n"))
-        .collect();
-    let signed_headers_list: String = signed_headers
-        .iter()
-        .map(|(k, _)| k.as_str())
-        .collect::<Vec<_>>()
-        .join(";");
+    if send_content_hash {
+        headers.push(("x-amz-content-sha256".to_string(), payload_hash.to_string()));
+    }
+    let (canonical_headers, signed_headers_list) = canonicalise_headers(headers);
 
     let (path, query) = parse_url_path_query(url)?;
-    let body_sha = hex::encode(Sha256::digest(body));
-
     let canonical_request = format!(
-        "{method}\n{path}\n{query}\n{canonical_headers}\n{signed_headers_list}\n{body_sha}",
+        "{method}\n{path}\n{query}\n{canonical_headers}\n{signed_headers_list}\n{payload_hash}",
         method = method.to_ascii_uppercase(),
     );
+    let signature = signature(
+        secret_key,
+        &date,
+        region,
+        service,
+        &datetime,
+        &credential_scope,
+        &canonical_request,
+    )?;
 
-    // 2. String to sign.
-    let crq_hash = hex::encode(Sha256::digest(canonical_request.as_bytes()));
-    let string_to_sign = format!("AWS4-HMAC-SHA256\n{datetime}\n{credential_scope}\n{crq_hash}");
-
-    // 3. Signing key = HMAC chain over (date, region, service, "aws4_request").
-    let k_secret = format!("AWS4{secret_key}");
-    let k_date = hmac_sha256(k_secret.as_bytes(), date.as_bytes())?;
-    let k_region = hmac_sha256(&k_date, region.as_bytes())?;
-    let k_service = hmac_sha256(&k_region, service.as_bytes())?;
-    let k_signing = hmac_sha256(&k_service, b"aws4_request")?;
-
-    // 4. Signature.
-    let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes())?);
-
-    // 5. Authorization header.
     let authorization = format!(
         "AWS4-HMAC-SHA256 \
          Credential={access_key}/{credential_scope}, \
@@ -119,7 +242,55 @@ pub fn sign_v4(
             value: tok.to_string(),
         });
     }
+    if send_content_hash {
+        out.push(SignedHeader {
+            name: "x-amz-content-sha256".into(),
+            value: payload_hash.to_string(),
+        });
+    }
     Ok(out)
+}
+
+/// Returns `(canonical headers block, signed-headers list)`: names
+/// lowercased, values trimmed, sorted by name.
+fn canonicalise_headers(headers: Vec<(String, String)>) -> (String, String) {
+    let mut headers: Vec<(String, String)> = headers
+        .into_iter()
+        .map(|(k, v)| (k.to_ascii_lowercase(), v.trim().to_string()))
+        .collect();
+    headers.sort_by(|a, b| a.0.cmp(&b.0));
+    let canonical = headers.iter().map(|(k, v)| format!("{k}:{v}\n")).collect();
+    let list = headers
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .collect::<Vec<_>>()
+        .join(";");
+    (canonical, list)
+}
+
+/// String to sign, then the HMAC chain over (date, region, service,
+/// "aws4_request"), then the hex signature.
+fn signature(
+    secret_key: &str,
+    date: &str,
+    region: &str,
+    service: &str,
+    datetime: &str,
+    credential_scope: &str,
+    canonical_request: &str,
+) -> Result<String> {
+    let crq_hash = hex::encode(Sha256::digest(canonical_request.as_bytes()));
+    let string_to_sign = format!("AWS4-HMAC-SHA256\n{datetime}\n{credential_scope}\n{crq_hash}");
+
+    let k_secret = format!("AWS4{secret_key}");
+    let k_date = hmac_sha256(k_secret.as_bytes(), date.as_bytes())?;
+    let k_region = hmac_sha256(&k_date, region.as_bytes())?;
+    let k_service = hmac_sha256(&k_region, service.as_bytes())?;
+    let k_signing = hmac_sha256(&k_service, b"aws4_request")?;
+    Ok(hex::encode(hmac_sha256(
+        &k_signing,
+        string_to_sign.as_bytes(),
+    )?))
 }
 
 fn hmac_sha256(key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
