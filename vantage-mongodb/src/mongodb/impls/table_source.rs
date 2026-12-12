@@ -70,7 +70,9 @@ fn select_from_table<E: Entity<AnyMongoType>>(table: &Table<MongoDB, E>) -> Resu
 /// a MongoDB query, so nothing else would run their callbacks: running them
 /// here is what makes a column MongoDB can't compute (a roll-up) fail the
 /// read that includes it.
-fn read_select<E: Entity<AnyMongoType>>(table: &Table<MongoDB, E>) -> Result<MongoSelect> {
+pub(crate) fn read_select<E: Entity<AnyMongoType>>(
+    table: &Table<MongoDB, E>,
+) -> Result<MongoSelect> {
     table.check_expressions()?;
     select_from_table(table)
 }
@@ -142,6 +144,15 @@ fn select_base<E: Entity<AnyMongoType>>(table: &Table<MongoDB, E>) -> MongoSelec
         select.limit = Some(pagination.limit());
         select.skip = Some(pagination.skip());
     }
+
+    // Documents are read whole, less the stored columns left inactive (a
+    // vista list leaves its binary columns out this way).
+    select.excluded = table
+        .columns()
+        .iter()
+        .filter(|(name, _)| !table.is_active_column(name) && !table.is_calculated_column(name))
+        .map(|(name, column)| column.alias().unwrap_or(name).to_string())
+        .collect();
 
     select
 }
@@ -646,6 +657,9 @@ impl TableSource for MongoDB {
         E: Entity<Self::Value>,
     {
         let mut select = read_select(table)?;
+        // A row is read whole, as `find_one` reads it below: a write checks
+        // the stored row against the table's filter, inactive columns too.
+        select.excluded.clear();
         if self.reads_pipeline(&select) {
             select.conditions.push(doc! { "_id": id }.into());
             select.sort.clear();
@@ -675,6 +689,7 @@ impl TableSource for MongoDB {
         E: Entity<Self::Value>,
     {
         let mut select = read_select(table)?;
+        select.excluded.clear();
         if self.reads_pipeline(&select) {
             (select.skip, select.limit) = (None, Some(1));
             let d = self.read_docs(&select).await?.into_iter().next();
@@ -1055,10 +1070,15 @@ impl TableSource for MongoDB {
                 let table = table_clone.clone();
                 let col = col.clone();
                 Box::pin(async move {
-                    let records = db.list_table_values(&table).await?;
-                    let values: Vec<AnyMongoType> = records
-                        .values()
-                        .filter_map(|r| r.get(&col).cloned())
+                    // The column named is read even where the table left it
+                    // inactive, which a list would leave out.
+                    let mut select = read_select(&table)?;
+                    select.excluded.clear();
+                    let values: Vec<AnyMongoType> = db
+                        .read_docs(&select)
+                        .await?
+                        .into_iter()
+                        .filter_map(|d| doc_to_record(d, &select.joins).1.get(&col).cloned())
                         .collect();
                     Ok(ExpressiveEnum::Scalar(AnyMongoType::new(values)))
                 })

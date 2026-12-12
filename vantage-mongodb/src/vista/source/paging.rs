@@ -15,7 +15,7 @@ impl MongoTableShell {
     /// MongoDB orders tied rows arbitrarily per query, so consecutive windows
     /// would repeat some and skip others at their boundaries.
     pub(super) async fn window(&self, offset: usize, limit: usize) -> Result<Page> {
-        let mut window = self.table.clone();
+        let mut window = self.listed()?;
         keyset::add_id_tiebreak(&mut window);
         window.set_pagination(Some(Pagination::window(offset as i64, limit as i64)));
         Ok(Page::new(self.to_rows(window.list_values().await?)?))
@@ -34,7 +34,7 @@ impl MongoTableShell {
         if limit == 0 {
             return Err(error!("fetch_cursor limit must be > 0"));
         }
-        let mut page_table = self.table.clone();
+        let mut page_table = self.listed()?;
         keyset::add_id_tiebreak(&mut page_table);
         let sort = keyset::effective_sort(&page_table);
         if let Some(token) = token {

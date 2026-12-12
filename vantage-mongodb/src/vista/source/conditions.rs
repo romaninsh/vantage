@@ -28,8 +28,11 @@ fn expand_all(items: &[Bson]) -> Vec<Bson> {
 /// The filter document for `path <op> value`.
 pub(crate) fn op_filter(path: &str, op: FilterOp, value: &Bson) -> Result<Document> {
     let filter = match op {
-        FilterOp::Eq => eq_filter(path, value),
-        FilterOp::Ne => match id_variants(value) {
+        // MongoDB compares NULL-safely already: `{ f: null }` matches a
+        // null or missing field, and `$ne` keeps them unless the operand is
+        // null. That is what `Is` and `IsNot` ask.
+        FilterOp::Eq | FilterOp::Is => eq_filter(path, value),
+        FilterOp::Ne | FilterOp::IsNot => match id_variants(value) {
             Some(alt) => doc! { path: { "$nin": [value.clone(), alt] } },
             None => doc! { path: { "$ne": value.clone() } },
         },

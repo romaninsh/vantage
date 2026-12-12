@@ -1,7 +1,7 @@
 [package]
 edition = "2024"
 name = "vantage-surrealdb"
-version = "3.3.1"
+version = "3.4.0"
 license = "MIT OR Apache-2.0"
 authors = ["Romans Malinovskis <me@nearly.guru>"]
 description = "Vantage extension for SurrealDB"
@@ -29,7 +29,7 @@ vantage-types = { version = "1.1.0", path = "../vantage-types", features = ["ser
 # Always on: a datasource joins a `vantage_vista::Transaction` with or
 # without the `vista` shells (vantage-table depends on it anyway).
 vantage-vista = { version = "3.2.0", path = "../vantage-vista" }
-surreal-client = { version = "1.2.0", path = "../surreal-client" }
+surreal-client = { version = "1.2.4", path = "../surreal-client" }
 
 async-stream = "0.3"
 ciborium = "0.2"

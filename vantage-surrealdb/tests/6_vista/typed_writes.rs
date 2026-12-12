@@ -44,7 +44,7 @@ fn link(table: &str, key: &str) -> CborValue {
 }
 
 /// Run each `;`-separated statement of `sql`.
-async fn define(db: &SurrealDB, sql: &str) -> TestResult {
+pub(crate) async fn define(db: &SurrealDB, sql: &str) -> TestResult {
     for statement in sql.split(';').map(str::trim).filter(|s| !s.is_empty()) {
         db.execute(&surreal_expr!(statement)).await?;
     }

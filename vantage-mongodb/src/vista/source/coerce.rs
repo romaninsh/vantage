@@ -66,6 +66,9 @@ pub(crate) enum BsonKind {
     Time,
     /// YAML `json`: a map or an array, stored as one sub-document or array.
     Json,
+    /// YAML `binary`: CBOR bytes, stored as BSON binary (generic subtype).
+    /// Text is refused, not stored as its UTF-8.
+    Binary,
 }
 
 impl BsonKind {
@@ -85,6 +88,8 @@ impl BsonKind {
             Some(Self::Time)
         } else if column_type == type_name::<serde_json::Value>() {
             Some(Self::Json)
+        } else if column_type == type_name::<Vec<u8>>() {
+            Some(Self::Binary)
         } else {
             None
         }
@@ -113,6 +118,7 @@ impl BsonKind {
             Self::Timestamp => "timestamp",
             Self::Time => "time",
             Self::Json => "json",
+            Self::Binary => "binary",
         }
     }
 
@@ -147,6 +153,7 @@ impl BsonKind {
                     _ => None,
                 }
             }
+            (Self::Binary, CborValue::Bytes(_)) => Some(cbor_to_bson(value)),
             _ => None,
         }
     }
@@ -331,6 +338,8 @@ pub(crate) fn declared(column: &str, kind: BsonKind, value: &CborValue) -> Resul
     match value {
         CborValue::Null => Ok(Bson::Null),
         CborValue::Text(s) if s.is_empty() => Ok(Bson::Null),
+        CborValue::Bytes(_) if kind == BsonKind::Binary => Ok(cbor_to_bson(value)),
+        other if kind == BsonKind::Binary => Err(not_bytes(column, other)),
         // A `json` array is one value, not a list of values.
         CborValue::Array(items) if kind != BsonKind::Json => items
             .iter()
@@ -346,6 +355,27 @@ pub(crate) fn declared(column: &str, kind: BsonKind, value: &CborValue) -> Resul
             .mark_conflict()
         }),
     }
+}
+
+/// The refusal of a non-bytes value in a `binary` column, the value cut so a
+/// file's text doesn't fill the error.
+fn not_bytes(column: &str, value: &CborValue) -> vantage_core::VantageError {
+    const MAX_TEXT: usize = 32;
+    let shown = match value {
+        CborValue::Text(s) => format!("{s:?}"),
+        other => cbor_to_bson(other).to_string(),
+    };
+    let shown = match shown.char_indices().nth(MAX_TEXT) {
+        Some((at, _)) => format!("{}…", &shown[..at]),
+        None => shown,
+    };
+    error!(
+        format!("`{column}`: expected bytes, got {shown}"),
+        column = column,
+        expected = "binary",
+        value = shown
+    )
+    .mark_invalid_value()
 }
 
 /// `value` for a column declared as `kind`, written over `stored`. Over a

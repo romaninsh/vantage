@@ -17,16 +17,31 @@ impl MongoSelect {
     /// Build the projection `Document`. Returns `None` if all fields requested.
     /// A path under another projected one (`name.en_US` with `name`) is left
     /// out: MongoDB refuses the pair as a path collision, and the parent
-    /// already carries it.
+    /// already carries it. Without `fields`, each excluded field is `0`;
+    /// with them, `excluded` is ignored: a field asked for by name (a
+    /// reference read's key) is read even where its column is inactive.
+    /// An excluded sort key is read all the same: a cursor page asks for the
+    /// next one by its last row's key.
     pub fn build_projection(&self) -> Option<Document> {
-        if self.fields.is_empty() {
-            return None;
-        }
         let under = |field: &str, parent: &str| {
             field
                 .strip_prefix(parent)
                 .is_some_and(|rest| rest.starts_with('.'))
         };
+        if self.fields.is_empty() {
+            let sorted = |f: &str| {
+                self.sort
+                    .iter()
+                    .any(|(key, _)| key == f || under(key, f) || under(f, key))
+            };
+            let proj: Document = self
+                .excluded
+                .iter()
+                .filter(|f| !sorted(f) && !self.excluded.iter().any(|parent| under(f, parent)))
+                .map(|f| (f.clone(), 0.into()))
+                .collect();
+            return (!proj.is_empty()).then_some(proj);
+        }
         let mut proj = Document::new();
         for f in &self.fields {
             if !self.fields.iter().any(|parent| under(f, parent)) {

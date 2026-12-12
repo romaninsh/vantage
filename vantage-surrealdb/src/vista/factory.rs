@@ -189,6 +189,7 @@ fn surreal_capabilities(read_only: bool) -> VistaCapabilities {
         Capability::ConfineWrites,
         Capability::WritesReachHooks,
         Capability::Subscribe,
+        Capability::Binary,
     ];
     let caps: VistaCapabilities = reads.into_iter().collect();
     if read_only {
