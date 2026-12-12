@@ -74,6 +74,16 @@ impl SqlShellDialect for SqliteDB {
         values: &[AnySqliteType],
         negate: bool,
     ) -> SqliteCondition {
+        // No value is in an empty list, and every value is outside it;
+        // said plainly, as the other dialects must (`IN ()` is an error
+        // there).
+        if values.is_empty() {
+            return if negate {
+                crate::sqlite_expr!("1").into()
+            } else {
+                crate::sqlite_expr!("0").into()
+            };
+        }
         if negate {
             subject.not_in_list(values)
         } else {

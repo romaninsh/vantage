@@ -107,6 +107,15 @@ impl SqlShellDialect for PostgresDB {
         values: &[AnyPostgresType],
         negate: bool,
     ) -> PostgresCondition {
+        // `IN ()` is a syntax error. No value is in an empty list, and
+        // every value is outside it.
+        if values.is_empty() {
+            return if negate {
+                crate::postgres_expr!("TRUE").into()
+            } else {
+                crate::postgres_expr!("FALSE").into()
+            };
+        }
         if negate {
             subject.not_in_list(values)
         } else {

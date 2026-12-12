@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.1 — 2026-12-12
+
+- Fix: a vista condition `in` over an empty list picks no row, and `not in` over an empty list picks every row. PostgreSQL and MySQL were sent `"col" IN ()`, a syntax error, so a web client's `where({ ticket_id: [] })` failed the whole read.
+
 ## 0.21.0 — 2026-12-07
 
 - PostgreSQL: a dotted condition into a declared `json` column (`payload.data.type = "image.uploaded"`) is read in SQL, `"payload" -> 'data' ->> 'type' = $1`, the value compared as its text, so `size = 5` matches the JSON number 5 and an absent key is NULL. Equality, `is`, `in` and `like` are lowered; an ordering, a key that isn't a plain JSON key, a column declared with a dot in its name (an imported one), and every dotted condition on SQLite and MySQL are refused as before, for the caller to evaluate.
