@@ -6173,6 +6173,7 @@ dependencies = [
  "reqwest",
  "serde_json",
  "tokio",
+ "url",
  "vantage-api-pool",
  "vantage-aws",
  "vantage-core",

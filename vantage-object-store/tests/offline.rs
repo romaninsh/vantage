@@ -232,8 +232,42 @@ fn keys() -> Auth {
     }
 }
 
-#[test]
-fn url_forms() {
+/// The url a presigned PUT to `a.jpg` gets, up to its query: the host in
+/// it is the host signed.
+async fn presigned_base(url: &str) -> String {
+    let store = ObjectStore::new(StoreConfig {
+        url: url.into(),
+        auth: keys(),
+        region: "us-east-1".into(),
+    })
+    .unwrap();
+    let link = store
+        .presign_put("a.jpg", "image/jpeg", 1, Duration::from_secs(60))
+        .await
+        .unwrap();
+    link.url.split('?').next().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn url_forms() {
+    // A default port is dropped, so the signed host is what is sent.
+    assert_eq!(presigned_base("https://h:443/b").await, "https://h/b/a.jpg");
+    assert_eq!(presigned_base("http://H:80/b/").await, "http://h/b/a.jpg");
+    assert_eq!(
+        presigned_base("http://localhost:9000/b").await,
+        "http://localhost:9000/b/a.jpg"
+    );
+    for bad in [
+        "https://u:p@h/b",
+        "https://h/b?x=1",
+        "https://h/b#f",
+        // The parser reads `b` as the host, so this names no bucket.
+        "https:///b",
+        "ftp://h/b",
+        "https://h/b/c",
+    ] {
+        assert!(bucket_of(bad).is_err(), "{bad} should be refused");
+    }
     assert_eq!(
         bucket_of("https://storage.googleapis.com/b").unwrap(),
         ("b".to_string(), true)
@@ -248,6 +282,17 @@ fn url_forms() {
     );
     assert!(bucket_of("http://localhost:9000").is_err());
     assert!(bucket_of("https://storage.googleapis.com/").is_err());
+}
+
+#[test]
+fn refused_url_error_hides_userinfo() {
+    for url in ["https://user:s3cret@h/b", "https://user:s3cret@h/b/c?x"] {
+        let err = bucket_of(url).unwrap_err();
+        let shown = format!("{err} {err:?}");
+        assert!(!shown.contains("s3cret"), "{shown}");
+    }
+    let err = bucket_of("https://h/b/c").unwrap_err();
+    assert!(format!("{err:?}").contains("https://h/b/c"), "{err:?}");
 }
 
 #[test]
@@ -320,6 +365,33 @@ fn identity_needs_gcs_and_no_keys() {
         region: "auto".into(),
     })
     .unwrap();
+}
+
+/// A bearer token goes only to GCS's own hosts, as reqwest will parse them.
+#[test]
+fn identity_refuses_a_lookalike_host() {
+    let identity = |url: &str| {
+        ObjectStore::new(StoreConfig {
+            url: url.into(),
+            auth: Auth::Identity,
+            region: "auto".into(),
+        })
+    };
+    for lookalike in [
+        r"https://evil.com\.storage.googleapis.com/b",
+        "https://evil.com%2F.storage.googleapis.com/b",
+        "https://storage.googleapis.com.evil.com/b",
+        "https://x@storage.googleapis.com/b",
+        "https://other.storage.googleapis.com/b",
+        "https://storage.googleapis.com:8443/b",
+    ] {
+        assert!(
+            identity(lookalike).is_err(),
+            "{lookalike} should be refused"
+        );
+    }
+    identity("https://storage.googleapis.com:443/b").unwrap();
+    identity("https://b.storage.googleapis.com").unwrap();
 }
 
 #[tokio::test]

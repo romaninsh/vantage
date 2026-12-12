@@ -1,5 +1,6 @@
 use std::fmt;
 
+use url::Url;
 use vantage_core::{Result, error};
 
 use crate::key::encode_key;
@@ -41,13 +42,35 @@ pub struct StoreConfig {
     pub region: String,
 }
 
+const GCS_HOST: &str = "storage.googleapis.com";
+
+/// `url` for an error message, without the user info it may carry: a
+/// password must never reach a log.
+fn shown_url(url: &str, parsed: Option<&Url>) -> String {
+    match parsed {
+        Some(parsed) => {
+            let mut shown = parsed.clone();
+            // Both fail only for a url that can't have user info anyway.
+            let _ = shown.set_username("");
+            let _ = shown.set_password(None);
+            shown.to_string()
+        }
+        None if url.contains('@') => "(not shown: unparsed, with an `@`)".to_string(),
+        None => url.to_string(),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Endpoint {
     scheme: String,
-    /// Host with the port, as it goes in the `Host` header.
+    /// The host name alone, as the url parser read it.
+    hostname: String,
+    /// Host with a non-default port, as it goes in the `Host` header.
     pub(crate) host: String,
     pub(crate) bucket: String,
     pub(crate) path_style: bool,
+    /// The host is GCS's own, exactly: `storage.googleapis.com`, or
+    /// `<bucket>.storage.googleapis.com` for this url's bucket.
     pub(crate) gcs: bool,
 }
 
@@ -55,25 +78,45 @@ impl Endpoint {
     /// A host that starts with `<bucket>.s3.`, `<bucket>.s3-` or is
     /// `<bucket>.storage.googleapis.com` is virtual-host style; anything
     /// else is path style and needs the bucket as its only path segment.
+    ///
+    /// The url is read by the parser reqwest uses, and every request url is
+    /// built from its parts, so the host checked here is the host a request
+    /// goes to.
     pub(crate) fn parse(url: &str) -> Result<Self> {
-        let fail = |why: &str| Err(error!("Object store url refused", url = url, reason = why));
-        let Some((scheme, rest)) = url.split_once("://") else {
-            return fail("no scheme");
+        let parsed = Url::parse(url);
+        let shown = shown_url(url, parsed.as_ref().ok());
+        let fail = |why: &str| {
+            Err(error!(
+                "Object store url refused",
+                url = shown.clone(),
+                reason = why
+            ))
         };
-        let scheme = scheme.to_ascii_lowercase();
+        let Ok(parsed) = parsed else {
+            return fail("not a url");
+        };
+        let scheme = parsed.scheme().to_string();
         if scheme != "http" && scheme != "https" {
             return fail("scheme must be http or https");
         }
-        if rest.contains(['?', '#', '@']) {
+        if !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
             return fail("a bucket url takes no query, fragment or user info");
         }
-        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-        let host = host.to_ascii_lowercase();
-        if host.is_empty() {
-            return fail("no host");
-        }
-        let gcs = host == "storage.googleapis.com" || host.ends_with(".storage.googleapis.com");
-        let path = path.trim_end_matches('/');
+        let hostname = match parsed.host_str() {
+            Some(h) if !h.is_empty() => h.to_string(),
+            _ => return fail("no host"),
+        };
+        // `port()` is `None` for the scheme's default port, so `:443` and
+        // `:80` drop out and the signed host matches the one sent.
+        let host = match parsed.port() {
+            Some(port) => format!("{hostname}:{port}"),
+            None => hostname.clone(),
+        };
+        let path = parsed.path().trim_start_matches('/').trim_end_matches('/');
 
         let (bucket, path_style) = if !path.is_empty() {
             if path.contains('/') {
@@ -82,9 +125,7 @@ impl Endpoint {
             (path.to_string(), true)
         } else {
             let virtual_host = host.split_once('.').filter(|(_, domain)| {
-                domain.starts_with("s3.")
-                    || domain.starts_with("s3-")
-                    || *domain == "storage.googleapis.com"
+                domain.starts_with("s3.") || domain.starts_with("s3-") || *domain == GCS_HOST
             });
             match virtual_host {
                 Some((bucket, _)) => (bucket.to_string(), false),
@@ -97,8 +138,14 @@ impl Endpoint {
         if bucket.is_empty() || !valid {
             return fail("bucket name must be lowercase letters, digits, '-', '.' or '_'");
         }
+        let gcs = if path_style {
+            host == GCS_HOST
+        } else {
+            host == format!("{bucket}.{GCS_HOST}")
+        };
         Ok(Endpoint {
             scheme,
+            hostname,
             host,
             bucket,
             path_style,
@@ -135,7 +182,7 @@ impl Endpoint {
             return "auto".to_string();
         }
         // `<bucket>.s3.<region>.amazonaws.com` or `s3.<region>.amazonaws.com`.
-        let labels: Vec<&str> = self.host.split('.').collect();
+        let labels: Vec<&str> = self.hostname.split('.').collect();
         if let Some(i) = labels.iter().position(|l| *l == "s3")
             && labels.len() == i + 4
             && labels[i + 2] == "amazonaws"

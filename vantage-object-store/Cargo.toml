@@ -18,6 +18,8 @@ vantage-vista = { version = "3.5.1", path = "../vantage-vista" }
 vantage-types = { version = "1.3.0", path = "../vantage-types" }
 
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# The url parser reqwest uses: the host checked is the host requested.
+url = "2"
 http-body = "1"
 bytes = "1"
 tokio = { version = "1", features = ["io-util", "sync"] }
