@@ -32,10 +32,7 @@ impl MysqlVistaFactory {
         E: Entity<AnyMysqlType> + 'static,
     {
         // Native conditions narrow a read-only vista too; import is a write.
-        // `Binary` waits until the MySQL binary tests have run.
-        let mut capabilities = sql_capabilities(read_only)
-            .with(Capability::NativeConditions)
-            .without(Capability::Binary);
+        let mut capabilities = sql_capabilities(read_only).with(Capability::NativeConditions);
         if !read_only {
             capabilities = capabilities.with(Capability::Import);
         }

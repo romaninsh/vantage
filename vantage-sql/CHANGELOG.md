@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.2 — 2026-12-12
+
+- MySQL vistas advertise `Capability::Binary`: a `type: binary` column (a `LONGBLOB`) reads and writes its bytes, a list never names it, and text written into it is refused, as on SQLite and PostgreSQL.
+
 ## 0.21.1 — 2026-12-12
 
 - Fix: a vista condition `in` over an empty list picks no row, and `not in` over an empty list picks every row. PostgreSQL and MySQL were sent `"col" IN ()`, a syntax error, so a web client's `where({ ticket_id: [] })` failed the whole read.

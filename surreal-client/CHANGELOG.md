@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.4 — 2026-12-12
+
+- Fix: a reply over 16 MiB (a record holding a 20 MB file) dropped the connection with
+  `Space limit exceeded: Message too long`. The WebSocket now takes messages and frames up to
+  64 MiB; the 16 MiB was the WebSocket library's default, not SurrealDB's.
+
 ## 1.2.3 — 2026-11-20
 
 - Fix: an error reply the server can't tie to a request (it couldn't decode the request, so it

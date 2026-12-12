@@ -75,6 +75,7 @@ declared_types! {
     ["time"] => NaiveTime as "time" by time,
     ["duration"] => std::time::Duration as "duration" by typed::<std::time::Duration>,
     ["json"] => serde_json::Value as "json" by json,
+    ["binary"] => Vec<u8> as "bytes" by binary,
     #[cfg(feature = "decimal")]
     ["decimal", "numeric"] => rust_decimal::Decimal as "decimal" by typed::<rust_decimal::Decimal>,
 }
@@ -139,6 +140,31 @@ fn json(column: &str, expected: &str, value: AnySurrealType) -> Result<AnySurrea
             _ => Err(invalid(column, expected, &value)),
         },
         _ => Err(invalid(column, expected, &value)),
+    }
+}
+
+/// A `binary` column: CBOR bytes only. Text is refused rather than stored as
+/// its UTF-8, so a file can't arrive as a string by mistake.
+fn binary(column: &str, _expected: &str, value: AnySurrealType) -> Result<AnySurrealType> {
+    match value.value() {
+        raw if is_absent(raw) => Ok(AnySurrealType::new(None::<String>)),
+        CborValue::Bytes(_) => Ok(value),
+        _ => {
+            // Cut, so a refused file's text doesn't fill the error.
+            const MAX_TEXT: usize = 32;
+            let shown = value.to_string();
+            let shown = match shown.char_indices().nth(MAX_TEXT) {
+                Some((at, _)) => format!("{}…", &shown[..at]),
+                None => shown,
+            };
+            Err(error!(
+                format!("`{column}`: expected bytes, got {shown}"),
+                column = column,
+                expected = "bytes",
+                value = shown
+            )
+            .mark_invalid_value())
+        }
     }
 }
 

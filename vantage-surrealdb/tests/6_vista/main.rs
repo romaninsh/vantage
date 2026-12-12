@@ -9,12 +9,14 @@
 //! - `writes`: insert, delete and upsert round trips;
 //! - `typed_writes`: values typed by their declared column, and the schema
 //!   mismatch report;
+//! - `binary`: `type: binary` columns;
 //! - `narrow`: conditions, order and search;
 //! - `windows`: positional windows, and the refused cursor;
 //! - `query_sourced`: `rhai:` sources, `modify:` scripts and `base:` vistas.
 
 #![cfg(feature = "vista")]
 
+mod binary;
 mod narrow;
 #[cfg(feature = "rhai")]
 mod query_sourced;

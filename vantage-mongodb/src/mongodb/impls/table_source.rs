@@ -70,7 +70,9 @@ fn select_from_table<E: Entity<AnyMongoType>>(table: &Table<MongoDB, E>) -> Resu
 /// a MongoDB query, so nothing else would run their callbacks: running them
 /// here is what makes a column MongoDB can't compute (a roll-up) fail the
 /// read that includes it.
-fn read_select<E: Entity<AnyMongoType>>(table: &Table<MongoDB, E>) -> Result<MongoSelect> {
+pub(crate) fn read_select<E: Entity<AnyMongoType>>(
+    table: &Table<MongoDB, E>,
+) -> Result<MongoSelect> {
     table.check_expressions()?;
     select_from_table(table)
 }
@@ -142,6 +144,15 @@ fn select_base<E: Entity<AnyMongoType>>(table: &Table<MongoDB, E>) -> MongoSelec
         select.limit = Some(pagination.limit());
         select.skip = Some(pagination.skip());
     }
+
+    // Documents are read whole, less the stored columns left inactive (a
+    // vista list leaves its binary columns out this way).
+    select.excluded = table
+        .columns()
+        .iter()
+        .filter(|(name, _)| !table.is_active_column(name) && !table.is_calculated_column(name))
+        .map(|(name, column)| column.alias().unwrap_or(name).to_string())
+        .collect();
 
     select
 }

@@ -17,10 +17,20 @@ impl MongoSelect {
     /// Build the projection `Document`. Returns `None` if all fields requested.
     /// A path under another projected one (`name.en_US` with `name`) is left
     /// out: MongoDB refuses the pair as a path collision, and the parent
-    /// already carries it.
+    /// already carries it. Without `fields`, each excluded field is `0`;
+    /// with them, `excluded` is ignored: a field asked for by name (a
+    /// reference read's key) is read even where its column is inactive.
     pub fn build_projection(&self) -> Option<Document> {
         if self.fields.is_empty() {
-            return None;
+            if self.excluded.is_empty() {
+                return None;
+            }
+            return Some(
+                self.excluded
+                    .iter()
+                    .map(|f| (f.clone(), 0.into()))
+                    .collect(),
+            );
         }
         let under = |field: &str, parent: &str| {
             field

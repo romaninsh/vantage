@@ -19,7 +19,8 @@ use tokio_tungstenite::MaybeTlsStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
-use tokio_tungstenite::{WebSocketStream, connect_async, tungstenite::Message};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::{WebSocketStream, connect_async_with_config, tungstenite::Message};
 use tracing::{Instrument as _, warn};
 
 use crate::SurrealConnection;
@@ -28,6 +29,17 @@ use crate::{
     engine::Engine,
     error::{Result, SurrealError},
 };
+
+/// The largest message or frame the socket takes. The library's 16 MiB
+/// default is under one row holding a 20 MB file (Vantage's binary column
+/// limit); 64 MiB leaves room for its thumbnail and other fields.
+const MAX_MESSAGE_BYTES: usize = 64 << 20;
+
+fn ws_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_MESSAGE_BYTES))
+}
 
 /// Live-query subscribers, keyed by the server's live-query id.
 type LiveSubscribers = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<Notification>>>>;
@@ -159,9 +171,11 @@ impl WsCborEngine {
             .headers_mut()
             .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("cbor"));
 
-        let (stream, _response) = connect_async(request).await.map_err(|e| {
-            SurrealError::Connection(format!("Failed to connect to WebSocket: {}", e))
-        })?;
+        let (stream, _response) = connect_async_with_config(request, Some(ws_config()), false)
+            .await
+            .map_err(|e| {
+                SurrealError::Connection(format!("Failed to connect to WebSocket: {}", e))
+            })?;
 
         let (sink, stream) = stream.split();
 

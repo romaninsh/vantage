@@ -23,8 +23,8 @@ use vantage_table::table::Table;
 use vantage_table::traits::table_source::TableSource;
 use vantage_types::{EmptyEntity, Record};
 use vantage_vista::{
-    Condition, NativeCondition, Page, Preview, SortDirection, TableShell, Transaction, Vista,
-    VistaCapabilities, VistaChangeStream, VistaMetadata, direct,
+    ColumnFamily, Condition, NativeCondition, Page, Preview, SortDirection, TableShell,
+    Transaction, Vista, VistaCapabilities, VistaChangeStream, VistaMetadata, direct,
 };
 
 use crate::id::MongoId;
@@ -99,6 +99,53 @@ impl MongoTableShell {
         MongoId::from_str(id).unwrap_or_else(|_| MongoId::String(id.to_string()))
     }
 
+    /// The table a list, a window or a cursor page reads: its binary columns
+    /// inactive, so the read leaves them out (`{ content: 0 }`) and listing
+    /// a hundred rows reads no file. A get of one row reads them. Columns
+    /// the table already left inactive stay so; a binary column it chose
+    /// stays out too, since a list never reads bytes. Joined columns aren't
+    /// named: MongoDB reads them through their joins whatever the set, and
+    /// naming one would build its join again.
+    fn listed(&self) -> Result<Table<MongoDB, EmptyEntity>> {
+        // A roll-up lives among the expressions only, so it would turn
+        // inactive below and its refusal would be skipped: check first.
+        self.table.check_expressions()?;
+        let binary: Vec<String> = self
+            .table
+            .columns()
+            .keys()
+            .filter(|name| {
+                self.metadata
+                    .columns
+                    .get(name.as_str())
+                    .is_some_and(|c| c.family() == Some(ColumnFamily::Binary))
+            })
+            .cloned()
+            .collect();
+        let mut table = self.table.clone();
+        if binary.is_empty() {
+            return Ok(table);
+        }
+        let active: Vec<String> = table
+            .columns()
+            .keys()
+            .filter(|name| {
+                table.is_active_column(name)
+                    && !binary.contains(name)
+                    && !table.is_imported_column(name)
+            })
+            .cloned()
+            .collect();
+        // Taken out and put back, a column is no longer in the active set.
+        for name in &binary {
+            let column = table.columns()[name.as_str()].clone();
+            table.remove_column(name)?;
+            table.add_column(column);
+        }
+        let active: Vec<&str> = active.iter().map(String::as_str).collect();
+        table.with_active_columns(&active)
+    }
+
     /// Walk `column_paths` and project each spec column out of the raw doc.
     /// Identity (top-level keys → CBOR) when no paths are configured. A
     /// `date` or `timestamp` column holding something that is no date is an
@@ -143,7 +190,7 @@ impl TableShell for MongoTableShell {
     /// An ordered list breaks ties on `_id`, so it reads the same total order
     /// as the windows over it.
     async fn list(&self) -> Result<IndexMap<String, Record<CborValue>>> {
-        let mut table = self.table.clone();
+        let mut table = self.listed()?;
         if !keyset::effective_sort(&table).is_empty() {
             keyset::add_id_tiebreak(&mut table);
         }
