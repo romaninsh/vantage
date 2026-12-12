@@ -3,6 +3,7 @@
 ## 0.21.1 — 2026-12-12
 
 - Fix: a vista condition `in` over an empty list picks no row, and `not in` over an empty list picks every row. PostgreSQL and MySQL were sent `"col" IN ()`, a syntax error, so a web client's `where({ ticket_id: [] })` failed the whole read.
+- Fix: `t.where(..).where(..)` in a relation rule failed with `Function not found: where`; chained calls now mean `and`.
 
 ## 0.21.0 — 2026-12-07
 
