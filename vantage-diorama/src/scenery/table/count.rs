@@ -9,7 +9,7 @@ use vantage_vista::{Condition, VistaQuery};
 
 use crate::dio::{AbortOnDrop, DioInner};
 
-use super::plan::{Serving, admitted_by_view};
+use super::plan::{Serving, ViewPlan, admitted_by_view};
 use super::state::SharedRows;
 use super::view::TableView;
 
@@ -80,23 +80,12 @@ async fn count(
     dio: Arc<DioInner>,
     query: VistaQuery,
 ) -> Result<Option<usize>> {
-    let (_, sugar, planned) = state.plan_query(&dio, query.clone());
-    let plan = match planned {
-        Ok(plan) => plan,
-        Err(e) => {
-            tracing::debug!(
-                target: "vantage_diorama::filter",
-                table = %dio.master.name(),
-                error = %e,
-                "count_where: the master rejected the query — no count",
-            );
-            return Ok(None);
-        }
+    let Some((plan, sugar)) = plan_count(&state, &dio, query.clone()) else {
+        return Ok(None);
     };
     if state.paged {
-        if !plan.has_residual() && sugar.is_empty() {
-            let n = plan.narrowed().count().await?;
-            return Ok(usize::try_from(n).ok());
+        if takes_all(&plan, &sugar) {
+            return count_at_master(&plan).await;
         }
         if dio.lens.callbacks.loader.eager.is_none() {
             return Ok(None);
@@ -106,6 +95,53 @@ async fn count(
         return Ok(None);
     }
     count_in_cache(&state, &dio, &query).await.map(Some)
+}
+
+/// The rows' own query, unordered, counted at the master as [`count`] counts
+/// a paged view. `None` when the master rejects the query or leaves a clause
+/// of it over: no copy of the whole set is made for it.
+pub(crate) async fn count_view_at_master(
+    state: &SharedRows,
+    dio: &DioInner,
+) -> Result<Option<usize>> {
+    let mut query = state.view_query();
+    query.order = None;
+    match plan_count(state, dio, query) {
+        Some((plan, sugar)) if takes_all(&plan, &sugar) => count_at_master(&plan).await,
+        _ => Ok(None),
+    }
+}
+
+/// `query` planned as the rows plan their own, with the clauses on sugar
+/// outputs. `None` when the master rejects it.
+fn plan_count(
+    state: &SharedRows,
+    dio: &DioInner,
+    query: VistaQuery,
+) -> Option<(ViewPlan, VistaQuery)> {
+    let (_, sugar, planned) = state.plan_query(dio, query);
+    match planned {
+        Ok(plan) => Some((plan, sugar)),
+        Err(e) => {
+            tracing::debug!(
+                target: "vantage_diorama::filter",
+                table = %dio.master.name(),
+                error = %e,
+                "count: the master rejected the query — no count",
+            );
+            None
+        }
+    }
+}
+
+/// Whether the master takes every clause, so its count is the view's.
+fn takes_all(plan: &ViewPlan, sugar: &VistaQuery) -> bool {
+    !plan.has_residual() && sugar.is_empty()
+}
+
+async fn count_at_master(plan: &ViewPlan) -> Result<Option<usize>> {
+    let n = plan.narrowed().count().await?;
+    Ok(usize::try_from(n).ok())
 }
 
 /// The cached rows `query` and the Dio's residual admit, read as the view

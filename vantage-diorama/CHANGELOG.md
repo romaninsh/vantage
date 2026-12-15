@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.3.0 — 2026-12-15
+
+- Fix: an empty page after rows never loaded no longer sets the total. A viewport past the end of a paged view whose source states no total (row 200,000 of 100,580) reported the position asked for as the exact total. Such a page now counts the view's query at the master, once, and takes the count as the exact total, at most the position asked for. If the master can't count, a page past the known total leaves the total as it was, and a page inside it ends the set where it starts, as before. An empty page right after a loaded row, or at 0, still ends the set.
+- `Dio::is_augmented`: whether the Dio has `augment:`. Its table sceneries list page by page, so a viewport can't jump.
+
 ## 2.2.7 — 2026-12-12
 
 - Fix: an empty viewport no longer answers a paged view. A grid that closes, or one that mounts over a view with no rows yet, declares rows `0..0`; when that coalesced with the view's opening fetch, the fetch read no rows and the view settled as an empty set (a page reloaded twice in a row showed "0 rows" over a full table until something scrolled it). A re-pull of an empty viewport, and any request while the view has no answer, reads the first page.

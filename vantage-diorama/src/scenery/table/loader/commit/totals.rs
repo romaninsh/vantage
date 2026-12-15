@@ -3,10 +3,28 @@
 use std::ops::Range;
 
 use crate::dio::DioInner;
+use crate::scenery::table::count::count_view_at_master;
 use crate::scenery::table::state::SharedRows;
 
-/// Where the grand total came from, given a page that just landed. Returns
-/// whether the total moved.
+/// What [`settle_total`] did with the page.
+pub(super) struct Settled {
+    /// Whether the total moved.
+    pub(super) moved: bool,
+    /// An empty page after a gap: the total was counted or left as it was,
+    /// and the holes this load left say nothing about the set's end either.
+    pub(super) past_gap: bool,
+}
+
+impl Settled {
+    fn moved(moved: bool) -> Self {
+        Self {
+            moved,
+            past_gap: false,
+        }
+    }
+}
+
+/// Where the grand total came from, given a page that just landed.
 ///
 /// A total the source stated in the same response as the rows
 /// (`ChunkSink::set_total`) outranks anything inferred here: a short page can
@@ -14,14 +32,15 @@ use crate::scenery::table::state::SharedRows;
 /// the set would cut the grid off at its first screen. With nothing stated, a
 /// short page IS the end of the set, which keeps `total` self-correcting from a
 /// fetch already made — including for a list opened before its rows existed,
-/// counted once at 0.
+/// counted once at 0. The exception is an empty page after a gap, which is
+/// counted ([`count_past_gap`]).
 pub(super) async fn settle_total(
     state: &SharedRows,
     dio_inner: &DioInner,
     range: &Range<usize>,
     pushed: usize,
     total_before: Option<usize>,
-) -> bool {
+) -> Settled {
     let tap = dio_inner.tap();
     let effective_len = range.len();
     if state.take_load_total_reported() {
@@ -62,7 +81,28 @@ pub(super) async fn settle_total(
                 "persisting the stated total failed — the next open loses its head start",
             );
         }
-        return changed;
+        return Settled::moved(changed);
+    }
+
+    if pushed == 0
+        && range.start > 0
+        && !state.rows.read().unwrap().contains_key(&(range.start - 1))
+    {
+        if let Some(moved) = count_past_gap(state, dio_inner, range).await {
+            return Settled {
+                moved,
+                past_gap: true,
+            };
+        }
+        // Uncounted, a window past the known end keeps the total. One inside
+        // it ends the set as any short page does: left standing, its empty
+        // slots would be fetched and counted again on every request.
+        if total_before.is_none_or(|t| range.start >= t) {
+            return Settled {
+                moved: false,
+                past_gap: true,
+            };
+        }
     }
 
     if pushed < effective_len {
@@ -79,7 +119,7 @@ pub(super) async fn settle_total(
                 crate::debug::num(total),
             );
         }
-        return changed;
+        return Settled::moved(changed);
     }
 
     // A FULL page from a source that has never stated a total. If it reached
@@ -93,7 +133,7 @@ pub(super) async fn settle_total(
     // Single-pass paged mode only: a two-pass view's list pass enumerated the
     // whole set — its size is knowledge, not an inference to extend.
     if state.two_pass || effective_len == 0 || !horizon_reached || state.total_ever_stated() {
-        return false;
+        return Settled::moved(false);
     }
     let extended = range.end + effective_len;
     tracing::debug!(
@@ -108,10 +148,56 @@ pub(super) async fn settle_total(
         "{} rows — a full page reached the end we assumed; extending it",
         crate::debug::num(extended),
     );
-    state.set_total_as(
+    Settled::moved(state.set_total_as(
         Some(extended),
         crate::scenery::table::view_stats::TotalKind::Horizon,
-    )
+    ))
+}
+
+/// An empty page proves the end of the set only when the row before it is
+/// loaded, or it starts at 0. After a gap it may as well be a jump past the
+/// end: reading it as one would report the position asked for as the total.
+/// Count at the master instead, once, and take that as exact, capped at the
+/// position asked for. Returns whether the total moved, or `None` without a
+/// count.
+async fn count_past_gap(
+    state: &SharedRows,
+    dio_inner: &DioInner,
+    range: &Range<usize>,
+) -> Option<bool> {
+    let counted = count_view_at_master(state, dio_inner).await;
+    let total = match counted {
+        Ok(Some(n)) => n.min(range.start),
+        Ok(None) => {
+            tracing::debug!(
+                target: "vantage_diorama::source",
+                table = %dio_inner.master.name(),
+                range = ?range,
+                "empty page after a gap, and the master can't count the view",
+            );
+            return None;
+        }
+        Err(e) => {
+            tracing::debug!(
+                target: "vantage_diorama::source",
+                table = %dio_inner.master.name(),
+                range = ?range,
+                error = %e,
+                "empty page after a gap, and counting failed",
+            );
+            return None;
+        }
+    };
+    let changed = state.set_total(Some(total));
+    if changed {
+        crate::debug::tapline!(
+            dio_inner.tap(),
+            "total",
+            "{} rows — counted: an empty page past rows never loaded",
+            crate::debug::num(total),
+        );
+    }
+    Some(changed)
 }
 
 /// Rows nobody can deliver. Returns whether the total moved.

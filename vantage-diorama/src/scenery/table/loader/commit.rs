@@ -115,19 +115,22 @@ pub(super) async fn finish_chunk_load(state: &SharedRows, pending: PendingChunk)
             );
             tap_payload_columns(tap, &dio_inner, state, flush_report.as_ref());
             let whole = read_whole_set(state, &effective_range, pushed, force_load);
-            let mut total_changed =
+            let settled =
                 settle_total(state, &dio_inner, &effective_range, pushed, total_before).await;
+            let mut total_changed = settled.moved;
 
             // A view serving windows has its order pushed: the window arrived
             // in the view's order, and `write_chunk_row` already placed it.
-            total_changed |= clamp_to_reachable(
-                state,
-                &dio_inner,
-                &effective_range,
-                first_hole,
-                effective_cached,
-                pushed,
-            );
+            if !settled.past_gap {
+                total_changed |= clamp_to_reachable(
+                    state,
+                    &dio_inner,
+                    &effective_range,
+                    first_hole,
+                    effective_cached,
+                    pushed,
+                );
+            }
 
             // Drain the dirty flag regardless (so it doesn't leak into the next
             // load). Bump when a row changed (a refresh of byte-identical rows
