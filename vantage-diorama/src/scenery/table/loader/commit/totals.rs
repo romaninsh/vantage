@@ -1,10 +1,16 @@
 //! Settling the grand total from a page that just landed.
 
 use std::ops::Range;
+use std::time::Duration;
+
+use tokio::time::timeout;
 
 use crate::dio::DioInner;
 use crate::scenery::table::count::count_view_at_master;
 use crate::scenery::table::state::SharedRows;
+
+/// The longest an empty page after a gap waits for its count.
+const COUNT_PAST_GAP_WAIT: Duration = Duration::from_secs(2);
 
 /// What [`settle_total`] did with the page.
 pub(super) struct Settled {
@@ -172,7 +178,18 @@ async fn count_past_gap(
     range: &Range<usize>,
 ) -> Option<bool> {
     let asked = state.counter.begin_count();
-    let counted = count_view_at_master(state, dio_inner).await;
+    // This runs in the loader's uncancellable half: a stalled count would
+    // hold every later viewport load, so it gets the same answer as none.
+    let Ok(counted) = timeout(COUNT_PAST_GAP_WAIT, count_view_at_master(state, dio_inner)).await
+    else {
+        tracing::debug!(
+            target: "vantage_diorama::source",
+            table = %dio_inner.master.name(),
+            range = ?range,
+            "empty page after a gap, and the count took longer than {COUNT_PAST_GAP_WAIT:?}",
+        );
+        return None;
+    };
     let total = match counted {
         Ok(Some(n)) => n.min(range.start),
         Ok(None) => {
