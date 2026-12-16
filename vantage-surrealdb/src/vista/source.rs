@@ -322,7 +322,7 @@ where
                 (offset > 0).then_some(offset as i64),
             );
         }
-        Preview::new().with_query(select.preview())
+        Preview::new().with_query(select.list_expr().preview())
     }
 
     async fn list(&self) -> Result<IndexMap<String, Record<CborValue>>> {

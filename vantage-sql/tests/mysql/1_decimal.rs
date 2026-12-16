@@ -182,13 +182,29 @@ async fn test_i64_bigint() {
 
 #[tokio::test]
 async fn test_i64_decimal() {
-    // DECIMAL returns Tag(10, Text) — no Decimal→Integer cross-conversion
-    let t = table_i64!("decimal_decimal", db().await);
+    // DECIMAL returns Tag(10, Text): a whole value ("42.000000") reads as
+    // i64, a fractional one stays a decimal and fails the i64 read.
+    let db = db().await;
+    let t = table_i64!("decimal_decimal", db.clone());
     let orig = ValI64 {
         name: "i".into(),
         value: 42,
     };
-    assert!(try_i64(&t, "i64_dec", &orig).await.is_err());
+    let fetched = try_i64(&t, "i64_dec", &orig).await.unwrap();
+    assert_eq!(fetched, orig);
+
+    let fractional = ValDecimal {
+        name: "i".into(),
+        value: dec("42.5"),
+    };
+    try_round_trip(
+        &table_for!("decimal_decimal", db),
+        "i64_dec_frac",
+        &fractional,
+    )
+    .await
+    .unwrap();
+    assert!(t.get("i64_dec_frac").await.is_err());
 }
 
 // ═════════════════════════════════════════════════════════════════════════

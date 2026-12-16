@@ -327,6 +327,77 @@ mysql:
     Ok(())
 }
 
+/// A number out of a CBOR cell: `SUM(int)` is `DECIMAL`, read as text.
+#[cfg(feature = "rhai")]
+fn number(value: Option<&CborValue>) -> f64 {
+    match value {
+        Some(CborValue::Integer(i)) => i128::from(*i) as f64,
+        Some(CborValue::Float(f)) => *f,
+        Some(CborValue::Text(s)) => s.parse().unwrap(),
+        Some(CborValue::Tag(_, inner)) => number(Some(inner)),
+        other => panic!("not a number: {other:?}"),
+    }
+}
+
+/// `table.sum(c)` totals the rows the filter leaves, not the page: over an
+/// int, a float and a decimal column, keeping the fraction. `SUM(int)` is
+/// `DECIMAL`; an `int` total still reads as an integer.
+#[cfg(feature = "rhai")]
+#[tokio::test]
+async fn table_sum_follows_the_filter() -> TestResult {
+    let db = MysqlDB::connect(MYSQL_URL).await?;
+    let t = "vista_fuel_sum";
+    let rows: Vec<String> = (1..=10)
+        .map(|i| match i {
+            1..=3 => format!("('e{i}', 'van-1', 10, 2.125, 102918.86)"),
+            4 => format!("('e{i}', 'van-1', 10, 2.125, 102918.87)"),
+            _ => format!("('e{i}', 'van-2', 1, 0.5, 0.5)"),
+        })
+        .collect();
+    for sql in [
+        format!("DROP TABLE IF EXISTS `{t}`"),
+        format!(
+            "CREATE TABLE `{t}` (id VARCHAR(20) PRIMARY KEY, vehicle VARCHAR(20), litres INT, \
+             cost DOUBLE, price DECIMAL(10, 2))"
+        ),
+        format!("INSERT INTO `{t}` VALUES {}", rows.join(", ")),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(db.pool())
+            .await?;
+    }
+    let vista = db
+        .vista_factory()
+        .from_yaml(&format!(
+            "name: {t}\ncolumns:\n  id: {{ type: string, flags: [id] }}\n  \
+             vehicle: {{ type: string }}\n  litres: {{ type: int }}\n  cost: {{ type: float }}\n  \
+             price: {{ type: decimal }}\n  \
+             total_litres: {{ type: int, expr: 'table.sum(\"litres\")' }}\n  \
+             total_cost: {{ type: float, expr: 'table.sum(\"cost\")' }}\n  \
+             total_price: {{ type: decimal, expr: 'table.sum(\"price\")' }}\n  \
+             avg_price: {{ type: decimal, expr: 'table.avg(\"price\")' }}\n\
+             mysql:\n  table: {t}\n"
+        ))?
+        .with_condition(
+            "vehicle",
+            vantage_vista::FilterOp::Eq,
+            CborValue::Text("van-1".into()),
+        )?;
+    let page = vista.fetch_window(0, 2).await?;
+    assert_eq!(page.rows.len(), 2);
+    for (id, row) in &page.rows {
+        assert_eq!(
+            row.get("total_litres"),
+            Some(&CborValue::Integer(40.into())),
+            "{id}"
+        );
+        assert_eq!(number(row.get("total_cost")), 8.5, "{id}");
+        assert_eq!(number(row.get("total_price")), 411_675.45, "{id}");
+        assert_eq!(number(row.get("avg_price")), 102_918.862_5, "{id}");
+    }
+    Ok(())
+}
+
 /// Create suffixed `client` and `orders` tables and return their names.
 async fn clients_orders(suffix: &str) -> (MysqlDB, String, String) {
     let db = MysqlDB::connect(MYSQL_URL).await.unwrap();

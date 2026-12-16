@@ -6219,7 +6219,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-sql"
-version = "0.21.2"
+version = "0.21.3"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -6249,7 +6249,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-surrealdb"
-version = "3.4.0"
+version = "3.5.0"
 dependencies = [
  "async-stream",
  "async-trait",

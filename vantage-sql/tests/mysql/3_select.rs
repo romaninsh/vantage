@@ -136,10 +136,7 @@ fn test_as_count() {
 fn test_as_sum() {
     let s = MysqlSelect::new().with_source("product");
     let sum_expr = s.as_sum(mysql_expr!("`price`"));
-    assert_eq!(
-        sum_expr.preview(),
-        "SELECT CAST(SUM(`price`) AS SIGNED) FROM `product`"
-    );
+    assert_eq!(sum_expr.preview(), "SELECT SUM(`price`) FROM `product`");
 }
 
 #[test]
@@ -196,6 +193,14 @@ async fn test_execute_sum() {
         .await
         .unwrap();
     assert_eq!(total, 500); // 50 + 150 + 300
+
+    // A whole decimal with a scale reads as an i64 too.
+    let whole = db
+        .associate::<i64>(mysql_expr!("SELECT CAST(411 AS DECIMAL(10, 2))"))
+        .get()
+        .await
+        .unwrap();
+    assert_eq!(whole, 411);
 }
 
 #[tokio::test]

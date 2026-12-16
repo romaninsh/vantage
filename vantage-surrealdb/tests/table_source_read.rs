@@ -348,6 +348,30 @@ async fn test_get_table_value_product() {
     assert_eq!(product.price, 135);
 }
 
+/// A by-id read sends the table's select with the id last in its WHERE: the
+/// query it sent when the id narrowed the table.
+#[tokio::test]
+async fn get_table_value_sends_the_tables_select_narrowed_by_id() {
+    let query = "SELECT id, name FROM product WHERE active = $_arg1 AND id = product:p1 \
+                 LIMIT $_arg2";
+    let mock = SurrealMockBuilder::new().with_exact_response(
+        "query",
+        serde_json::json!([query, {"_arg1": true, "_arg2": 1}]),
+        serde_json::json!([{"result": [{"name": "Pie"}], "status": "OK"}]),
+    );
+    let db = SurrealDB::new(mock.build());
+    let table = Table::<SurrealDB, EmptyEntity>::new("product", db.clone())
+        .with_id_column("id")
+        .with_column_of::<String>("name")
+        .with_condition(surreal_expr!("active = {}", true));
+    let id = Thing::new("product", "p1");
+    let record = db.get_table_value(&table, &id).await.unwrap();
+    assert_eq!(
+        record.expect("the mock's row")["name"],
+        AnySurrealType::from("Pie")
+    );
+}
+
 // -- get_table_some_value tests --
 
 #[tokio::test]

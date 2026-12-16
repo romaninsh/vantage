@@ -6,7 +6,11 @@
 //! table.ref("tags").order_by("tag_name").join_json("project_tags_id")
 //! table.ref("favorites").where("user_id", session.uid).exists()
 //! sql::coalesce(table.column("name_de"), table.column("name_en"))
+//! table.sum("litres")
 //! ```
+//!
+//! `table.sum(c)`, `avg`, `min`, `max` and `count()` aggregate the rows the
+//! list matches: its conditions and search, not its order or page.
 //!
 //! Each aggregate renders through [`Table::relation_expression`], so the
 //! subquery is the one a Rust `with_relation_column` builds.
@@ -22,7 +26,9 @@
 
 use std::fmt::{Debug, Display};
 
-use vantage_expressions::{Expression, Expressive, ExpressiveEnum, SelectableDataSource, expr_any};
+use vantage_expressions::{
+    Expression, Expressive, ExpressiveEnum, Selectable, SelectableDataSource, expr_any,
+};
 use vantage_rhai::rhai::{self, Dynamic, Engine};
 use vantage_table::sorting::SortDirection;
 use vantage_table::source::SelectSeed;
@@ -487,6 +493,53 @@ where
     }
 }
 
+impl<T> RhaiTable<T>
+where
+    T: SelectableDataSource<T::Value, T::Condition> + TableSource,
+    T::Source: SelectSeed<T::Select, T::Value, T::Condition>,
+    T::Value: From<String>,
+    Identifier: Expressive<T::Value>,
+{
+    /// Column `name` as an expression: an expression column's expression (a
+    /// nested column's JSON read, an `expr:`), else the stored column by its
+    /// stored name. `None` when the table has no such column.
+    fn column_expr(&self, name: &str) -> Rhai<Option<Expression<T::Value>>> {
+        if let Some(expr) = self
+            .0
+            .try_expression_column(name)
+            .map_err(|e| rhai_err(e.to_string()))?
+        {
+            return Ok(Some(expr));
+        }
+        Ok(self
+            .0
+            .columns()
+            .get(name)
+            .map(|column| ident(column.alias().unwrap_or(name)).expr()))
+    }
+
+    /// The rows the list matches, as a select: the table's conditions, a
+    /// search and access rules included, without its order and page. A
+    /// window is the table with a pagination set, which would otherwise
+    /// narrow a total to the page.
+    fn list_select(&self) -> T::Select {
+        let mut select = self.0.select_empty();
+        select.clear_order_by();
+        select.set_limit(None, None);
+        select
+    }
+
+    /// `table.<call>(column)`: the column's expression to aggregate.
+    fn list_column(&self, call: &str, column: &str) -> Rhai<Expression<T::Value>> {
+        self.column_expr(column)?.ok_or_else(|| {
+            rhai_err(format!(
+                "table.{call}(\"{column}\"): `{}` has no column `{column}`",
+                self.0.table_name()
+            ))
+        })
+    }
+}
+
 impl<T> RhaiRelation<T>
 where
     T: SelectableDataSource<T::Value, T::Condition> + TableSource + ContainedSql + 'static,
@@ -506,12 +559,20 @@ where
     /// The child's column `column`: whether it is an expression column, and
     /// its expression. The column is the child's: an unknown one is an
     /// error, not a reference that SQL would resolve to the outer table's
-    /// column.
+    /// column. The child is this row's, read under the alias the relation
+    /// expression gives it, so a total in an expression column is over its
+    /// rows.
     fn child_column(&self, column: &str) -> Rhai<(bool, Expression<T::Value>)> {
         let relation = &self.q.relation;
         let child = self
             .table
             .get_ref_target_erased(relation)
+            .and_then(|child| {
+                let alias = (child.table_name() == self.table.table_name())
+                    .then(|| format!("{}_rollup", self.table.table_name()));
+                self.table
+                    .correlate_ref_target(relation, child, alias.as_deref())
+            })
             .map_err(|e| rhai_err(e.to_string()))?;
         let computed = child.is_calculated_column(column);
         let target = child
@@ -738,8 +799,9 @@ where
     }
 }
 
-/// Register `ref()` and `where()` on [`RhaiTable`], the narrowing methods
-/// and aggregates on [`RhaiRelation`], and `or()` / `and()`, for backend `T`.
+/// Register `ref()`, `where()`, `column()` and the list aggregates on
+/// [`RhaiTable`], the narrowing methods and aggregates on [`RhaiRelation`],
+/// and `or()` / `and()`, for backend `T`.
 pub fn register_relations<T>(engine: &mut Engine)
 where
     T: SelectableDataSource<T::Value, T::Condition>
@@ -784,25 +846,33 @@ where
         })
     });
 
-    // `table.column(name)`: an expression column's expression (a nested
-    // column's JSON read, an `expr:`), else the stored column by its stored
-    // name.
     engine.register_fn(
         "column",
         |t: &mut RhaiTable<T>, name: &str| -> Rhai<Ex<T>> {
-            if let Some(expr) =
-                t.0.try_expression_column(name)
-                    .map_err(|e| rhai_err(e.to_string()))?
-            {
-                return Ok(RhaiExpr(expr));
-            }
-            let column =
-                t.0.columns()
-                    .get(name)
-                    .ok_or_else(|| rhai_err(format!("table.column(\"{name}\"): no such column")))?;
-            Ok(RhaiExpr(ident(column.alias().unwrap_or(name)).expr()))
+            t.column_expr(name)?
+                .map(RhaiExpr)
+                .ok_or_else(|| rhai_err(format!("table.column(\"{name}\"): no such column")))
         },
     );
+
+    // `table.sum(c)` and the like: one value over the rows the list matches,
+    // the same on every row and every page.
+    type Ops<S, V> = [(&'static str, fn(&S, Expression<V>) -> Expression<V>); 4];
+    let ops: Ops<T::Select, T::Value> = [
+        ("sum", |s, c| s.as_sum(c)),
+        ("avg", |s, c| s.as_avg(c)),
+        ("min", |s, c| s.as_min(c)),
+        ("max", |s, c| s.as_max(c)),
+    ];
+    for (call, op) in ops {
+        engine.register_fn(call, move |t: &mut RhaiTable<T>, c: &str| -> Rhai<Ex<T>> {
+            let total = op(&t.list_select(), t.list_column(call, c)?);
+            Ok(RhaiExpr(expr_any!("({})", (total))))
+        });
+    }
+    engine.register_fn("count", |t: &mut RhaiTable<T>| -> Ex<T> {
+        RhaiExpr(expr_any!("({})", (t.list_select().as_count())))
+    });
 
     // `t.where(..)` starts a `RowCond`; each chained `.where(..)` adds a
     // condition, resolved against the same table, meaning `and`.

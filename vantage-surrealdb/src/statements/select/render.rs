@@ -1,9 +1,15 @@
+use crate::surrealdb::rollup::SET_TOTAL;
 use crate::{AnySurrealType, Expr, surreal_expr};
 use vantage_expressions::result::QueryResult;
 use vantage_expressions::{Expression, Expressive, ExpressiveEnum};
 
 use super::SurrealSelect;
+use super::select_field::SelectField;
 use super::select_target::SelectTarget;
+
+/// How the template of every rendered select starts: an expression whose
+/// template does is a sub-select.
+pub(crate) const SELECT_PREFIX: &str = "SELECT ";
 
 impl<T: QueryResult> SurrealSelect<T> {
     /// Renders the SELECT fields clause
@@ -107,7 +113,7 @@ impl<T: QueryResult> SurrealSelect<T> {
     /// Renders entire statement into an expression
     pub(crate) fn render(&self) -> Expr {
         surreal_expr!(
-            "SELECT {}{}{}{}{}{}{}{}",
+            format!("{SELECT_PREFIX}{}", "{}".repeat(8)),
             (if self.single_value {
                 surreal_expr!("VALUE ")
             } else {
@@ -128,6 +134,64 @@ impl<T: QueryResult> SurrealSelect<T> {
     pub fn preview(&self) -> String {
         self.render().preview()
     }
+
+    /// The list read: this select with each total in its fields (a
+    /// `SET_TOTAL` block, `table.sum(c)` and the like) moved into a `LET`
+    /// before it, so the database calculates it once rather than once per
+    /// row. Totals with the same text share one. Without any, [`Self::render`].
+    pub(crate) fn list_expr(&self) -> Expr {
+        let mut totals = Vec::new();
+        let fields: Vec<SelectField> = self
+            .fields
+            .iter()
+            .map(|field| SelectField::new(hoist_totals(field.clone().into(), &mut totals)))
+            .collect();
+        if totals.is_empty() {
+            return self.render();
+        }
+        let mut select = self.clone();
+        select.fields = fields;
+        let lets = totals
+            .into_iter()
+            .enumerate()
+            .map(|(n, (_, total))| surreal_expr!(format!("LET $set_{n} = {{}}; "), (total)))
+            .collect();
+        surreal_expr!(
+            "{ {}RETURN ({}) }",
+            (Expression::from_vec(lets, "")),
+            (select.render())
+        )
+    }
+}
+
+/// `expr` with each [`SET_TOTAL`] block in it read as `$set_<n>`, its total
+/// added to `totals` under its text unless an equal one is there. A block is
+/// replaced whole: nothing inside it is looked at.
+fn hoist_totals(expr: Expr, totals: &mut Vec<(String, Expr)>) -> Expr {
+    if expr.template == SET_TOTAL {
+        let text = expr.preview();
+        let n = match totals.iter().position(|(seen, _)| *seen == text) {
+            Some(n) => n,
+            None => {
+                let total = match expr.parameters.first() {
+                    Some(ExpressiveEnum::Nested(total)) => total.clone(),
+                    _ => expr.clone(),
+                };
+                totals.push((text, total));
+                totals.len() - 1
+            }
+        };
+        return Expression::new(format!("$set_{n}"), vec![]);
+    }
+    let parameters = expr
+        .parameters
+        .into_iter()
+        .map(|parameter| match parameter {
+            ExpressiveEnum::Nested(nested) => ExpressiveEnum::Nested(hoist_totals(nested, totals)),
+            other => other,
+        })
+        .collect();
+    Expression::new(expr.template, parameters)
 }
 
 impl<T: QueryResult> Expressive<AnySurrealType> for SurrealSelect<T> {

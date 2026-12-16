@@ -141,10 +141,7 @@ fn test_as_count() {
 fn test_as_sum() {
     let s = PostgresSelect::new().with_source("product");
     let sum_expr = s.as_sum(postgres_expr!("\"price\""));
-    assert_eq!(
-        sum_expr.preview(),
-        "SELECT CAST(SUM(\"price\") AS BIGINT) FROM \"product\""
-    );
+    assert_eq!(sum_expr.preview(), "SELECT SUM(\"price\") FROM \"product\"");
 }
 
 #[test]
@@ -201,6 +198,14 @@ async fn test_execute_sum() {
         .await
         .unwrap();
     assert_eq!(total, 500); // 50 + 150 + 300
+
+    // A whole decimal with a scale reads as an i64 too.
+    let whole = db
+        .associate::<i64>(postgres_expr!("SELECT CAST(411 AS NUMERIC(10, 2))"))
+        .get()
+        .await
+        .unwrap();
+    assert_eq!(whole, 411);
 }
 
 #[tokio::test]

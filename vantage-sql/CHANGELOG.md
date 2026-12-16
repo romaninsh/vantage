@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.21.3 — 2026-12-16
+
+- Rhai: `table.sum(c)`, `table.avg(c)`, `table.min(c)`, `table.max(c)` and `table.count()` in an `expr:` script give a total of the rows the list matches: the table's conditions, access rules, filters and search, without its order and page, so a window at row 1,500 carries the same total as the first page. `c` may be an expression column; an unknown column fails the load with ``table.sum("c"): `<table>` has no column `c` ``, and a column totalling itself fails through the cycle check. `get_sum_query` and its siblings are unchanged, and still take the table's page.
+- Fix: a relation's `where` on a child's expression column read the child unjoined to the row, so a `table.sum` in that column totalled every child row; it now totals the row's own children, as reading the column through the relation already did.
+- Fix: on PostgreSQL and MySQL a `SUM` kept only the whole part. `as_sum` (and so `get_sum`, `get_sum_query`, roll-ups and `table.sum`) cast it to `BIGINT` / `SIGNED`, so 411,675.45 came back as 411675. It is now sent uncast: a decimal or float sum keeps its fraction, and an integer column still returns an integer. A row cell in a column declared `int` (`i64`) that holds a whole decimal, such as MySQL's `DECIMAL` sum of an `INT` or PostgreSQL's `NUMERIC` sum of a `BIGINT`, reads as an integer; a fractional or out-of-range value stays a decimal. `i64` reads a whole decimal (`411`, `411.00`), so `get_sum(..).try_get::<i64>()` still works. `i32`, `i16` and `u32` don't: a MySQL `SUM` read as one of those, or an `#[entity]` field of that type over it, is now `None` / a conversion error.
+
 ## 0.21.2 — 2026-12-12
 
 - MySQL vistas advertise `Capability::Binary`: a `type: binary` column (a `LONGBLOB`) reads and writes its bytes, a list never names it, and text written into it is refused, as on SQLite and PostgreSQL.

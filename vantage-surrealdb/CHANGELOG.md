@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.5.0 — 2026-12-16
+
+- Rhai: `table.sum(c)`, `table.avg(c)`, `table.min(c)`, `table.max(c)` and `table.count()` in an `expr:` script give a total of the rows the list matches: the table's conditions, access rules, filters and search, without its order and page. `c` may be an expression column; rows without a value, or with NULL, are skipped; an unknown column fails the load, and a column totalling itself fails through the cycle check. A record read by its id carries the table's total.
+- A list computes each total once per page: the totals move into a `LET` ahead of the `SELECT`, and equal totals share one. A query without a total is sent as before. A filter or sort on a total is still computed per row, which is slow on a large table.
+- A child's total read through a relation (`table.ref("lines").sum("share")`, where `share` divides by `table.sum("net")`) is over that parent's children, over either link (`<~child` or a `$parent` sub-select). A relation's `where` on such a column is per parent too.
+
 ## 3.4.0 — 2026-12-12
 
 - `type: binary` columns: the declared type maps to SurrealDB `bytes`, and table vistas advertise `Capability::Binary` (read-only `rhai:` and `base:` vistas don't). Only CBOR bytes are written; `""` and null store `NONE`, and text is refused with "`content`: expected bytes". A list and a window leave the column out (the SELECT doesn't name it), and a change event comes without it (the live query still sends the bytes; the vista drops them); a get of one row reads it. A 20 MB file round-trips (surreal-client 1.2.4).

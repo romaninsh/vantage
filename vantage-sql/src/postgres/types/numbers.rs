@@ -54,10 +54,16 @@ impl PostgresType for i64 {
         Value::Integer((*self).into())
     }
 
+    /// A whole `NUMERIC` (`411`, `411.00`) reads too: `SUM` over a `BIGINT`
+    /// is one.
     fn from_cbor(value: Value) -> Option<Self> {
         match value {
             Value::Integer(i) => i64::try_from(i).ok(),
             Value::Text(s) => s.parse().ok(),
+            Value::Tag(10, inner) => match *inner {
+                Value::Text(s) => crate::types::whole_decimal(&s),
+                _ => None,
+            },
             _ => None,
         }
     }
