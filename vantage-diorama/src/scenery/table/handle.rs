@@ -160,13 +160,15 @@ impl TableScenery for TableSceneryImpl {
         if end <= start {
             return;
         }
+        // No view: a request of the view's own would replace or cancel the
+        // viewport it asked for, and record this range as its viewport.
         loader::enqueue_viewport(
             &shared,
             ViewportRequest {
                 range: start..end,
                 force_load: true,
                 priority: vantage_core::Priority::Essential,
-                view: Some(self.view.id),
+                view: None,
             },
         );
     }

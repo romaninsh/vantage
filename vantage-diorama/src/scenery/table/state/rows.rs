@@ -9,6 +9,7 @@ use crate::scenery::enriched_record::{EnrichedRecord, RowStatus};
 
 use super::super::ViewportRequest;
 use super::super::view::ViewId;
+use super::super::view_stats::TotalKind;
 use super::SharedRows;
 
 const ATTACH_REPULL_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
@@ -173,6 +174,71 @@ impl SharedRows {
         if let Some(hook) = self.views.lock().unwrap().get_mut(&view) {
             hook.viewport = Some(range);
         }
+    }
+
+    /// Remember `range` as the rows `view` asked for through a viewport, its
+    /// load now queued.
+    pub(crate) fn ask_viewport(&self, view: ViewId, range: Range<usize>) {
+        if let Some(hook) = self.views.lock().unwrap().get_mut(&view) {
+            hook.viewport = Some(range);
+            hook.fetching = true;
+        }
+    }
+
+    /// A request of `view` over `range` was served, loaded or failed: the
+    /// view's own load of the rows it asked for ends if `range` covers them.
+    pub(crate) fn served(&self, view: Option<ViewId>, range: &Range<usize>) {
+        let Some(view) = view else {
+            return;
+        };
+        let signal = {
+            let mut views = self.views.lock().unwrap();
+            let Some(hook) = views.get_mut(&view) else {
+                return;
+            };
+            let covered = hook
+                .viewport
+                .as_ref()
+                .is_some_and(|asked| range.start <= asked.start && asked.end <= range.end);
+            if !(hook.fetching && covered) {
+                return;
+            }
+            hook.fetching = false;
+            hook.signal.upgrade()
+        };
+        if let Some(signal) = signal {
+            signal.bump_stats();
+        }
+    }
+
+    /// Whether `view`'s own load of the rows it asked for is queued or
+    /// running and a row of them isn't held. On list pages only rows up to
+    /// `reachable` count: one past it lists a page, and rows beyond that
+    /// page aren't on their way. Windows read the range directly wherever
+    /// it starts, up to an exact total: no row past it can come.
+    pub(crate) fn fetching_for(&self, view: ViewId, reachable: usize) -> bool {
+        let reachable = if self.two_pass {
+            reachable
+        } else {
+            let exact = *self.total_kind.read().unwrap() == TotalKind::Exact;
+            self.total
+                .read()
+                .unwrap()
+                .filter(|_| exact)
+                .unwrap_or(usize::MAX)
+        };
+        let asked = self
+            .views
+            .lock()
+            .unwrap()
+            .get(&view)
+            .filter(|hook| hook.fetching)
+            .and_then(|hook| hook.viewport.clone());
+        let Some(asked) = asked else {
+            return false;
+        };
+        let asked = asked.start.min(reachable)..asked.end.min(reachable);
+        self.rows.read().unwrap().range(asked.clone()).count() < asked.len()
     }
 
     /// The augment ticket a two-pass request from `view` hydrates under: the

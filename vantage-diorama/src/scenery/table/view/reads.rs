@@ -19,7 +19,7 @@ impl TableView {
 
     /// A hook for attaching this view to rows.
     pub(crate) fn hook(&self) -> ViewHook {
-        ViewHook::new(&self.signal, self.ticket.clone())
+        ViewHook::new(&self.signal, self.ticket.clone(), self.cap().is_some())
     }
 
     pub(crate) fn cap(&self) -> Option<Cap> {
@@ -64,16 +64,19 @@ impl TableView {
         stats.showing = clamp_range(self.shown.read().unwrap().clone(), shared.row_count());
         stats.order = self.order.read().unwrap().clone();
         stats.filters = view_filters(&self.query_filters(), &self.filters.read().unwrap());
+        stats.fetching = shared.fetching_for(self.id, stats.reachable);
         let nothing = ViewStats {
             loaded: 0,
             showing: None,
             has_more: false,
+            reachable: 0,
             ..stats.clone()
         };
         if self.refusal().is_some() {
             return ViewStats {
                 total: Some(0),
                 total_exact: true,
+                fetching: false,
                 state: ViewState::Failed,
                 ..nothing
             };
@@ -92,6 +95,11 @@ impl TableView {
                 ..nothing
             },
         }
+    }
+
+    /// [`ViewStats::fetching`] before a refusal clears it.
+    pub(super) fn fetching(&self, shared: &SharedRows) -> bool {
+        shared.fetching_for(self.id, shared.stats.snapshot().reachable)
     }
 
     /// The conditions that are part of what the view is: the Dio's residual

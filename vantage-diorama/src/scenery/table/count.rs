@@ -1,11 +1,13 @@
 //! Counting the rows a view would hold under a replacement set of runtime filters.
 
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
-use vantage_core::{Context as _, Result, error};
-use vantage_vista::{Condition, VistaQuery};
+use tokio::time::Instant;
+use vantage_core::{Context as _, Priority, Result, error};
+use vantage_vista::{Capability, Condition, VistaQuery};
 
 use crate::dio::{AbortOnDrop, DioInner};
 
@@ -109,6 +111,260 @@ pub(crate) async fn count_view_at_master(
     match plan_count(state, dio, query) {
         Some((plan, sugar)) if takes_all(&plan, &sugar) => count_at_master(&plan).await,
         _ => Ok(None),
+    }
+}
+
+/// The shortest gap between the starts of two background counts of one
+/// set of rows: a burst of re-reads costs one count after the running one.
+const RECOUNT_GAP: Duration = Duration::from_millis(500);
+
+/// After a failed count, how long before the rows are counted again: a
+/// polled source that fails its count doesn't fail it on every poll.
+const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(60);
+
+/// The background count of a set of rows' query: at most one running, none
+/// within [`RECOUNT_GAP`] of the last nor within [`RETRY_AFTER_FAILURE`] of
+/// a failed one, and a result kept only when nothing overtook it while it
+/// ran.
+#[derive(Default)]
+pub(crate) struct Counter {
+    run: Mutex<CountRun>,
+    /// Bumped by every exact total written (a count's, a short page's, a
+    /// stated one). A count whose number moved before its answer is written
+    /// drops it, so it never replaces an exact total newer than itself.
+    asked: AtomicU64,
+    /// `total` is a count's answer.
+    counted: AtomicBool,
+    /// One past the furthest slot a window served since the running count
+    /// (or the last [`begin_count`](Self::begin_count)) was sent. A count
+    /// below it is older than rows the source served, and is dropped rather
+    /// than cut them off: rows a re-read or a full page bound while it ran
+    /// are kept.
+    reached: AtomicUsize,
+}
+
+#[derive(Default)]
+struct CountRun {
+    running: bool,
+    /// Another count is due when the running one ends: a re-read while one
+    /// runs doesn't drop it, so a count slower than the poll still lands.
+    wanted: bool,
+    /// Ever asked for: a re-read counts again only rows counted before.
+    ever: bool,
+    last: Option<Instant>,
+    /// After a failed count, none before this.
+    retry_at: Option<Instant>,
+    /// The last count failed: a repeat failure logs at debug.
+    failed: bool,
+}
+
+impl Counter {
+    /// Whether the rows' `total` is a count's answer.
+    pub(crate) fn counted(&self) -> bool {
+        self.counted.load(Ordering::SeqCst)
+    }
+
+    /// Whether a count was ever asked for these rows.
+    pub(crate) fn ever_asked(&self) -> bool {
+        self.run.lock().unwrap().ever
+    }
+
+    /// A window served slot `idx`.
+    pub(crate) fn saw(&self, idx: usize) {
+        self.reached.fetch_max(idx + 1, Ordering::SeqCst);
+    }
+
+    /// The current request number, for a count about to be sent.
+    pub(crate) fn asked(&self) -> u64 {
+        self.asked.load(Ordering::SeqCst)
+    }
+
+    /// The request number for a count sent outside the background loop.
+    /// `reached` starts over for it unless a background count is running,
+    /// whose span since its own send already covers this one.
+    pub(crate) fn begin_count(&self) -> u64 {
+        let run = self.run.lock().unwrap();
+        if !run.running {
+            self.reached.store(0, Ordering::SeqCst);
+        }
+        self.asked()
+    }
+
+    /// Claim the total's slot for writing `total`, under the total's lock. A
+    /// count's answer (`counted_as_of`) claims it only while the request
+    /// number is still the one it was sent at and no window served a slot
+    /// past it; any other write claims it, and an exact one overtakes
+    /// running counts.
+    pub(crate) fn claim(
+        &self,
+        counted_as_of: Option<u64>,
+        total: Option<usize>,
+        exact: bool,
+    ) -> bool {
+        match counted_as_of {
+            Some(asked) => {
+                if total.unwrap_or_default() < self.reached.load(Ordering::SeqCst) {
+                    return false;
+                }
+                if self
+                    .asked
+                    .compare_exchange(asked, asked + 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
+                    return false;
+                }
+                self.counted.store(true, Ordering::SeqCst);
+            }
+            None => {
+                if exact {
+                    self.asked.fetch_add(1, Ordering::SeqCst);
+                }
+                self.counted.store(false, Ordering::SeqCst);
+            }
+        }
+        true
+    }
+}
+
+impl SharedRows {
+    /// Count the rows' query at the master in the background, when it can
+    /// be counted: the source states no total, some view of the rows shows
+    /// them uncapped, and the rows load windows, or list pages of a master
+    /// with `Window` that no view refines locally. Rows never wait for it.
+    /// A count already running finishes, and one more follows it.
+    pub(crate) fn request_count(self: &Arc<Self>) {
+        let Some(dio) = self.dio_weak.upgrade() else {
+            return;
+        };
+        if !self.countable(&dio) {
+            return;
+        }
+        {
+            let mut run = self.counter.run.lock().unwrap();
+            if run.retry_at.is_some_and(|at| Instant::now() < at) {
+                return;
+            }
+            run.wanted = true;
+            run.ever = true;
+            if run.running {
+                return;
+            }
+            run.running = true;
+        }
+        let task = dio.lens.runtime.spawn(count_loop(Arc::downgrade(self)));
+        self.tasks.hold(task);
+    }
+
+    fn countable(&self, dio: &DioInner) -> bool {
+        if self.total_ever_stated() {
+            return false;
+        }
+        let uncapped = self.views.lock().unwrap().values().any(|hook| !hook.capped);
+        if !uncapped {
+            return false;
+        }
+        if self.two_pass {
+            !self.local_refine() && dio.master.capabilities().has(Capability::Window)
+        } else {
+            self.is_chunk_loaded()
+        }
+    }
+
+    /// No count of these rows for [`RETRY_AFTER_FAILURE`]. With `failed`,
+    /// marks the count failed and returns whether the one before failed too.
+    fn back_off_counting(&self, failed: bool) -> bool {
+        let mut run = self.counter.run.lock().unwrap();
+        run.wanted = false;
+        run.retry_at = Some(Instant::now() + RETRY_AFTER_FAILURE);
+        failed && std::mem::replace(&mut run.failed, true)
+    }
+}
+
+/// Run the counts asked for until none is wanted.
+async fn count_loop(rows: Weak<SharedRows>) {
+    loop {
+        let wait = {
+            let Some(state) = rows.upgrade() else {
+                return;
+            };
+            let mut run = state.counter.run.lock().unwrap();
+            if !run.wanted {
+                run.running = false;
+                return;
+            }
+            run.last.map(|last| last + RECOUNT_GAP)
+        };
+        if let Some(at) = wait {
+            tokio::time::sleep_until(at).await;
+        }
+        let Some(state) = rows.upgrade() else {
+            return;
+        };
+        let Some(dio) = state.dio_weak.upgrade() else {
+            return;
+        };
+        let asked = {
+            let mut run = state.counter.run.lock().unwrap();
+            run.wanted = false;
+            run.last = Some(Instant::now());
+            state.counter.reached.store(0, Ordering::SeqCst);
+            state.counter.asked()
+        };
+        let counted = Priority::Background
+            .scope(count_view_at_master(&state, &dio))
+            .await;
+        if let Ok(Some(_)) = counted {
+            // The master counts again, whether or not this answer is kept.
+            state.counter.run.lock().unwrap().failed = false;
+        }
+        if state.counter.asked() != asked {
+            // An exact total newer than the answer stands; a request made
+            // meanwhile counts again.
+            continue;
+        }
+        match counted {
+            Ok(Some(total)) => {
+                // `None`: overtaken by an exact total, or the source served
+                // rows past it after it was sent.
+                let Some(moved) = state.set_counted_total(total, asked) else {
+                    continue;
+                };
+                crate::debug::tapline!(
+                    dio.tap(),
+                    "total",
+                    "{} rows — counted",
+                    crate::debug::num(total),
+                );
+                if moved {
+                    state.bump_generation();
+                }
+            }
+            Ok(None) => {
+                tracing::debug!(
+                    target: "vantage_diorama::source",
+                    table = %dio.master.name(),
+                    "the master can't count the view whole; its total stays unknown",
+                );
+                state.back_off_counting(false);
+            }
+            Err(e) => {
+                if state.back_off_counting(true) {
+                    tracing::debug!(
+                        target: "vantage_diorama::source",
+                        table = %dio.master.name(),
+                        error = %e,
+                        "counting the view failed again; its total stays unknown",
+                    );
+                } else {
+                    tracing::warn!(
+                        target: "vantage_diorama::source",
+                        table = %dio.master.name(),
+                        error = %e,
+                        "counting the view failed; its total stays unknown, and it is not counted again for a minute",
+                    );
+                }
+            }
+        }
     }
 }
 

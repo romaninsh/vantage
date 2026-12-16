@@ -150,8 +150,19 @@ pub trait TableScenery: Send + Sync {
     /// or an observation probe loads rows without claiming the status bar's
     /// "Showing a–b". `shown` is the only input to [`ViewStats::showing`].
     /// A grid typically passes the same range twice.
+    ///
+    /// `loaded` gets those rows as far as the source can, whatever it is:
+    /// windows read the range directly; list pages (`augment:`) list forward
+    /// until the range is covered, or one page when it starts past
+    /// [`ViewStats::reachable`]; a whole copy already holds them. A newer
+    /// viewport doesn't cancel a list page that is running.
+    /// [`ViewStats::fetching`] says the rows are on their way.
     fn set_viewport(&self, loaded: Range<usize>, shown: Range<usize>);
 
+    /// Load the page after the loaded rows, for a "load more" button. It
+    /// doesn't cancel a viewport, and a view sized from
+    /// [`ViewStats::reachable`] doesn't need it: its viewport loads every
+    /// row it can reach.
     fn request_load_more(&self);
 
     /// Ask the Dio to refresh from its source; the view reloads as the
@@ -222,9 +233,7 @@ pub trait TableScenery: Send + Sync {
     fn subscribe_view_stats(&self) -> watch::Receiver<Generation>;
 
     /// Snapshot of the master Vista's capability flags taken at open
-    /// time. UI delegates branch on these to pick the right page
-    /// primitive: `Window` → drive everything through
-    /// `set_viewport`; cursor-only (`Cursor`) → call
-    /// `request_load_more` to walk forward.
+    /// time. Not needed to page: [`set_viewport`](Self::set_viewport) loads
+    /// rows the same way whatever the source.
     fn master_capabilities(&self) -> &VistaCapabilities;
 }

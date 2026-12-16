@@ -23,7 +23,7 @@ use vanished::{drop_unlisted, read_whole_set};
 /// `viewport_loop` only calls this once `run_chunk_callback`'s future has
 /// resolved on its own — never raced against the viewport channel — so none
 /// of it can be cancelled.
-pub(super) async fn finish_chunk_load(state: &SharedRows, pending: PendingChunk) {
+pub(super) async fn finish_chunk_load(state: &Arc<SharedRows>, pending: PendingChunk) {
     let PendingChunk {
         dio_inner,
         req,
@@ -144,6 +144,16 @@ pub(super) async fn finish_chunk_load(state: &SharedRows, pending: PendingChunk)
             let dirty = state.take_load_dirty();
             if dirty || total_changed || first_answer {
                 state.bump_generation();
+            }
+            // A full first page with no stated total is counted behind the
+            // rows; a re-read of counted rows counts them again.
+            let full_first_page = effective_range.start == 0
+                && effective_len >= state.page_size.max(1)
+                && pushed >= effective_len;
+            if (full_first_page && !state.counter.ever_asked())
+                || (force_load && state.counter.ever_asked())
+            {
+                state.request_count();
             }
             state.note_state("chunk load");
             tracing::debug!(

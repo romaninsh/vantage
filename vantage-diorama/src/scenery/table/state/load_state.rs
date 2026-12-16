@@ -93,6 +93,7 @@ impl SharedRows {
     /// snapshot stops reporting a fetch in flight.
     pub(crate) fn clear_list_in_flight(&self) {
         *self.list_in_flight.lock().unwrap() = false;
+        self.list_done.notify_waiters();
         self.publish_view_stats();
     }
 

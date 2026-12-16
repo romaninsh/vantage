@@ -149,12 +149,6 @@ impl Dio {
         &self.inner.master
     }
 
-    /// Whether this Dio has `augment:`: its table sceneries list page by
-    /// page, so a viewport can't jump.
-    pub fn is_augmented(&self) -> bool {
-        self.inner.has_dio_augment()
-    }
-
     /// The clauses the master refused, or never saw because they name an
     /// augmented column. Diorama evaluates them over the rows it holds.
     pub fn residual(&self) -> &VistaQuery {

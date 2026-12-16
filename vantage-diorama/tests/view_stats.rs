@@ -13,12 +13,13 @@ use vantage_diorama::{
 };
 use vantage_types::Record;
 use vantage_vista::{
-    Column, Condition, FilterOp, SortDirection, Vista, VistaMetadata, mocks::MockShell,
+    Column, Condition, FilterOp, SortDirection, Vista, VistaCapabilities, VistaMetadata,
+    mocks::MockShell,
 };
 
 mod support;
-use support::chunk::{master as paged_master, redb_lens};
-use support::copy_master;
+use support::chunk::{master as paged_master, redb_lens, uncounted_master};
+use support::{copy_master, meta, paged_or_eager_dio, record as rec};
 
 fn record(name: &str, price: i64) -> Record<CborValue> {
     let mut r = Record::new();
@@ -50,17 +51,22 @@ async fn eager_dio(cache: std::path::PathBuf) -> Result<Dio> {
 }
 
 /// A paged loader serving `rows` at their indices, stating `total` when
-/// given, each load waiting for a permit of `gate` when given.
+/// given, each load waiting for a permit of `gate` when given. A load over
+/// row `fails_at` fails.
 fn row_loader(
     rows: Vec<(String, Record<CborValue>)>,
     total: Option<usize>,
     gate: Option<Arc<Semaphore>>,
+    fails_at: Option<usize>,
 ) -> Loader {
     Loader::paged(move |_cx, range, _query, sink| {
         let (rows, gate) = (rows.clone(), gate.clone());
         async move {
             if let Some(gate) = gate {
                 gate.acquire().await.expect("gate").forget();
+            }
+            if fails_at.is_some_and(|at| range.contains(&at)) {
+                return Err(vantage_core::error!("the source failed the window"));
             }
             if let Some(total) = total {
                 sink.set_total(total);
@@ -193,7 +199,7 @@ async fn remembered_total_is_an_estimate_until_restated() -> Result<()> {
     let backend = Arc::new(RedbCache::open(tmp.path().join("c.redb"))?);
     let lens = Lens::builder()
         .cache(Cache::backend(backend.clone()))
-        .loader(row_loader(rows, Some(REAL_TOTAL), Some(gate.clone())))
+        .loader(row_loader(rows, Some(REAL_TOTAL), Some(gate.clone()), None))
         .build()?;
     let dio = lens.dio(paged_master(&[("v", "String")])).build().await?;
 
@@ -220,8 +226,14 @@ async fn horizon_is_a_lower_bound_until_the_end_is_found() -> Result<()> {
     const REAL_TOTAL: usize = 133;
     let tmp = TempDir::new().unwrap();
     let rows = text_rows(REAL_TOTAL);
-    let lens = redb_lens(tmp.path().join("c.redb"), row_loader(rows, None, None));
-    let dio = lens.dio(paged_master(&[("v", "String")])).build().await?;
+    let lens = redb_lens(
+        tmp.path().join("c.redb"),
+        row_loader(rows, None, None, None),
+    );
+    let dio = lens
+        .dio(uncounted_master(&[("v", "String")]))
+        .build()
+        .await?;
     let scenery = dio.table_scenery().open().await?;
 
     // A full first page from a source that states no total: more exist, but
@@ -237,6 +249,164 @@ async fn horizon_is_a_lower_bound_until_the_end_is_found() -> Result<()> {
     assert_eq!(stats.loaded, REAL_TOTAL);
     assert!(!stats.has_more);
     assert_eq!(stats.showing, Some(100..REAL_TOTAL));
+    Ok(())
+}
+
+/// A view over [`text_rows`] of 133 paged with
+/// `row_loader(total, gate, fails_at)`, ten rows a page, over a master that
+/// can't count.
+async fn paged_view(
+    tmp: &TempDir,
+    total: Option<usize>,
+    gate: Option<Arc<Semaphore>>,
+    fails_at: Option<usize>,
+) -> Result<(Dio, Arc<dyn TableScenery>)> {
+    let lens = redb_lens(
+        tmp.path().join("c.redb"),
+        row_loader(text_rows(133), total, gate, fails_at),
+    );
+    let dio = lens
+        .dio(uncounted_master(&[("v", "String")]))
+        .build()
+        .await?;
+    let scenery = dio.table_scenery().page_size(10).open().await?;
+    Ok((dio, scenery))
+}
+
+/// The first page of [`paged_view`] has landed and settled.
+fn first_page(stats: &ViewStats) -> bool {
+    stats.loaded == 10 && stats.state == ViewState::Ready
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reachable_is_the_horizon_until_the_total_is_known() -> Result<()> {
+    let tmp = TempDir::new().unwrap();
+    let (_dio, scenery) = paged_view(&tmp, None, None, None).await?;
+    let stats = wait_stats("first page", &scenery, first_page).await;
+    assert_eq!(stats.reachable, 20);
+    assert_eq!(stats.total, None);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reachable_is_the_stated_total() -> Result<()> {
+    let tmp = TempDir::new().unwrap();
+    let (_dio, scenery) = paged_view(&tmp, Some(133), None, None).await?;
+    let stats = wait_stats("first page", &scenery, first_page).await;
+    assert!(stats.total_exact);
+    assert_eq!(stats.reachable, 133);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reachable_of_a_whole_copy_is_its_rows() -> Result<()> {
+    let rows: Vec<String> = (0..25).map(|i| format!("r{i:02}")).collect();
+    let shell = rows
+        .iter()
+        .fold(
+            MockShell::new().with_metadata(meta(&["id", "name"])),
+            |shell, id| shell.with_record(id, rec(&[("id", id), ("name", id)])),
+        )
+        .with_capabilities(VistaCapabilities::new());
+    let dio = paged_or_eager_dio(Vista::new("t", shell)).await;
+    let scenery = dio.table_scenery().page_size(10).open().await?;
+    let stats = wait_stats("the copy", &scenery, |s| s.loaded == 25).await;
+    assert_eq!(stats.reachable, 25);
+    assert!(!stats.fetching);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reachable_stays_inside_a_limit() -> Result<()> {
+    let tmp = TempDir::new().unwrap();
+    let lens = redb_lens(
+        tmp.path().join("c.redb"),
+        row_loader(text_rows(133), None, None, None),
+    );
+    let dio = lens.dio(paged_master(&[("v", "String")])).build().await?;
+    let capped = dio.table_scenery().limit(15).open().await?;
+    let stats = wait_stats("the cap", &capped, |s| s.loaded == 15).await;
+    assert_eq!(stats.reachable, 15);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fetching_is_true_once_rows_are_asked_for() -> Result<()> {
+    let tmp = TempDir::new().unwrap();
+    let gate = Arc::new(Semaphore::new(1));
+    let (_dio, scenery) = paged_view(&tmp, Some(133), Some(gate.clone()), None).await?;
+    wait_stats("first page", &scenery, first_page).await;
+
+    scenery.set_viewport(90..100, 90..100);
+    assert!(scenery.view_stats().fetching, "asked rows are on their way");
+
+    gate.add_permits(100);
+    wait_stats("rows landed", &scenery, |s| !s.fetching).await;
+    assert!((90..100).all(|i| scenery.row(i).is_some()));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fetching_ignores_a_refresh_of_held_rows() -> Result<()> {
+    let tmp = TempDir::new().unwrap();
+    let gate = Arc::new(Semaphore::new(100));
+    let (_dio, scenery) = paged_view(&tmp, Some(133), Some(gate.clone()), None).await?;
+    wait_stats("first page", &scenery, first_page).await;
+    scenery.set_viewport(0..10, 0..10);
+    wait_stats("settled", &scenery, |s| s.state == ViewState::Ready).await;
+
+    gate.forget_permits(100);
+    scenery.refresh_source();
+    let stats = wait_stats("refresh in flight", &scenery, |s| {
+        s.state == ViewState::Stale
+    })
+    .await;
+    assert!(!stats.fetching);
+    gate.add_permits(100);
+    Ok(())
+}
+
+/// Ask `view` for rows 90..100, which the source fails, and wait for the
+/// failure to land.
+async fn ask_failing_rows(view: &Arc<dyn TableScenery>, gate: &Semaphore) {
+    view.set_viewport(90..100, 90..100);
+    assert!(view.view_stats().fetching);
+    gate.add_permits(1);
+    wait_stats("the failure", view, |s| !s.fetching).await;
+    assert!(view.row(95).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fetching_ignores_a_sibling_views_load() -> Result<()> {
+    let tmp = TempDir::new().unwrap();
+    let gate = Arc::new(Semaphore::new(1));
+    let (dio, a) = paged_view(&tmp, Some(133), Some(gate.clone()), Some(95)).await?;
+    wait_stats("first page", &a, first_page).await;
+    ask_failing_rows(&a, &gate).await;
+
+    let b = dio.table_scenery().page_size(10).open().await?;
+    b.set_viewport(50..60, 50..60);
+    assert!(b.view_stats().fetching);
+    assert!(!a.view_stats().fetching, "B's load isn't A's");
+    gate.add_permits(100);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_load_ends_fetching() -> Result<()> {
+    let tmp = TempDir::new().unwrap();
+    let gate = Arc::new(Semaphore::new(1));
+    let (_dio, scenery) = paged_view(&tmp, Some(133), Some(gate.clone()), Some(95)).await?;
+    wait_stats("first page", &scenery, first_page).await;
+    ask_failing_rows(&scenery, &gate).await;
+
+    scenery.refresh_source();
+    let stats = wait_stats("refresh in flight", &scenery, |s| {
+        s.state == ViewState::Stale
+    })
+    .await;
+    assert!(!stats.fetching);
+    gate.add_permits(100);
     Ok(())
 }
 

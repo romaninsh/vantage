@@ -45,13 +45,14 @@ pub(super) async fn run_chunk_callback(
         range: visible.clone(),
     });
 
-    // Two-pass: a viewport drives the detail pass over the visible rows, not a
-    // random-access chunk load. Hydration dedups against already-`Complete`
-    // ids, so re-entering the same viewport is a no-op.
+    // Two-pass: a viewport lists forward until the index covers it (one page
+    // when it starts past the view's reach), then drives the detail pass over
+    // the visible rows, not a random-access chunk load. Hydration dedups
+    // against already-`Complete` ids, so re-entering the same viewport is a
+    // no-op.
     //
-    // A `titles_only` picker skips hydration entirely — it only needs the
-    // cheap list columns, so the viewport just commits (the `ViewportChanged`
-    // above) and no detail fetch is issued.
+    // A `titles_only` picker lists too and skips hydration: it only needs the
+    // cheap list columns, so no detail fetch is issued.
     //
     // The sweep runs here, inside the cancellable phase, so a viewport that
     // moves on drops it mid-flight. That is safe because it self-heals: the
@@ -62,6 +63,7 @@ pub(super) async fn run_chunk_callback(
     // The rows hydrate under the ticket of the view that asked, so two views
     // on the same rows keep their own places in the scheduler's round robin.
     if state.two_pass {
+        crate::scenery::table::two_pass::list_to_cover(&state, &visible).await;
         if !state.titles_only {
             let ticket = state.ticket_for(view);
             crate::scenery::table::two_pass::run_detail_for_range(state.clone(), visible, ticket)

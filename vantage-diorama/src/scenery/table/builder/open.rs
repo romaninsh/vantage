@@ -80,7 +80,7 @@ impl TableSceneryBuilder {
             dio.ensure_augment_workers();
             Arc::new(dio.augment_scheduler.ticket())
         });
-        let hook = || ViewHook::new(&signal, ticket.clone());
+        let hook = || ViewHook::new(&signal, ticket.clone(), cap.is_some());
 
         // A sugared view never shares: other views don't read its outputs.
         // Rows whose last view left in between refuse the attach, and the

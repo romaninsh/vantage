@@ -152,9 +152,10 @@ pub(crate) async fn viewport_loop(
         let load = run_chunk_callback(state.clone(), latest.clone());
         tokio::pin!(load);
         debounce_next = false;
+        // `None` when superseded; `Some(None)` when there was nothing to load.
         let finished = loop {
             tokio::select! {
-                finished = &mut load => break finished,
+                finished = &mut load => break Some(finished),
                 next = rx.recv() => match next {
                     None => {
                         tracing::debug!(target: "vantage_diorama::viewport", "viewport_loop: channel closed mid-load, exiting");
@@ -196,7 +197,10 @@ pub(crate) async fn viewport_loop(
             }
         };
         if let Some(finished) = finished {
-            finish_chunk_load(&state, finished).await;
+            if let Some(finished) = finished {
+                finish_chunk_load(&state, finished).await;
+            }
+            state.served(latest.view, &latest.range);
         }
     }
 }

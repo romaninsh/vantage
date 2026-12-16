@@ -53,6 +53,13 @@ pub fn master_over(shell: MockShell, cols: &[(&str, &str)]) -> Vista {
     shell_master(shell, "String", cols, VistaCapabilities::new())
 }
 
+/// [`master`] whose count fails, so a set's end is found only by paging.
+pub fn uncounted_master(cols: &[(&str, &str)]) -> Vista {
+    let shell = MockShell::new();
+    shell.set_fail_reads(true);
+    master_over(shell, cols)
+}
+
 fn master_as(id_ty: &str, cols: &[(&str, &str)], capabilities: VistaCapabilities) -> Vista {
     shell_master(MockShell::new(), id_ty, cols, capabilities)
 }

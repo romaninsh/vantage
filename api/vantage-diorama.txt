@@ -421,7 +421,6 @@ pub fn vantage_diorama::Dio::table_scenery(&self) -> vantage_diorama::TableScene
 impl vantage_diorama::Dio
 pub fn vantage_diorama::Dio::debug_tap(&self) -> vantage_diorama::debug::DebugTap
 pub fn vantage_diorama::Dio::id_column(&self) -> &str
-pub fn vantage_diorama::Dio::is_augmented(&self) -> bool
 pub fn vantage_diorama::Dio::master(&self) -> &vantage_vista::vista::Vista
 pub fn vantage_diorama::Dio::residual(&self) -> &vantage_vista::query::VistaQuery
 pub fn vantage_diorama::Dio::subscribe_events(&self) -> tokio::sync::broadcast::Receiver<vantage_diorama::DioEvent>
@@ -1116,7 +1115,6 @@ pub fn vantage_diorama::Dio::table_scenery(&self) -> vantage_diorama::TableScene
 impl vantage_diorama::Dio
 pub fn vantage_diorama::Dio::debug_tap(&self) -> vantage_diorama::debug::DebugTap
 pub fn vantage_diorama::Dio::id_column(&self) -> &str
-pub fn vantage_diorama::Dio::is_augmented(&self) -> bool
 pub fn vantage_diorama::Dio::master(&self) -> &vantage_vista::vista::Vista
 pub fn vantage_diorama::Dio::residual(&self) -> &vantage_vista::query::VistaQuery
 pub fn vantage_diorama::Dio::subscribe_events(&self) -> tokio::sync::broadcast::Receiver<vantage_diorama::DioEvent>
@@ -1675,11 +1673,13 @@ impl core::panic::unwind_safe::RefUnwindSafe for vantage_diorama::ViewFilter
 impl core::panic::unwind_safe::UnwindSafe for vantage_diorama::ViewFilter
 #[non_exhaustive] pub struct vantage_diorama::ViewStats
 pub vantage_diorama::ViewStats::failed: usize
+pub vantage_diorama::ViewStats::fetching: bool
 pub vantage_diorama::ViewStats::filters: alloc::vec::Vec<vantage_diorama::ViewFilter>
 pub vantage_diorama::ViewStats::has_more: bool
 pub vantage_diorama::ViewStats::loaded: usize
 pub vantage_diorama::ViewStats::order: core::option::Option<(alloc::string::String, vantage_vista::sort::SortDirection)>
 pub vantage_diorama::ViewStats::pending_writes: usize
+pub vantage_diorama::ViewStats::reachable: usize
 pub vantage_diorama::ViewStats::search: core::option::Option<alloc::string::String>
 pub vantage_diorama::ViewStats::showing: core::option::Option<core::ops::range::Range<usize>>
 pub vantage_diorama::ViewStats::state: vantage_diorama::ViewState

@@ -61,6 +61,9 @@ pub(crate) struct SharedRows {
     pub(crate) total: RwLock<Option<usize>>,
     /// How far `total` can be trusted — see [`TotalKind`](super::view_stats::TotalKind).
     pub(crate) total_kind: RwLock<super::view_stats::TotalKind>,
+    /// The background count of the rows' query, and whether `total` is its
+    /// answer. See [`Counter`](super::count::Counter).
+    pub(crate) counter: super::count::Counter,
     /// The published [`ViewStats`](super::ViewStats) snapshot, before each
     /// view lays its own shown range and filters over it.
     pub(crate) stats: super::view_stats::StatsCell,
@@ -187,6 +190,9 @@ pub(crate) struct SharedRows {
     /// True while a list-page fetch is dispatched, so overlapping
     /// `request_load_more` calls don't double-page.
     pub(crate) list_in_flight: Mutex<bool>,
+    /// Woken when `list_in_flight` clears, so a viewport waiting on a list
+    /// page another caller started continues once it ends.
+    pub(crate) list_done: Notify,
     /// The batched reseed a moved row asks for on a refined view.
     pub(crate) coalescer: Arc<super::two_pass::Coalescer>,
     /// Held across one refined reseed, read to install. Reseeds start from

@@ -79,7 +79,13 @@ async fn wait_for(what: &str, scenery: &Arc<dyn TableScenery>, mut ok: impl FnMu
 async fn full_pages_extend_the_horizon_until_a_short_page_ends_it() -> Result<()> {
     let tmp = TempDir::new().unwrap();
     let lens = total_less_lens(tmp.path().join("c.redb"));
-    let dio = lens.dio(master_cols(&[("v", "String")])).build().await?;
+    // A master that can't count: the set's end is found by paging.
+    let shell = holding(&backend_rows());
+    shell.set_fail_reads(true);
+    let dio = lens
+        .dio(master_over(shell, &[("v", "String")]))
+        .build()
+        .await?;
     // Pages the size of the scroll step, so each window starts on a loaded
     // row: an empty page after a gap would be counted, not inferred.
     let scenery = dio.table_scenery().page_size(20).open().await?;
@@ -217,14 +223,22 @@ struct Far {
 
 impl Far {
     async fn open() -> Result<Self> {
-        Self::open_paged(Some(10)).await
+        Self::open_paged(Some(10), true).await
     }
 
-    /// `page_size` `None` keeps the scenery's default page size.
-    async fn open_paged(page_size: Option<usize>) -> Result<Self> {
+    /// [`Far::open`] over a master that can't count: the set's end stays a
+    /// horizon until a page finds it.
+    async fn open_uncounted() -> Result<Self> {
+        Self::open_paged(Some(10), false).await
+    }
+
+    /// `page_size` `None` keeps the scenery's default page size. A master
+    /// that doesn't `count` fails every read of its own.
+    async fn open_paged(page_size: Option<usize>, count: bool) -> Result<Self> {
         let tmp = TempDir::new().unwrap();
         let rows = backend_rows();
         let shell = holding(&rows);
+        shell.set_fail_reads(!count);
         let fetches: Fetches = Arc::default();
         let lens = recording_lens(
             tmp.path().join("c.redb"),
@@ -289,18 +303,39 @@ async fn a_jump_reads_the_rows_asked_for() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn load_more_does_not_cancel_a_viewport() -> Result<()> {
+    let far = Far::open().await?;
+    far.scenery.set_viewport(90..100, 0..0);
+    far.scenery.request_load_more();
+    assert!(far.scenery.view_stats().fetching);
+    wait_for("the viewport's load ends", &far.scenery, || {
+        !far.scenery.view_stats().fetching
+    })
+    .await;
+    assert!(
+        (90..100).all(|i| far.scenery.row(i).is_some()),
+        "fetching ended before rows 90-99 were held"
+    );
+    Ok(())
+}
+
+/// The count behind the first page and the one an empty page past a gap
+/// takes are the same count: whichever lands, the jump ends on it.
+#[tokio::test(flavor = "multi_thread")]
 async fn a_jump_past_the_end_counts() -> Result<()> {
     let far = Far::open().await?;
-    far.jump(500..510).await;
+    far.scenery.set_viewport(500..510, 0..0);
+    wait_for("the count", &far.scenery, || {
+        far.scenery.view_stats().total_exact
+    })
+    .await;
     assert_eq!(far.scenery.estimated_total(), Some(REAL_TOTAL));
-    assert!(far.scenery.view_stats().total_exact);
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_jump_past_the_end_without_a_count_keeps_the_estimate() -> Result<()> {
-    let far = Far::open().await?;
-    far.shell.set_fail_reads(true);
+    let far = Far::open_uncounted().await?;
     let before = far.scenery.estimated_total();
     far.jump(500..510).await;
     assert_eq!(far.scenery.estimated_total(), before);
@@ -313,8 +348,7 @@ async fn a_jump_past_the_end_without_a_count_keeps_the_estimate() -> Result<()> 
 /// fetches nor counts.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_empty_page_inside_the_horizon_without_a_count_ends_the_set() -> Result<()> {
-    let far = Far::open_paged(None).await?;
-    far.shell.set_fail_reads(true);
+    let far = Far::open_paged(None, false).await?;
     let horizon = far.scenery.estimated_total().expect("a horizon");
     assert!(
         horizon >= 200,
@@ -337,6 +371,10 @@ async fn an_empty_page_inside_the_horizon_without_a_count_ends_the_set() -> Resu
 #[tokio::test(flavor = "multi_thread")]
 async fn a_jump_to_the_last_rows_ends_the_set() -> Result<()> {
     let far = Far::open().await?;
+    wait_for("the count behind the first page", &far.scenery, || {
+        far.scenery.view_stats().total_exact
+    })
+    .await;
     let counts = far.shell.calls().count;
     far.jump(130..140).await;
     assert_eq!(far.scenery.estimated_total(), Some(REAL_TOTAL));

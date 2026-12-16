@@ -131,8 +131,14 @@ pub(super) async fn settle_total(
     // its row count at the first page and no scroll could ever request more.
     let horizon_reached = total_before.is_none_or(|t| range.end >= t);
     // Single-pass paged mode only: a two-pass view's list pass enumerated the
-    // whole set — its size is knowledge, not an inference to extend.
-    if state.two_pass || effective_len == 0 || !horizon_reached || state.total_ever_stated() {
+    // whole set — its size is knowledge, not an inference to extend. A
+    // counted total is knowledge too: a full page ending on it is the end.
+    if state.two_pass
+        || effective_len == 0
+        || !horizon_reached
+        || state.total_ever_stated()
+        || state.counter.counted()
+    {
         return Settled::moved(false);
     }
     let extended = range.end + effective_len;
@@ -165,6 +171,7 @@ async fn count_past_gap(
     dio_inner: &DioInner,
     range: &Range<usize>,
 ) -> Option<bool> {
+    let asked = state.counter.begin_count();
     let counted = count_view_at_master(state, dio_inner).await;
     let total = match counted {
         Ok(Some(n)) => n.min(range.start),
@@ -188,7 +195,9 @@ async fn count_past_gap(
             return None;
         }
     };
-    let changed = state.set_total(Some(total));
+    // Not written when an exact total came in meanwhile, or a window served
+    // rows past it: those stand.
+    let changed = state.set_counted_total(total, asked).unwrap_or_default();
     if changed {
         crate::debug::tapline!(
             dio_inner.tap(),

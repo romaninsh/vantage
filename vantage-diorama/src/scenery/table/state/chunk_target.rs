@@ -51,6 +51,7 @@ impl SceneryChunkTarget for SharedRows {
         // Count every received row (before the skips below), so the loader can
         // tell a short page (end of set) from a full one.
         self.load_push_count.fetch_add(1, Ordering::SeqCst);
+        self.counter.saw(idx);
         // A window answers the view only while the view serves windows: a load
         // landing after its query moved to the cache or failed writes the
         // cache, never the visible map. A view serving windows has its order

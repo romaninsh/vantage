@@ -9,7 +9,7 @@ use vantage_diorama::{Cache, Lens, Loader, Tuning};
 
 use super::fixtures::{Backend, push_rows, rows, wait_until};
 use crate::support::MockView;
-use crate::support::chunk::{master, searchable_master};
+use crate::support::chunk::{master, searchable_master, uncounted_master};
 
 /// A paged lens whose loader records the priority it ran under. `with_total`
 /// and `debounce` are separate knobs because two rules only show themselves
@@ -129,9 +129,9 @@ async fn a_search_refetch_is_essential() -> Result<()> {
 async fn the_horizon_probe_runs_background() -> Result<()> {
     let tmp = TempDir::new().unwrap();
     let seen: Arc<Mutex<Vec<Priority>>> = Arc::new(Mutex::new(Vec::new()));
-    // No total: nothing ever states one, so the end of the set is only ever
-    // this side's inference — which is what makes a viewport reaching it a
-    // probe rather than a fetch.
+    // No total: nothing states one and the master can't count, so the end of
+    // the set is only ever this side's inference — which is what makes a
+    // viewport reaching it a probe rather than a fetch.
     let lens = build_observing_lens(
         tmp.path().join("c.redb"),
         rows(30),
@@ -139,7 +139,10 @@ async fn the_horizon_probe_runs_background() -> Result<()> {
         false,
         None,
     );
-    let dio = lens.dio(master(&[("v", "String")])).build().await?;
+    let dio = lens
+        .dio(uncounted_master(&[("v", "String")]))
+        .build()
+        .await?;
     let view = MockView::open(&dio, 10).await;
     view.settle_until("first page", |v| v.loaded_rows() >= 10)
         .await;

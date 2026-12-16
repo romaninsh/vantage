@@ -18,8 +18,35 @@ impl SharedRows {
         total: Option<usize>,
         kind: super::super::view_stats::TotalKind,
     ) -> bool {
+        self.write_total(total, kind, None).unwrap_or_default()
+    }
+
+    /// Take `total`, a count of the rows' query sent when the counter's
+    /// request number was `asked`, as their exact total. `None`, and nothing
+    /// written, when an exact total came in since, or a window served a slot
+    /// past `total`.
+    pub(crate) fn set_counted_total(&self, total: usize, asked: u64) -> Option<bool> {
+        self.write_total(
+            Some(total),
+            super::super::view_stats::TotalKind::Exact,
+            Some(asked),
+        )
+    }
+
+    fn write_total(
+        &self,
+        total: Option<usize>,
+        kind: super::super::view_stats::TotalKind,
+        counted_as_of: Option<u64>,
+    ) -> Option<bool> {
         let changed = {
             let mut guard = self.total.write().unwrap();
+            // Under the total's lock, so a count can't land between an
+            // exact total, or the rows it checks against, and the write.
+            let exact = kind == super::super::view_stats::TotalKind::Exact;
+            if !self.counter.claim(counted_as_of, total, exact) {
+                return None;
+            }
             let changed = *guard != total;
             *guard = total;
             changed
@@ -37,7 +64,7 @@ impl SharedRows {
         }
         *self.total_kind.write().unwrap() = kind;
         self.publish_view_stats();
-        changed
+        Some(changed)
     }
 
     /// See [`TableScenery::row_count`](super::super::TableScenery::row_count).

@@ -3,7 +3,12 @@
 ## 2.3.0 — 2026-12-15
 
 - Fix: an empty page after rows never loaded no longer sets the total. A viewport past the end of a paged view whose source states no total (row 200,000 of 100,580) reported the position asked for as the exact total. Such a page now counts the view's query at the master, once, and takes the count as the exact total, at most the position asked for. If the master can't count, a page past the known total leaves the total as it was, and a page inside it ends the set where it starts, as before. An empty page right after a loaded row, or at 0, still ends the set.
-- `Dio::is_augmented`: whether the Dio has `augment:`. Its table sceneries list page by page, so a viewport can't jump.
+- `ViewStats::reachable`: how far a consumer may offer to scroll. 0 until the first page lands, then the total; while the total is unknown, the rows loaded (or, on an `augment:` table, listed) plus one page. A whole copy reaches its rows; a view with `limit` or `tail` stays inside its cap.
+- An `augment:` table's view reports the total its source states with a list page as an exact total while it is still listing, and its `LoadState` is `Partial` until it has listed that many. Before, the total stayed unknown until the list reached the end.
+- On an `augment:` table, `set_viewport` lists forward until the range is covered, and lists one page when the range starts past `ViewStats::reachable`. Callers no longer pick between `set_viewport` and `request_load_more`. A newer viewport doesn't cancel a running list page: it continues from where that page ends. `titles_only` views list too.
+- Fix: `request_load_more` no longer cancels a viewport. On a windowed source it replaced or superseded the view's pending viewport, so a jump followed by a load-more never loaded the rows it asked for.
+- A paged view whose source states no total counts its query at the master in the background after its first full page, and takes the answer as the exact total. The first page doesn't wait for it. A short page, a stated total or a `limit` sends no count. A count of a query that has since changed is dropped, and so is one below rows a window already served. A change counts again, at most one count at a time. A count that fails leaves the total unknown and isn't tried again for 60 s. `augment:` list pages are counted the same way.
+- `ViewStats::fetching`: rows this view asked for with `set_viewport` aren't here yet and their load is queued or running. True as soon as `set_viewport` returns. A refresh, a count or detail hydration of rows already held doesn't set it.
 
 ## 2.2.7 — 2026-12-12
 

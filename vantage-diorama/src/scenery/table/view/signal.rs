@@ -65,17 +65,30 @@ pub(crate) struct ViewHook {
     /// The rows this view last asked to load: what a refresh re-fetches and
     /// a change of serving refills. `None` until it asks for any.
     pub(crate) viewport: Option<Range<usize>>,
+    /// The view's own load of `viewport`, asked through a viewport, is
+    /// queued or running: set when it is asked for, cleared once a request
+    /// of the view covering it is served, whether it loaded or failed.
+    pub(crate) fetching: bool,
     /// The view's place in the augment scheduler's round robin; a two-pass
     /// viewport hydrates under it. `None` off two-pass.
     pub(crate) ticket: Option<Arc<AugmentTicket>>,
+    /// The view has a `limit` or `tail`: it shows a capped slice, so the
+    /// rows aren't counted for it.
+    pub(crate) capped: bool,
 }
 
 impl ViewHook {
-    pub(crate) fn new(signal: &Arc<ViewSignal>, ticket: Option<Arc<AugmentTicket>>) -> Self {
+    pub(crate) fn new(
+        signal: &Arc<ViewSignal>,
+        ticket: Option<Arc<AugmentTicket>>,
+        capped: bool,
+    ) -> Self {
         Self {
             signal: Arc::downgrade(signal),
             viewport: None,
+            fetching: false,
             ticket,
+            capped,
         }
     }
 }

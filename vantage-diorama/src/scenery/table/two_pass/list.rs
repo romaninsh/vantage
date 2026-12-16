@@ -3,6 +3,7 @@
 mod fetch;
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use ciborium::Value as CborValue;
@@ -140,6 +141,73 @@ pub(crate) async fn run_list_page(state: Arc<SharedRows>) {
                 error: e.to_string(),
             });
         }
+    }
+}
+
+/// List forward until the index covers `range` or the set ends: what a
+/// viewport does before the detail pass. A range starting past the rows the
+/// view could reach, read once on entry, lists one page, so one request never
+/// walks a table.
+///
+/// Each page runs as its own held task, so a newer viewport dropping this
+/// future leaves a running page to finish and continues from where it ends.
+/// A page another caller started is waited for, not repeated. A page that
+/// leaves the index as long as it was ends the listing: a failed page is
+/// asked for once per request.
+pub(crate) async fn list_to_cover(state: &Arc<SharedRows>, range: &Range<usize>) {
+    let Some(dio_inner) = state.dio_weak.upgrade() else {
+        return;
+    };
+    if !dio_inner.has_dio_augment() {
+        return;
+    }
+    let past_reach = range.start >= state.stats.snapshot().reachable;
+    let mut pages = 0;
+    let mut before = None;
+    loop {
+        wait_for_list(state).await;
+        let Some(index) = state.index() else {
+            return;
+        };
+        // A page that didn't grow the index failed or found nothing new:
+        // stop, so a source that is down costs one call per request, and
+        // asking again tries again.
+        match before {
+            Some(len) if index.len() <= len => return,
+            Some(_) => pages += 1,
+            None => {}
+        }
+        // An empty index waits for the opening list page, which may not
+        // have claimed the flight yet; listing here would race it.
+        if index.is_empty() || index.is_complete() || index.len() >= range.end || state.is_failed()
+        {
+            return;
+        }
+        if past_reach && pages == 1 {
+            return;
+        }
+        before = Some(index.len());
+        let page = dio_inner.lens.runtime.spawn(run_list_page(state.clone()));
+        let done = page.abort_handle();
+        state.tasks.hold(page);
+        // The page starts once the task runs; wait for it to claim the
+        // single flight or finish before waiting on the flight.
+        while !done.is_finished() && !*state.list_in_flight.lock().unwrap() {
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
+/// Wait until no list page is in flight.
+async fn wait_for_list(state: &SharedRows) {
+    loop {
+        let done = state.list_done.notified();
+        tokio::pin!(done);
+        done.as_mut().enable();
+        if !*state.list_in_flight.lock().unwrap() {
+            return;
+        }
+        done.await;
     }
 }
 

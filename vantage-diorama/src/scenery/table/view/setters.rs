@@ -23,7 +23,7 @@ impl TableView {
     /// The load is serialised with re-points, so a viewport is never
     /// recorded into rows the view has just left.
     pub(crate) fn set_viewport(&self, loaded: Range<usize>, shown: Range<usize>) {
-        {
+        let fetching_moved = {
             let _serial = self.repointing.lock().unwrap_or_else(|e| e.into_inner());
             let shared = self.shared();
             let range = match self.placing(&shared) {
@@ -31,23 +31,26 @@ impl TableView {
                 Placing::Capped(cap, len) => cap.shared_range(loaded, len, shared.two_pass),
                 Placing::Unplaced(cap) => cap.shared_range(loaded, 0, shared.two_pass),
             };
+            let before = self.fetching(&shared);
             self.ask(&shared, range);
             if self.repull_on_viewport.swap(false, Ordering::SeqCst) {
                 shared.repull_for_attach();
             }
-        }
+            self.fetching(&shared) != before
+        };
         let shown = self.cap().map_or(shown.clone(), |cap| cap.clamp(shown));
         let shown = Some(shown).filter(|r| !r.is_empty());
         let previous = std::mem::replace(&mut *self.shown.write().unwrap(), shown.clone());
-        if previous != shown {
+        if previous != shown || fetching_moved {
             self.signal.bump_stats();
         }
     }
 
     /// Record `range` as the shared rows this view asks for, and ask for
-    /// them. The caller holds `repointing`.
+    /// them. The caller holds `repointing`. The view reads as fetching
+    /// from here until the request is served.
     pub(super) fn ask(&self, shared: &SharedRows, range: Range<usize>) {
-        shared.record_viewport(self.id, range.clone());
+        shared.ask_viewport(self.id, range.clone());
         loader::enqueue_viewport(
             shared,
             ViewportRequest {
