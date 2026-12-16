@@ -723,6 +723,8 @@ mod totals {
         match value {
             Some(CborValue::Integer(i)) => i128::from(*i) as f64,
             Some(CborValue::Float(f)) => *f,
+            Some(CborValue::Text(s)) => s.parse().unwrap(),
+            Some(CborValue::Tag(_, inner)) => number(Some(inner)),
             other => panic!("not a number: {other:?}"),
         }
     }
@@ -796,16 +798,20 @@ mod totals {
         }
     }
 
+    /// A decimal total keeps its fraction.
     #[tokio::test]
     async fn table_sum_of_an_expr_column() {
         let vista = fuel(
             "  double: { type: float, expr: 'surreal::expr(\"litres * 2\")' }\n  \
-             total_double: { type: float, expr: 'table.sum(\"double\")' }\n",
+             total_double: { type: float, expr: 'table.sum(\"double\")' }\n  \
+             part: { type: decimal, expr: 'surreal::expr(\"<decimal> litres / 64\")' }\n  \
+             total_part: { type: decimal, expr: 'table.sum(\"part\")' }\n",
         )
         .await
         .unwrap();
         let page = vista.fetch_window(0, 50).await.unwrap();
         each_row(&page, "total_double", 46_000.0);
+        each_row(&page, "total_part", 359.375);
     }
 
     #[test]
