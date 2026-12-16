@@ -136,7 +136,7 @@ impl<T: QueryResult> SurrealSelect<T> {
     }
 
     /// The list read: this select with each total in its fields (a
-    /// [`SET_TOTAL`] block, `table.sum(c)` and the like) moved into a `LET`
+    /// `SET_TOTAL` block, `table.sum(c)` and the like) moved into a `LET`
     /// before it, so the database calculates it once rather than once per
     /// row. Totals with the same text share one. Without any, [`Self::render`].
     pub(crate) fn list_expr(&self) -> Expr {

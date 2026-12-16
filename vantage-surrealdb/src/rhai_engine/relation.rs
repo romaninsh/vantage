@@ -3,7 +3,7 @@
 //! returns an expression (see `vantage-sql`'s for the SQL dialects).
 //!
 //! `table.sum(c)`, `avg`, `min`, `max` and `count()` aggregate the rows the
-//! list matches, each as a [`SET_TOTAL`] block (a `ROW_TOTAL` one over a
+//! list matches, each as a `SET_TOTAL` block (a `ROW_TOTAL` one over a
 //! child read through a relation).
 
 use vantage_expressions::{Expression, Expressive, ExpressiveEnum, Selectable};

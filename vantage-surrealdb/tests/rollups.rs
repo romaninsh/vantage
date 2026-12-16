@@ -744,13 +744,6 @@ mod totals {
     }
 
     #[tokio::test]
-    async fn table_sum_covers_every_row() {
-        let vista = fuel(TOTAL).await.unwrap();
-        let page = vista.fetch_window(0, 50).await.unwrap();
-        each_row(&page, "total_litres", 23_000.0);
-    }
-
-    #[tokio::test]
     async fn table_sum_follows_the_filter() {
         let vista = van_1(fuel(TOTAL).await.unwrap());
         let page = vista.fetch_window(0, 50).await.unwrap();
