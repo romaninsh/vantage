@@ -312,19 +312,20 @@ async fn table_aggregates_read_each_op() {
     }
 }
 
+/// A fractional total keeps its fraction.
 #[tokio::test]
 async fn table_sum_of_an_expr_column() {
     let vista = fuel(
         "  double: { type: float, expr: 'sql::expr(\"litres * 2\")' }\n  \
-         total_double: { type: float, expr: 'table.sum(\"double\")' }\n",
+         total_double: { type: float, expr: 'table.sum(\"double\")' }\n  \
+         part: { type: float, expr: 'sql::expr(\"litres / 64.0\")' }\n  \
+         total_part: { type: float, expr: 'table.sum(\"part\")' }\n",
     )
     .await
     .unwrap();
-    each_row(
-        &vista.fetch_window(0, 50).await.unwrap(),
-        "total_double",
-        46_000.0,
-    );
+    let page = vista.fetch_window(0, 50).await.unwrap();
+    each_row(&page, "total_double", 46_000.0);
+    each_row(&page, "total_part", 359.375);
 }
 
 #[tokio::test]

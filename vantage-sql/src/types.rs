@@ -130,16 +130,36 @@ pub(crate) fn contained_host<V>(
     }
 }
 
+/// Decimal text (`"411"`, `"411.00"`) as an `i64` when it is whole and fits.
+pub(crate) fn whole_decimal(text: &str) -> Option<i64> {
+    let decimal: rust_decimal::Decimal = text.parse().ok()?;
+    if !decimal.fract().is_zero() {
+        return None;
+    }
+    i64::try_from(decimal).ok()
+}
+
 /// A stored cell of a column declared as the Rust type `declared`: JSON text
 /// in a `json` column reads as the map or array it holds (`""` as no value);
-/// a native `json`/`jsonb` cell is already one. Any other cell is returned
-/// as it is.
+/// a native `json`/`jsonb` cell is already one. A whole decimal in an `i64`
+/// column reads as an integer: a `SUM` over integers is a `NUMERIC` /
+/// `DECIMAL` on PostgreSQL and MySQL. Any other cell is returned as it is.
 pub(crate) fn read_json_cell(
     table: &str,
     column: &str,
     declared: &str,
     value: CborValue,
 ) -> vantage_core::Result<CborValue> {
+    if declared == std::any::type_name::<i64>() {
+        let whole = match &value {
+            CborValue::Tag(10, inner) => match inner.as_ref() {
+                CborValue::Text(text) => whole_decimal(text),
+                _ => None,
+            },
+            _ => None,
+        };
+        return Ok(whole.map_or(value, |i| CborValue::Integer(i.into())));
+    }
     if declared != std::any::type_name::<JsonValue>() {
         return Ok(value);
     }

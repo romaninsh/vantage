@@ -273,7 +273,8 @@ fn number(value: Option<&CborValue>) -> f64 {
 }
 
 /// `table.sum(c)` totals the rows the filter leaves, not the page: over an
-/// int and a float column.
+/// int, a float and a decimal column, keeping the fraction. `SUM(bigint)` is
+/// `numeric`; an `int` total still reads as an integer.
 #[cfg(feature = "rhai")]
 #[tokio::test]
 async fn table_sum_follows_the_filter() -> TestResult {
@@ -282,11 +283,13 @@ async fn table_sum_follows_the_filter() -> TestResult {
     for sql in [
         format!("DROP TABLE IF EXISTS {t}"),
         format!(
-            "CREATE TABLE {t} (id TEXT PRIMARY KEY, vehicle TEXT, litres INT, cost DOUBLE PRECISION)"
+            "CREATE TABLE {t} (id TEXT PRIMARY KEY, vehicle TEXT, litres BIGINT, \
+             cost DOUBLE PRECISION, price NUMERIC(10, 2))"
         ),
         format!(
             "INSERT INTO {t} SELECT 'e' || i, CASE WHEN i <= 4 THEN 'van-1' ELSE 'van-2' END, \
-             CASE WHEN i <= 4 THEN 10 ELSE 1 END, CASE WHEN i <= 4 THEN 2.5 ELSE 0.5 END \
+             CASE WHEN i <= 4 THEN 10 ELSE 1 END, CASE WHEN i <= 4 THEN 2.125 ELSE 0.5 END, \
+             CASE WHEN i <= 3 THEN 102918.86 WHEN i = 4 THEN 102918.87 ELSE 0.5 END \
              FROM generate_series(1, 10) i"
         ),
     ] {
@@ -299,8 +302,11 @@ async fn table_sum_follows_the_filter() -> TestResult {
         .from_yaml(&format!(
             "name: {t}\ncolumns:\n  id: {{ type: string, flags: [id] }}\n  \
              vehicle: {{ type: string }}\n  litres: {{ type: int }}\n  cost: {{ type: float }}\n  \
+             price: {{ type: decimal }}\n  \
              total_litres: {{ type: int, expr: 'table.sum(\"litres\")' }}\n  \
-             total_cost: {{ type: float, expr: 'table.sum(\"cost\")' }}\n\
+             total_cost: {{ type: float, expr: 'table.sum(\"cost\")' }}\n  \
+             total_price: {{ type: decimal, expr: 'table.sum(\"price\")' }}\n  \
+             avg_price: {{ type: decimal, expr: 'table.avg(\"price\")' }}\n\
              postgres:\n  table: {t}\n"
         ))?
         .with_condition(
@@ -311,8 +317,14 @@ async fn table_sum_follows_the_filter() -> TestResult {
     let page = vista.fetch_window(0, 2).await?;
     assert_eq!(page.rows.len(), 2);
     for (id, row) in &page.rows {
-        assert_eq!(number(row.get("total_litres")), 40.0, "{id}");
-        assert_eq!(number(row.get("total_cost")), 10.0, "{id}");
+        assert_eq!(
+            row.get("total_litres"),
+            Some(&CborValue::Integer(40.into())),
+            "{id}"
+        );
+        assert_eq!(number(row.get("total_cost")), 8.5, "{id}");
+        assert_eq!(number(row.get("total_price")), 411_675.45, "{id}");
+        assert_eq!(number(row.get("avg_price")), 102_918.862_5, "{id}");
     }
     Ok(())
 }

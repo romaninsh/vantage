@@ -13,17 +13,7 @@ impl MysqlSelect {
     pub fn as_aggregate(&self, func: &str, column: impl Expressive<AnyMysqlType>) -> Expr {
         let mut s = self.clone();
         s.clear_fields();
-        let agg = Fx::new(func, [column.expr()]);
-
-        // AVG stays DECIMAL: a cast would truncate 1.5 to 1.
-        let needs_cast = func == "sum";
-        if needs_cast {
-            let cast = expr_any!("CAST({} AS SIGNED)", (agg));
-            s.add_expression(cast);
-        } else {
-            s.add_expression(agg);
-        }
-
+        s.add_expression(Fx::new(func, [column.expr()]));
         s.clear_order_by();
         s.render()
     }
