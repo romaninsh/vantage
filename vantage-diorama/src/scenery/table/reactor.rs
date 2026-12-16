@@ -83,8 +83,10 @@ pub(crate) async fn reload_loop(
                             splice_or_refresh(&state, &id).await;
                         }
                     }
+                    // A whole-set re-read (a poll, an invalidation, a bulk
+                    // push) names no row: an idle one recounts on the gap.
                     Ok(DioEvent::DatasetChanged) => {
-                        refresh(&state).await;
+                        refresh(&state, false).await;
                     }
                     // The eager seed landed in the cache — which matters only
                     // to a scenery whose rows come *from* the cache. A two-pass
@@ -160,7 +162,7 @@ pub(crate) async fn reload_loop(
                             missed,
                             "event bus lagged — re-deriving the whole set",
                         );
-                        refresh(&state).await;
+                        refresh(&state, false).await;
                     }
                     Err(broadcast::error::RecvError::Closed) => return,
                 }
@@ -183,14 +185,21 @@ fn live(rows: &Weak<SharedRows>) -> Option<Arc<SharedRows>> {
 /// land and a failed refetch keeps the existing rows, so the grid never
 /// blanks, and the refetch restates the total when the loader reports one.
 /// Other sceneries reseed the sparse map from the cache (which the refresh has
-/// already restaged).
-async fn refresh(state: &Arc<SharedRows>) {
+/// already restaged). `changed`: the source announced a change to one row,
+/// so a chunk-loaded re-read counts the rows again even when its own rows
+/// look the same.
+async fn refresh(state: &Arc<SharedRows>, changed: bool) {
     if state.two_pass {
         crate::scenery::table::two_pass::refresh_index(state).await;
     } else if state.is_chunk_loaded() {
         // The poll: nobody typed anything and the rows are already on screen,
         // so this re-pull is background work behind them.
-        state.refresh_loaded_viewport(vantage_core::Priority::Background);
+        let priority = vantage_core::Priority::Background;
+        if changed {
+            state.refresh_after_change(priority);
+        } else {
+            state.refresh_loaded_viewport(priority);
+        }
     } else {
         reseed(state).await;
     }
@@ -206,7 +215,7 @@ async fn splice_or_refresh(state: &Arc<SharedRows>, id: &str) {
             Err(e) => tracing::warn!(error = %e, id, "TableScenery splice failed; reseeding"),
         }
     }
-    refresh(state).await;
+    refresh(state, true).await;
 }
 
 /// Rebuild the sparse map from a fresh cache snapshot, bumping generation on

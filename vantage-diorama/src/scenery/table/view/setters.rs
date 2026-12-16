@@ -58,6 +58,7 @@ impl TableView {
                 force_load: false,
                 priority: vantage_core::Priority::Essential,
                 view: Some(self.id),
+                changed: false,
             },
         );
     }

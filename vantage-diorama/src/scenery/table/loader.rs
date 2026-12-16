@@ -206,16 +206,19 @@ pub(crate) async fn viewport_loop(
 }
 
 /// Fold `next` into the request its view already has waiting, if any: the
-/// newest range, with `force_load` and `Essential` kept from either.
+/// newest range, with `force_load`, `changed` and `Essential` kept from
+/// either.
 fn merge(pending: &mut Pending, next: ViewportRequest) {
     let Some(queued) = pending.get_mut(&next.view) else {
         pending.insert(next.view, next);
         return;
     };
     let force = queued.force_load || next.force_load;
+    let changed = queued.changed || next.changed;
     let essential = queued.priority.is_essential() || next.priority.is_essential();
     *queued = next;
     queued.force_load = force;
+    queued.changed = changed;
     if essential {
         queued.priority = vantage_core::Priority::Essential;
     }

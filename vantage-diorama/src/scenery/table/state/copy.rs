@@ -162,11 +162,20 @@ impl SharedRows {
         let id_to_idx = old.id_to_idx.read().unwrap().clone();
         self.write_id_to_idx(|ids| *ids = id_to_idx);
         // A two-pass total is what the source stated for the old query's
-        // listing; the new query's listing states its own. A counted total
-        // is the old query's count, and the new query counts its own.
-        if !self.two_pass && !old.counter.counted() {
-            *self.total.write().unwrap() = *old.total.read().unwrap();
-            *self.total_kind.write().unwrap() = *old.total_kind.read().unwrap();
+        // listing; the new query's listing states its own. Another order
+        // holds the same set, so its total, counted or not, stands, and so
+        // does a count that landed; other filters or search hold another
+        // set. Rows with no landed count find or count their own end.
+        if !self.two_pass {
+            if same_set(&old.query, &self.query) {
+                *self.total.write().unwrap() = *old.total.read().unwrap();
+                *self.total_kind.write().unwrap() = *old.total_kind.read().unwrap();
+                if !self.counter.inherit(&old.counter) {
+                    self.counter.mark_fresh_set();
+                }
+            } else {
+                self.counter.mark_fresh_set();
+            }
         }
         for (to, from) in [
             (&self.settled, &old.settled),
@@ -175,4 +184,9 @@ impl SharedRows {
             to.store(from.load(Ordering::SeqCst), Ordering::SeqCst);
         }
     }
+}
+
+/// Whether `a` and `b` hold the same rows, in whatever order.
+fn same_set(a: &VistaQuery, b: &VistaQuery) -> bool {
+    a.conditions == b.conditions && a.search == b.search && a.native == b.native
 }

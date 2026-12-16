@@ -56,6 +56,10 @@ pub(crate) struct ViewportRequest {
     /// chunk callback with it, so the transport picks its retry policy
     /// without a parameter.
     pub(crate) priority: vantage_core::Priority,
+    /// The source announced a change to one row (a live follow, a write of
+    /// this app, a single-row push): the re-read counts again even when the
+    /// rows it reads look the same, since the change may lie past them.
+    pub(crate) changed: bool,
 }
 
 /// How much of a scenery's data has arrived.

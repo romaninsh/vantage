@@ -58,6 +58,9 @@ pub(super) struct PendingChunk {
     /// since already saw what this read saw.
     pub(super) read_at: tokio::time::Instant,
     pub(super) force_load: bool,
+    /// The read follows a change the source announced
+    /// ([`ViewportRequest::changed`](crate::scenery::table::ViewportRequest)).
+    pub(super) changed: bool,
     /// The priority the callback ran under; a failed `Background` load is
     /// logged quietly because the next refresh retries it.
     pub(super) priority: vantage_core::Priority,

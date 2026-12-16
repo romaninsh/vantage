@@ -10,6 +10,7 @@ use crate::dio::DioInner;
 use crate::scenery::table::state::SharedRows;
 use crate::scenery::table::view_stats::TotalKind;
 
+use super::super::open::WARM_REPULL_PAGES;
 use super::cached_count;
 
 /// A paged view: rows arrive a window at a time, and no eager start ran for
@@ -24,8 +25,8 @@ use super::cached_count;
 /// swap carries no loading feedback. If the client sort can't reproduce the
 /// server's order exactly, the first screen reshuffles once when the fetch
 /// lands; the alternative is a skeleton over cached rows, which is worse. A
-/// non-contiguous cache compacts here, but the forced refetch corrects the
-/// first screen and scrolling corrects the rest.
+/// non-contiguous cache compacts here, so only the slots the forced refetch
+/// reads again are seated ([`seat_only_the_repull`]).
 ///
 /// A COLD cache leaves the map empty so the grid shows its loading state; the
 /// on-open fetch is authoritative and fills the master's order. This is the
@@ -37,6 +38,7 @@ pub(super) async fn seed_paged(state: &Arc<SharedRows>, dio: &Arc<DioInner>) -> 
     let cached_rows = cached_count(dio).await;
     if cached_rows > 0 {
         state.reseed_from_cache().await?;
+        seat_only_the_repull(state, dio);
         // The remembered total is the whole table's, so a view whose query
         // narrows the set doesn't take it.
         if !state.view_narrows() {
@@ -71,6 +73,23 @@ pub(super) async fn seed_paged(state: &Arc<SharedRows>, dio: &Arc<DioInner>) -> 
     }
     state.bump_generation();
     Ok(())
+}
+
+/// The cache seats its rows in the order they arrived, which places them
+/// only while they arrived one page after another: a far window's rows
+/// arrive after rows they don't follow. Every seated slot is a guess the
+/// on-open re-pull reads again, so a slot it won't reach is left empty and
+/// loads at its own place when asked for. Without the re-pull nothing
+/// corrects a guess, and the seed stays as it was.
+fn seat_only_the_repull(state: &SharedRows, dio: &DioInner) {
+    if !dio.lens.tuning().refresh_on_open {
+        return;
+    }
+    let reach = state.page_size.max(1) * WARM_REPULL_PAGES;
+    let dropped = state.rows.write().unwrap().truncate(reach);
+    if !dropped.is_empty() {
+        state.write_id_to_idx(|id_to_idx| id_to_idx.retain(|_, idx| *idx < reach));
+    }
 }
 
 /// What the source can do decides everything that follows — which work is

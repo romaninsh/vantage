@@ -36,6 +36,7 @@ pub(super) async fn finish_chunk_load(state: &Arc<SharedRows>, pending: PendingC
         t,
         read_at,
         force_load,
+        changed,
         priority,
         mark,
         _in_flight,
@@ -148,14 +149,22 @@ pub(super) async fn finish_chunk_load(state: &Arc<SharedRows>, pending: PendingC
             }
             // A full first page with no stated total is counted behind the
             // rows; a re-read of counted rows counts them again, unless a
-            // count was sent after this read began.
-            let full_first_page = effective_range.start == 0
-                && effective_len >= state.page_size.max(1)
-                && pushed >= effective_len;
-            if (full_first_page && !state.counter.ever_asked())
-                || (force_load && state.counter.ever_asked())
-            {
+            // count was sent after this read began, or nothing changed (no
+            // row it read, not the total, and no change the source announced)
+            // and the last count is recent; the reload of rows re-sorted from
+            // counted ones isn't a re-read. An uncounted copy's first load
+            // read from the top is at least a page (`dispatch`); read further
+            // down, it is counted unless it ended the set.
+            let full = effective_len > 0 && pushed >= effective_len;
+            let full_first_page =
+                effective_range.start == 0 && effective_len >= state.page_size.max(1) && full;
+            let re_read = state.counter.note_load();
+            let fresh_set_far = state.counter.take_fresh_set() && effective_range.start > 0 && full;
+            let ever_asked = state.counter.ever_asked();
+            if (full_first_page || fresh_set_far) && !ever_asked {
                 state.request_count_since(read_at);
+            } else if force_load && re_read && ever_asked {
+                state.request_recount_since(read_at, changed || dirty || total_changed);
             }
             state.note_state("chunk load");
             tracing::debug!(

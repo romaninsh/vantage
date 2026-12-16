@@ -118,14 +118,19 @@ pub(crate) async fn count_view_at_master(
 /// set of rows: a burst of re-reads costs one count after the running one.
 const RECOUNT_GAP: Duration = Duration::from_millis(500);
 
+/// The shortest gap between counts asked by re-reads that changed nothing
+/// they read: a polled source isn't counted on every poll, and rows added
+/// past the windows read are still found within this long.
+const IDLE_RECOUNT_GAP: Duration = Duration::from_secs(30);
+
 /// After a failed count, how long before the rows are counted again: a
 /// polled source that fails its count doesn't fail it on every poll.
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(60);
 
 /// The background count of a set of rows' query: at most one running, none
-/// within [`RECOUNT_GAP`] of the last nor within [`RETRY_AFTER_FAILURE`] of
-/// a failed one, and a result kept only when nothing overtook it while it
-/// ran.
+/// within [`RECOUNT_GAP`] of the last (nor within [`IDLE_RECOUNT_GAP`] for a
+/// re-read that changed nothing) nor within [`RETRY_AFTER_FAILURE`] of a
+/// failed one, and a result kept only when nothing overtook it while it ran.
 #[derive(Default)]
 pub(crate) struct Counter {
     run: Mutex<CountRun>,
@@ -141,6 +146,13 @@ pub(crate) struct Counter {
     /// than cut them off: rows a re-read or a full page bound while it ran
     /// are kept.
     reached: AtomicUsize,
+    /// The rows are a copy whose end nobody counted (other filters or
+    /// search, or another order before a count landed) and their first load
+    /// hasn't landed: it reads at least a page from the top, or, read
+    /// further down, counts the set unless it ends it.
+    fresh_set: AtomicBool,
+    /// A load has landed on these rows: a re-read is one that follows it.
+    landed: AtomicBool,
 }
 
 #[derive(Default)]
@@ -174,6 +186,50 @@ impl Counter {
     /// Whether a count was ever asked for these rows.
     pub(crate) fn ever_asked(&self) -> bool {
         self.run.lock().unwrap().ever
+    }
+
+    /// Mark the rows as a changed set awaiting its first load.
+    pub(crate) fn mark_fresh_set(&self) {
+        self.fresh_set.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the rows' first load since a change of set is still to land.
+    pub(crate) fn fresh_set(&self) -> bool {
+        self.fresh_set.load(Ordering::SeqCst)
+    }
+
+    /// The first load since a change of set landed: whether it was that.
+    pub(crate) fn take_fresh_set(&self) -> bool {
+        self.fresh_set.swap(false, Ordering::SeqCst)
+    }
+
+    /// A load landed: whether one had landed before.
+    pub(crate) fn note_load(&self) -> bool {
+        self.landed.swap(true, Ordering::SeqCst)
+    }
+
+    /// Rows of the same set in another order. A failed count's back-off
+    /// holds for them. So does `old`'s count once it landed: a re-read after
+    /// their reload counts them again when one of `old` would have, and
+    /// returns `true`. A count still running stays with `old` and is lost
+    /// with it, so `false`: the rows find their own end.
+    pub(crate) fn inherit(&self, old: &Counter) -> bool {
+        let from = old.run.lock().unwrap();
+        let mut run = self.run.lock().unwrap();
+        run.retry_at = from.retry_at;
+        run.failed = from.failed;
+        if !old.counted() {
+            // Backing off, the rows are counted again once it is over.
+            if from.retry_at.is_some() {
+                run.ever = from.ever;
+            }
+            return false;
+        }
+        self.counted.store(true, Ordering::SeqCst);
+        run.ever = from.ever;
+        run.last = from.last;
+        run.serving = from.serving;
+        true
     }
 
     /// A window served slot `idx`.
@@ -240,7 +296,7 @@ impl SharedRows {
     /// with `Window` that no view refines locally. Rows never wait for it.
     /// A count already running finishes, and one more follows it.
     pub(crate) fn request_count(self: &Arc<Self>) {
-        self.count_unless_sent_since(None);
+        self.count_unless_sent_since(None, false);
     }
 
     /// [`request_count`](Self::request_count) for rows a read that began at
@@ -250,10 +306,19 @@ impl SharedRows {
     /// may miss a write the read saw; the total then trails by that write
     /// until the next read.
     pub(crate) fn request_count_since(self: &Arc<Self>, read_at: Instant) {
-        self.count_unless_sent_since(Some(read_at));
+        self.count_unless_sent_since(Some(read_at), false);
     }
 
-    fn count_unless_sent_since(self: &Arc<Self>, read_at: Option<Instant>) {
+    /// [`request_count_since`](Self::request_count_since) for a re-read of
+    /// counted rows. One that follows a change (a row it read, the total, or
+    /// a change the source announced) counts again; one that found
+    /// everything as it was counts only once [`IDLE_RECOUNT_GAP`] has passed
+    /// since the last count was sent.
+    pub(crate) fn request_recount_since(self: &Arc<Self>, read_at: Instant, changed: bool) {
+        self.count_unless_sent_since(Some(read_at), !changed);
+    }
+
+    fn count_unless_sent_since(self: &Arc<Self>, read_at: Option<Instant>, idle: bool) {
         let Some(dio) = self.dio_weak.upgrade() else {
             return;
         };
@@ -263,6 +328,13 @@ impl SharedRows {
         {
             let mut run = self.counter.run.lock().unwrap();
             if run.retry_at.is_some_and(|at| Instant::now() < at) {
+                return;
+            }
+            if idle
+                && run
+                    .last
+                    .is_some_and(|last| Instant::now() < last + IDLE_RECOUNT_GAP)
+            {
                 return;
             }
             if let (Some(read_at), Some(sent)) = (read_at, run.serving)

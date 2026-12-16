@@ -8,9 +8,11 @@ use std::time::Duration;
 
 use tokio::sync::Semaphore;
 use vantage_core::{Result, error};
-use vantage_diorama::{Cache, Dio, Loader, TableScenery, ViewStats};
+use vantage_diorama::{Cache, ChangeEvent, Dio, Loader, TableScenery, ViewStats};
 use vantage_types::Record;
-use vantage_vista::{Condition, FilterOp, Page, TableShell, Vista, forward_table_shell};
+use vantage_vista::{
+    Condition, FilterOp, Page, SortDirection, TableShell, Vista, forward_table_shell,
+};
 
 mod support;
 use support::views::{numbers_of, serve_window};
@@ -68,13 +70,15 @@ impl Probe {
     }
 }
 
-/// Add the `n`th row at the end of the master.
-fn add_row(shell: &vantage_vista::mocks::MockShell, n: usize) {
+/// Add the `n`th row at the end of the master, and say so as a live follow
+/// would: the change the source announces.
+fn add_row(shell: &vantage_vista::mocks::MockShell, n: usize) -> ChangeEvent {
     let id = format!("r{n:03}");
     let mut row = Record::new();
     row.insert("id".into(), ciborium::Value::Text(id.clone()));
     row.insert("n".into(), ciborium::Value::Integer((n as i64).into()));
-    shell.set_record(&id, row);
+    shell.set_record(&id, row.clone());
+    ChangeEvent::Inserted { id, new: Some(row) }
 }
 
 forward_table_shell!(Counting, inner, {
@@ -204,9 +208,30 @@ async fn the_count_follows_the_filter() {
     let view = open(&dio).await;
     wait_stats("the count", &view, |s| s.total == Some(133)).await;
 
-    view.set_filters(vec![Condition::new("n", FilterOp::Lte, 40)]);
-    let stats = wait_stats("the filtered count", &view, |s| s.total == Some(40)).await;
+    // A grid re-declares the few rows it shows right after the change, so
+    // the reload reads those, not a page: the new set is still counted.
+    view.set_filters(vec![Condition::new("n", FilterOp::Lte, 120)]);
+    view.set_viewport(0..4, 0..4);
+    let stats = wait_stats("the filtered count", &view, |s| s.total == Some(120)).await;
     assert!(stats.total_exact);
+
+    // A grid keeps its place on a change: the reload reads only far rows.
+    view.set_viewport(100..110, 100..110);
+    poll_until("rows 100-109", || view.row(109).is_some()).await;
+    view.set_filters(vec![Condition::new("n", FilterOp::Lte, 115)]);
+    view.set_viewport(100..110, 100..110);
+    let stats = wait_stats("the count read far", &view, |s| s.total == Some(115)).await;
+    assert!(stats.total_exact);
+
+    // A new order holds the same rows: their count stands.
+    let counted = probe.counts();
+    view.set_order(Some(("n".into(), SortDirection::Descending)));
+    view.set_viewport(100..110, 100..110);
+    settle().await;
+    let stats = view.view_stats();
+    assert_eq!(stats.total, Some(115));
+    assert!(stats.total_exact);
+    assert_eq!(probe.counts(), counted, "counted the same rows again");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -216,6 +241,16 @@ async fn a_short_first_page_sends_no_count() {
     let view = open(&dio).await;
     let stats = wait_stats("the short page", &view, |s| s.total_exact).await;
     assert_eq!(stats.total, Some(7));
+    settle().await;
+    assert_eq!(probe.counts(), 0);
+
+    // Re-sorted and re-read, the set still fits its first page.
+    view.set_order(Some(("n".into(), SortDirection::Descending)));
+    view.set_viewport(0..7, 0..7);
+    settle().await;
+    view.refresh_source();
+    settle().await;
+    view.refresh_source();
     settle().await;
     assert_eq!(probe.counts(), 0);
 }
@@ -272,7 +307,9 @@ async fn a_change_counts_again() {
     let (dio, shell) = windows(200, &probe, None).await;
     let view = open(&dio).await;
     wait_stats("the count", &view, |s| s.total == Some(200)).await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // A row added past the windows read changes nothing they read: the
+    // re-reads find it once the idle gap since the last count has passed.
+    tokio::time::sleep(Duration::from_secs(31)).await;
     let counted = probe.counts();
 
     add_row(&shell, 201);
@@ -285,24 +322,109 @@ async fn a_change_counts_again() {
     assert_eq!(view.view_stats().total, Some(201));
     assert_eq!(probe.counts() - counted, 1);
 
-    // One change read twice, as when two followers of a source both hear
-    // it: the second read begins before the count the first one asks for
-    // is sent, so that count serves both.
+    // One change heard twice, as when two followers of a source both hear
+    // it. Each re-read follows a change, so neither waits for the idle gap:
+    // the second read begins before the count the first one asks for is
+    // sent, so that count serves both.
     view.set_viewport(130..140, 130..140);
     wait_stats("rows 130-139", &view, |s| s.loaded == 20).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     let counted = probe.counts();
-    add_row(&shell, 202);
+    let change = add_row(&shell, 202);
     probe.hold_windows.store(true, Ordering::SeqCst);
-    view.refresh_source();
+    dio.apply_change(change.clone()).await.expect("the change");
     poll_until("the first read held", || probe.held.load(Ordering::SeqCst)).await;
-    view.refresh_source();
+    dio.apply_change(change).await.expect("the change again");
     tokio::time::sleep(Duration::from_millis(50)).await;
     probe.hold_windows.store(false, Ordering::SeqCst);
     wait_stats("the recount", &view, |s| s.total == Some(202)).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(view.view_stats().total, Some(202));
     assert_eq!(probe.counts() - counted, 1);
+}
+
+/// A change the source announces counts again at once, even one past the
+/// rows on screen, which a re-read of them can't see.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_announced_change_past_the_window_counts_again() {
+    let probe = Probe::default();
+    let (dio, shell) = windows(133, &probe, None).await;
+    let view = open(&dio).await;
+    wait_stats("the count", &view, |s| s.total == Some(133)).await;
+
+    shell.remove_record("r120");
+    let deleted = ChangeEvent::Deleted { id: "r120".into() };
+    dio.apply_change(deleted).await.expect("the delete");
+    let stats = wait_stats("the delete counted", &view, |s| s.total == Some(132)).await;
+    assert!(stats.total_exact);
+
+    let inserted = add_row(&shell, 140);
+    dio.apply_change(inserted).await.expect("the insert");
+    let stats = wait_stats("the insert counted", &view, |s| s.total == Some(133)).await;
+    assert!(stats.total_exact);
+}
+
+/// A count still running when the order changes goes with the old rows;
+/// the re-sorted rows find their own total.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sort_while_the_count_runs_is_counted() {
+    let probe = Probe::gated();
+    let (dio, _) = windows(133, &probe, None).await;
+    let view = open(&dio).await;
+    wait_stats("first page", &view, first_page).await;
+    poll_until("the count sent", || probe.counts() == 1).await;
+
+    view.set_order(Some(("n".into(), SortDirection::Descending)));
+    view.set_viewport(0..4, 0..4);
+    probe.release();
+    let stats = wait_stats("the sorted count", &view, |s| s.total == Some(133)).await;
+    assert!(stats.total_exact);
+}
+
+/// A grid can apply its sort before the opening page lands.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sort_before_the_first_page_is_counted() {
+    let probe = Probe::default();
+    let (dio, _) = windows(133, &probe, None).await;
+    let view = open(&dio).await;
+    view.set_order(Some(("n".into(), SortDirection::Descending)));
+    view.set_viewport(0..4, 0..4);
+    let stats = wait_stats("the count", &view, |s| s.total == Some(133)).await;
+    assert!(stats.total_exact);
+}
+
+/// Polls that find nothing changed don't count each time; a changed row
+/// counts again at once, and an idle poll counts again after the idle gap,
+/// so rows added past the window are still found.
+#[tokio::test(start_paused = true)]
+async fn an_idle_poll_recounts_only_after_the_idle_gap() {
+    let probe = Probe::default();
+    let (dio, shell) = windows(200, &probe, None).await;
+    let view = open(&dio).await;
+    wait_stats("the count", &view, |s| s.total == Some(200)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let counted = probe.counts();
+
+    for _ in 0..5 {
+        view.refresh_source();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    assert_eq!(probe.counts(), counted, "an idle poll counted");
+
+    let mut row = Record::new();
+    row.insert("id".into(), ciborium::Value::Text("r001".into()));
+    row.insert("n".into(), ciborium::Value::Integer(1001.into()));
+    shell.set_record("r001", row);
+    view.refresh_source();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(probe.counts(), counted + 1, "a changed row wasn't counted");
+
+    add_row(&shell, 201);
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    view.refresh_source();
+    let stats = wait_stats("the idle recount", &view, |s| s.total == Some(201)).await;
+    assert!(stats.total_exact);
+    assert_eq!(probe.counts(), counted + 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -356,8 +478,12 @@ async fn an_older_count_keeps_rows_a_re_read_found() {
     view.set_viewport(130..140, 130..140);
     wait_stats("the end", &view, |s| s.total == Some(133) && s.loaded == 13).await;
 
-    // A re-read counts again: that count is sent, and held, before the row
-    // is added.
+    // A re-read that finds a row changed counts again: that count is sent,
+    // and held, before the row is added.
+    let mut changed = Record::new();
+    changed.insert("id".into(), ciborium::Value::Text("r131".into()));
+    changed.insert("n".into(), ciborium::Value::Integer(1131.into()));
+    shell.set_record("r131", changed);
     view.refresh_source();
     settle().await;
     probe.let_through(1);
@@ -396,6 +522,14 @@ async fn a_failing_count_is_not_retried_on_every_poll() {
         view.refresh_source();
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
+    assert_eq!(probe.counts(), 1);
+
+    // Re-sorted, the rows still back off.
+    view.set_order(Some(("n".into(), SortDirection::Descending)));
+    view.set_viewport(0..4, 0..4);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    view.refresh_source();
+    tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(probe.counts(), 1);
 
     // A minute on, a re-read tries again.

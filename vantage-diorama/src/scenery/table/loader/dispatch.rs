@@ -28,6 +28,7 @@ pub(super) async fn run_chunk_callback(
         force_load,
         priority,
         view,
+        changed,
     } = request;
     let Some(dio_inner) = state.dio_weak.upgrade() else {
         tracing::warn!(target: "vantage_diorama::viewport", "fire_chunk_load: dio dropped");
@@ -82,6 +83,14 @@ pub(super) async fn run_chunk_callback(
         && (force_load || !state.settled.load(std::sync::atomic::Ordering::SeqCst))
     {
         0..state.page_size.max(1)
+    } else {
+        visible
+    };
+    // A changed set's first load from the top reads at least a page: the
+    // grid re-declares only the rows it shows, and a page says whether the
+    // set ends inside it (short) or is counted (full).
+    let visible = if state.counter.fresh_set() && visible.start == 0 {
+        0..visible.end.max(state.page_size.max(1))
     } else {
         visible
     };
@@ -245,6 +254,7 @@ pub(super) async fn run_chunk_callback(
         t,
         read_at,
         force_load,
+        changed,
         priority,
         mark,
         _in_flight: in_flight,

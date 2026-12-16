@@ -169,6 +169,7 @@ impl TableScenery for TableSceneryImpl {
                 force_load: true,
                 priority: vantage_core::Priority::Essential,
                 view: None,
+                changed: false,
             },
         );
     }

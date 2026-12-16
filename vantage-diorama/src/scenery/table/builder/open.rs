@@ -244,13 +244,14 @@ async fn fetch_on_open(rows: &SharedRows, dio: &Arc<DioInner>, view: ViewId) {
             } else {
                 Some(view)
             },
+            changed: false,
         },
     );
 }
 
 /// Most pages the on-open fetch re-pulls over a warm cache. A longer seeded
 /// set isn't read whole on open, so nothing past the re-pull is dropped.
-const WARM_REPULL_PAGES: usize = 10;
+pub(super) const WARM_REPULL_PAGES: usize = 10;
 
 /// Whether this view pages rows in lazily rather than warming from the cache.
 ///

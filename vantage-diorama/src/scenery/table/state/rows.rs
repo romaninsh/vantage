@@ -92,12 +92,24 @@ impl SharedRows {
     /// Every view's viewport is re-fetched, each range once: two views on
     /// the same rows may be scrolled to different places.
     pub(crate) fn refresh_loaded_viewport(&self, priority: vantage_core::Priority) {
-        self.refresh_blocks(priority, &mut Vec::new());
+        self.refresh_blocks(priority, &mut Vec::new(), false);
+    }
+
+    /// [`refresh_loaded_viewport`](Self::refresh_loaded_viewport) after the
+    /// source announced a change to one row, which may lie past the blocks
+    /// re-read: counted rows are counted again.
+    pub(crate) fn refresh_after_change(&self, priority: vantage_core::Priority) {
+        self.refresh_blocks(priority, &mut Vec::new(), true);
     }
 
     /// Re-fetch each view's loaded block not in `requested`, adding the ones
     /// it asks for.
-    fn refresh_blocks(&self, priority: vantage_core::Priority, requested: &mut Vec<Range<usize>>) {
+    fn refresh_blocks(
+        &self,
+        priority: vantage_core::Priority,
+        requested: &mut Vec<Range<usize>>,
+        changed: bool,
+    ) {
         for (view, viewport) in self.viewports() {
             let range = self.loaded_block(viewport);
             if requested.contains(&range) {
@@ -111,6 +123,7 @@ impl SharedRows {
                     force_load: true,
                     priority,
                     view: Some(view),
+                    changed,
                 },
             );
         }
@@ -128,7 +141,7 @@ impl SharedRows {
             Some((at, covered)) if now.duration_since(at) < ATTACH_REPULL_WINDOW => (at, covered),
             _ => (now, Vec::new()),
         };
-        self.refresh_blocks(vantage_core::Priority::Background, &mut covered);
+        self.refresh_blocks(vantage_core::Priority::Background, &mut covered, false);
         *last = Some((since, covered));
     }
 
