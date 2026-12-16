@@ -884,6 +884,51 @@ redundant, but modern SQL databases optimise and execute them efficiently — th
 extra round trip to the database.
 ```
 
+### Totals
+
+A total under a list, or a row's share of it, is an expression too. The table already builds
+the query for it:
+
+```rust
+# use vantage_sql::prelude::*;
+# use vantage_table::prelude::Pagination;
+# use vantage_types::prelude::*;
+# #[entity(SqliteType)]
+# #[derive(Clone, Default)]
+# struct Product {
+#     name: String,
+#     price: i64,
+# }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() -> vantage_core::Result<()> {
+# let db = SqliteDB::connect("sqlite::memory:").await.context("Failed to connect")?;
+let mut products: Table<SqliteDB, Product> = Table::new("product", db)
+    .with_id_column("id")
+    .with_column_of::<i64>("price")
+    .with_expression("total_price", |t| t.get_sum_query(&t["price"]));
+// SELECT "id", "price", ((SELECT SUM(price) FROM "product")) AS "total_price" FROM "product"
+# assert_eq!(
+#     products.select().preview(),
+#     r#"SELECT "id", "price", ((SELECT SUM(price) FROM "product")) AS "total_price" FROM "product""#
+# );
+
+products.set_pagination(Some(Pagination::new(31, 50)));
+// ... ((SELECT SUM(price) FROM "product" LIMIT 50 OFFSET 1500)) AS "total_price" ...
+# let page = products.select().preview();
+# assert!(page.contains("(SELECT SUM(price) FROM \"product\" LIMIT 50 OFFSET 1500)"), "{page}");
+# Ok(())
+# }
+```
+
+The subquery is built from the table, so it takes the table's conditions, which is what makes it
+the list's total. It takes the page too. A window over a long list is the table with a page set,
+and `SUM` returns a single row, so on page 31 the offset skips it and the total is `NULL`.
+`get_sum_query` keeps that behaviour on purpose: the total of one page is a fair thing to ask
+for. If you want the list's total, build the select yourself and clear its order and limit.
+
+In an `expr:` column, `table.sum("price")` does that for you, and so do `table.avg`,
+`table.min`, `table.max` and `table.count()`.
+
 ---
 
 ## Extension traits

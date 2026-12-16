@@ -505,3 +505,182 @@ async fn test_single_value() {
     assert_eq!(name1.try_get::<String>().unwrap(), "John Doe");
     assert_eq!(name2.try_get::<String>().unwrap(), "John Doe");
 }
+
+/// A list read moves each `table.sum(c)`-style total into a `LET` before
+/// the select, so it is calculated once, not once per row.
+#[cfg(feature = "rhai")]
+mod totals {
+    use std::sync::{Arc, Mutex};
+
+    use surreal_client::{Engine, SurrealClient};
+    use vantage_dataset::traits::ReadableValueSet;
+    use vantage_rhai::Env;
+    use vantage_surrealdb::vista::rhai_source::eval_column_expr;
+    use vantage_table::table::Table;
+    use vantage_types::EmptyEntity;
+    use vantage_vista::FilterOp;
+
+    use super::*;
+
+    /// Keeps the text of each query sent; answers with no rows.
+    struct Recorder(Arc<Mutex<Vec<String>>>);
+
+    #[async_trait::async_trait]
+    impl Engine for Recorder {
+        async fn send_message(
+            &mut self,
+            _method: &str,
+            _params: Value,
+        ) -> surreal_client::error::Result<Value> {
+            Ok(serde_json::json!([]))
+        }
+
+        async fn send_message_cbor(
+            &mut self,
+            method: &str,
+            params: CborValue,
+        ) -> surreal_client::error::Result<CborValue> {
+            if let (Some(CborValue::Text(query)), "query") =
+                (params.as_array().and_then(|p| p.first()), method)
+            {
+                self.0.lock().unwrap().push(query.clone());
+            }
+            Ok(CborValue::Array(vec![CborValue::Map(vec![
+                ("status".into(), "OK".into()),
+                ("result".into(), CborValue::Array(vec![])),
+            ])]))
+        }
+    }
+
+    /// `fuel_entry` with `litres` and an expression column per script.
+    fn fuel(db: SurrealDB, columns: &[(&str, &'static str)]) -> Table<SurrealDB, EmptyEntity> {
+        let table = Table::new("fuel_entry", db)
+            .with_id_column("id")
+            .with_column_of::<f64>("litres");
+        columns.iter().fold(table, |table, &(name, script)| {
+            table.with_expression(name, move |t| {
+                eval_column_expr(script, Some(t.clone()), Env::new()).unwrap()
+            })
+        })
+    }
+
+    type Log = Arc<Mutex<Vec<String>>>;
+
+    /// A database over a [`Recorder`], and its log.
+    fn recording() -> (SurrealDB, Log) {
+        let log = Log::default();
+        let client = SurrealClient::new(
+            Box::new(Recorder(log.clone())),
+            Some("test".to_string()),
+            Some("test".to_string()),
+        );
+        (SurrealDB::new(client), log)
+    }
+
+    fn last(log: &Log) -> String {
+        let sent = log.lock().unwrap().last().cloned();
+        sent.expect("a query was sent")
+    }
+
+    /// The query a list read of `fuel(columns)` sends, and its preview.
+    async fn sent(columns: &[(&str, &'static str)]) -> (String, String) {
+        let (db, log) = recording();
+        let table = fuel(db.clone(), columns);
+        table.list_values().await.unwrap();
+        let preview = db.vista_factory().from_table(table).unwrap().preview();
+        (last(&log), preview.query.unwrap_or_default())
+    }
+
+    const SUM: &str = "math::sum((SELECT VALUE (litres) FROM fuel_entry \
+                       WHERE (litres) != NONE AND (litres) != NULL))";
+
+    #[tokio::test]
+    async fn a_total_is_calculated_once() {
+        let (query, preview) = sent(&[("total_litres", r#"table.sum("litres")"#)]).await;
+        assert_eq!(
+            query,
+            format!(
+                "{{ LET $set_0 = {SUM}; RETURN (SELECT id, litres, ($set_0) AS total_litres \
+                 FROM fuel_entry) }}"
+            )
+        );
+        assert_eq!(preview, query);
+    }
+
+    #[tokio::test]
+    async fn equal_totals_share_a_let() {
+        let script = r#"table.sum("litres")"#;
+        let (query, _) = sent(&[("a", script), ("b", script)]).await;
+        assert_eq!(
+            query,
+            format!(
+                "{{ LET $set_0 = {SUM}; RETURN (SELECT id, litres, ($set_0) AS a, \
+                 ($set_0) AS b FROM fuel_entry) }}"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn different_totals_get_their_own() {
+        let (query, _) = sent(&[
+            ("total", r#"table.sum("litres")"#),
+            ("most", r#"table.max("litres")"#),
+        ])
+        .await;
+        let max = SUM.replace("math::sum", "array::max");
+        assert_eq!(
+            query,
+            format!(
+                "{{ LET $set_0 = {SUM}; LET $set_1 = {max}; RETURN (SELECT id, litres, \
+                 ($set_0) AS total, ($set_1) AS most FROM fuel_entry) }}"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_total_inside_an_expression_moves_too() {
+        let (query, _) =
+            sent(&[("share", r#"table.column("litres") / table.sum("litres")"#)]).await;
+        let (lets, select) = query.split_once("RETURN").expect("a block");
+        assert_eq!(lets, format!("{{ LET $set_0 = {SUM}; "));
+        assert!(select.contains("litres / $set_0"), "{select}");
+        assert!(!select.contains("math::sum"), "{select}");
+    }
+
+    /// A filter on a total compares its block where it stands: the field is
+    /// read from the `LET`, the condition keeps its own copy. The filter is
+    /// one of the list's conditions, so the total's rows carry it as well,
+    /// its copy inline in the `LET`.
+    #[tokio::test]
+    async fn a_total_in_a_filter_stays_inline() {
+        let (db, log) = recording();
+        let table = fuel(db.clone(), &[("total_litres", r#"table.sum("litres")"#)]);
+        let vista = db
+            .vista_factory()
+            .from_table(table)
+            .unwrap()
+            .with_condition("total_litres", FilterOp::Gt, CborValue::Integer(0.into()))
+            .unwrap();
+        vista.list_values().await.unwrap();
+        let query = last(&log);
+        let inline = format!("({{ LET $set = {SUM}; $set }}) > $_arg");
+        let (lets, select) = query.split_once("RETURN").expect("a block");
+        assert!(lets.starts_with("{ LET $set_0 = math::sum("), "{query}");
+        assert!(lets.contains(&inline), "{query}");
+        assert!(!lets.contains("$set_1"), "{query}");
+        let (fields, filter) = select.split_once(" WHERE ").expect("a filter");
+        assert!(fields.contains("($set_0) AS total_litres"), "{query}");
+        assert!(filter.starts_with(&inline), "{query}");
+    }
+
+    /// Without a total the list read sends the select as it always did.
+    #[tokio::test]
+    async fn a_list_without_a_total_is_unchanged() {
+        let (query, preview) = sent(&[("double", r#"surreal::expr("litres * 2")"#)]).await;
+        assert_eq!(
+            query,
+            "SELECT id, litres, (litres * 2) AS double FROM fuel_entry"
+        );
+        assert_eq!(preview, query);
+    }
+}

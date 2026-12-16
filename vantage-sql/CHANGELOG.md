@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.21.3 — 2026-12-16
+
+- Rhai: `table.sum(c)`, `table.avg(c)`, `table.min(c)`, `table.max(c)` and `table.count()` in an `expr:` script give a total of the rows the list matches: the table's conditions, access rules, filters and search, without its order and page, so a window at row 1,500 carries the same total as the first page. `c` may be an expression column; an unknown column fails the load with ``table.sum("c"): `<table>` has no column `c` ``, and a column totalling itself fails through the cycle check. `get_sum_query` and its siblings are unchanged, and still take the table's page.
+- Fix: a relation's `where` on a child's expression column read the child unjoined to the row, so a `table.sum` in that column totalled every child row; it now totals the row's own children, as reading the column through the relation already did.
+
 ## 0.21.2 — 2026-12-12
 
 - MySQL vistas advertise `Capability::Binary`: a `type: binary` column (a `LONGBLOB`) reads and writes its bytes, a list never names it, and text written into it is refused, as on SQLite and PostgreSQL.

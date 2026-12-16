@@ -259,3 +259,60 @@ async fn vista_capabilities_advertise_read_write() -> TestResult {
     assert!(!caps.has(Capability::Subscribe));
     Ok(())
 }
+
+/// A number out of a CBOR cell: `SUM(int)` is `numeric`, read as text.
+#[cfg(feature = "rhai")]
+fn number(value: Option<&CborValue>) -> f64 {
+    match value {
+        Some(CborValue::Integer(i)) => i128::from(*i) as f64,
+        Some(CborValue::Float(f)) => *f,
+        Some(CborValue::Text(s)) => s.parse().unwrap(),
+        Some(CborValue::Tag(_, inner)) => number(Some(inner)),
+        other => panic!("not a number: {other:?}"),
+    }
+}
+
+/// `table.sum(c)` totals the rows the filter leaves, not the page: over an
+/// int and a float column.
+#[cfg(feature = "rhai")]
+#[tokio::test]
+async fn table_sum_follows_the_filter() -> TestResult {
+    let db = PostgresDB::connect(PG_URL).await?;
+    let t = "vista_fuel_sum";
+    for sql in [
+        format!("DROP TABLE IF EXISTS {t}"),
+        format!(
+            "CREATE TABLE {t} (id TEXT PRIMARY KEY, vehicle TEXT, litres INT, cost DOUBLE PRECISION)"
+        ),
+        format!(
+            "INSERT INTO {t} SELECT 'e' || i, CASE WHEN i <= 4 THEN 'van-1' ELSE 'van-2' END, \
+             CASE WHEN i <= 4 THEN 10 ELSE 1 END, CASE WHEN i <= 4 THEN 2.5 ELSE 0.5 END \
+             FROM generate_series(1, 10) i"
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(db.pool())
+            .await?;
+    }
+    let vista = db
+        .vista_factory()
+        .from_yaml(&format!(
+            "name: {t}\ncolumns:\n  id: {{ type: string, flags: [id] }}\n  \
+             vehicle: {{ type: string }}\n  litres: {{ type: int }}\n  cost: {{ type: float }}\n  \
+             total_litres: {{ type: int, expr: 'table.sum(\"litres\")' }}\n  \
+             total_cost: {{ type: float, expr: 'table.sum(\"cost\")' }}\n\
+             postgres:\n  table: {t}\n"
+        ))?
+        .with_condition(
+            "vehicle",
+            vantage_vista::FilterOp::Eq,
+            CborValue::Text("van-1".into()),
+        )?;
+    let page = vista.fetch_window(0, 2).await?;
+    assert_eq!(page.rows.len(), 2);
+    for (id, row) in &page.rows {
+        assert_eq!(number(row.get("total_litres")), 40.0, "{id}");
+        assert_eq!(number(row.get("total_cost")), 10.0, "{id}");
+    }
+    Ok(())
+}

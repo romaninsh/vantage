@@ -652,3 +652,275 @@ async fn rollups_over_a_plain_link_use_parent_and_warn() {
          FROM invoice"
     );
 }
+
+/// `table.sum(c)` and the like: one value over the rows the list matches.
+#[cfg(feature = "rhai")]
+mod totals {
+    use ciborium::Value as CborValue;
+    use vantage_surrealdb::vista::rhai_source::eval_column_expr;
+    use vantage_vista::{FilterOp, Page, SortDirection, Vista, VistaFactory};
+
+    use super::*;
+
+    /// A fresh `fuel_entry`: 2,000 rows of 10 litres for `van-1` (`e1`…),
+    /// 3,000 of 1 for `van-2`, then `extra` statements, with `columns` added
+    /// to the YAML.
+    async fn fuel_with(extra: &str, columns: &str) -> vantage_core::Result<Vista> {
+        let database = format!("totals_{}", Uuid::new_v4().simple());
+        let connection = SurrealConnection::dsn(surreal_dsn(&database)).expect("a DSN");
+        // Tests starting at once define the namespace together; the server
+        // asks the losers of that write to retry.
+        let mut attempts = 0;
+        let client = loop {
+            attempts += 1;
+            match connection.clone().connect().await {
+                Ok(client) => break client,
+                Err(e) if attempts < 5 && e.to_string().contains("retried") => continue,
+                Err(e) => panic!("Failed to connect to SurrealDB: {e}"),
+            }
+        };
+        let db = SurrealDB::new(client);
+        let rows: Vec<String> = (1..=5000)
+            .map(|i| match i <= 2000 {
+                true => format!("('e{i}', 'van-1', 10)"),
+                false => format!("('e{i}', 'van-2', 1)"),
+            })
+            .collect();
+        let insert = format!(
+            "INSERT INTO fuel_entry (id, vehicle, litres) VALUES {}",
+            rows.join(", ")
+        );
+        let setup = ["DEFINE TABLE fuel_entry SCHEMALESS", insert.as_str()];
+        for statement in setup.into_iter().chain(extra.split("; ")) {
+            if !statement.is_empty() {
+                db.execute(&surreal_expr!(statement)).await.unwrap();
+            }
+        }
+        db.vista_factory().from_yaml(&yaml(columns))
+    }
+
+    fn yaml(columns: &str) -> String {
+        format!(
+            "name: fuel_entry\ncolumns:\n  id: {{ type: thing, flags: [id] }}\n  \
+             vehicle: {{ type: string, flags: [searchable] }}\n  litres: {{ type: float }}\n\
+             {columns}surreal:\n  table: fuel_entry\n"
+        )
+    }
+
+    async fn fuel(columns: &str) -> vantage_core::Result<Vista> {
+        fuel_with("", columns).await
+    }
+
+    /// The load alone, over a mock: a load that fails reads no rows.
+    fn load(columns: &str) -> vantage_core::Result<Vista> {
+        let db = SurrealDB::new(surreal_client::SurrealMockBuilder::new().build());
+        db.vista_factory().from_yaml(&yaml(columns))
+    }
+
+    const TOTAL: &str = "  total_litres: { type: float, expr: 'table.sum(\"litres\")' }\n";
+
+    fn number(value: Option<&CborValue>) -> f64 {
+        match value {
+            Some(CborValue::Integer(i)) => i128::from(*i) as f64,
+            Some(CborValue::Float(f)) => *f,
+            other => panic!("not a number: {other:?}"),
+        }
+    }
+
+    /// Every row of `page` carries `expected` in `column`.
+    fn each_row(page: &Page, column: &str, expected: f64) {
+        assert_eq!(page.rows.len(), 50);
+        for (id, row) in &page.rows {
+            assert_eq!(number(row.get(column)), expected, "{column} of {id}");
+        }
+    }
+
+    fn van_1(vista: Vista) -> Vista {
+        vista
+            .with_condition("vehicle", FilterOp::Eq, CborValue::Text("van-1".into()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn table_sum_covers_every_row() {
+        let vista = fuel(TOTAL).await.unwrap();
+        let page = vista.fetch_window(0, 50).await.unwrap();
+        each_row(&page, "total_litres", 23_000.0);
+    }
+
+    #[tokio::test]
+    async fn table_sum_follows_the_filter() {
+        let vista = van_1(fuel(TOTAL).await.unwrap());
+        let page = vista.fetch_window(0, 50).await.unwrap();
+        each_row(&page, "total_litres", 20_000.0);
+    }
+
+    /// The page and the sort stay out of the total.
+    #[tokio::test]
+    async fn table_sum_is_the_same_on_a_far_page() {
+        let vista = van_1(fuel(TOTAL).await.unwrap())
+            .with_order("litres", SortDirection::Ascending)
+            .unwrap();
+        let page = vista.fetch_window(1500, 50).await.unwrap();
+        each_row(&page, "total_litres", 20_000.0);
+    }
+
+    #[tokio::test]
+    async fn table_sum_follows_the_search() {
+        let vista = fuel(TOTAL).await.unwrap().with_search("van-2").unwrap();
+        let page = vista.fetch_window(0, 50).await.unwrap();
+        each_row(&page, "total_litres", 3_000.0);
+    }
+
+    #[tokio::test]
+    async fn table_aggregates_read_each_op() {
+        let vista = van_1(
+            fuel(
+                "  avg_l: { type: float, expr: 'table.avg(\"litres\")' }\n  \
+                 min_l: { type: float, expr: 'table.min(\"litres\")' }\n  \
+                 max_l: { type: float, expr: 'table.max(\"litres\")' }\n  \
+                 entries: { type: int, expr: 'table.count()' }\n",
+            )
+            .await
+            .unwrap(),
+        );
+        let page = vista.fetch_window(0, 50).await.unwrap();
+        let ops = [
+            ("avg_l", 10.0),
+            ("min_l", 10.0),
+            ("max_l", 10.0),
+            ("entries", 2_000.0),
+        ];
+        for (column, expected) in ops {
+            each_row(&page, column, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn table_sum_of_an_expr_column() {
+        let vista = fuel(
+            "  double: { type: float, expr: 'surreal::expr(\"litres * 2\")' }\n  \
+             total_double: { type: float, expr: 'table.sum(\"double\")' }\n",
+        )
+        .await
+        .unwrap();
+        let page = vista.fetch_window(0, 50).await.unwrap();
+        each_row(&page, "total_double", 46_000.0);
+    }
+
+    #[test]
+    fn table_sum_of_an_unknown_column_fails_the_load() {
+        let Err(err) = load("  total: { type: float, expr: 'table.sum(\"litrs\")' }\n") else {
+            panic!("the load fails");
+        };
+        let err = err.to_string();
+        assert!(err.contains("`fuel_entry` has no column `litrs`"), "{err}");
+    }
+
+    #[test]
+    fn table_sum_of_itself_fails_the_load() {
+        let Err(err) =
+            load("  total_litres: { type: float, expr: 'table.sum(\"total_litres\")' }\n")
+        else {
+            panic!("the load fails");
+        };
+        let err = err.to_string();
+        assert!(err.contains("reads itself through its relations"), "{err}");
+    }
+
+    /// `math::sum` refuses a NONE: rows without `litres`, or with NULL, are
+    /// left out of the total.
+    #[tokio::test]
+    async fn table_sum_skips_missing_values() {
+        let vista = fuel_with(
+            "CREATE fuel_entry:gap SET vehicle = 'van-1'; \
+             CREATE fuel_entry:null SET vehicle = 'van-1', litres = NULL",
+            TOTAL,
+        )
+        .await
+        .unwrap();
+        let page = vista.fetch_window(0, 50).await.unwrap();
+        each_row(&page, "total_litres", 23_000.0);
+    }
+
+    /// Lines with `share`, each line's part of its invoice's net.
+    fn shared_lines(db: SurrealDB) -> Table<SurrealDB, EmptyEntity> {
+        line_table(db).with_expression("share", |t| {
+            let code = r#"surreal::expr("<float> (net ?? 0)") / table.sum("net")"#;
+            eval_column_expr(code, Some(t.clone()), vantage_rhai::Env::new()).unwrap()
+        })
+    }
+
+    /// Invoices over [`shared_lines`] with `script` as column `name`.
+    fn invoices_with(
+        db: &SurrealDB,
+        name: &str,
+        script: &'static str,
+    ) -> Table<SurrealDB, EmptyEntity> {
+        Table::<SurrealDB, EmptyEntity>::new("invoice", db.clone())
+            .with_id_column("id")
+            .with_many("lines", "invoice", shared_lines)
+            .with_expression(name, move |t| {
+                eval_column_expr(script, Some(t.clone()), vantage_rhai::Env::new()).unwrap()
+            })
+    }
+
+    /// A child's total read through a relation stays in the child's
+    /// sub-select, where its rows are that parent's: each invoice's shares of
+    /// its net add up to one. `share` is computed, so the roll-up reads it
+    /// through a `$parent` sub-select over each link setup (the only
+    /// `REFERENCE` link, one of two, a plain one). With a hand-written
+    /// `$parent` condition on the relation, the child's total reads it as the
+    /// invoice too.
+    #[tokio::test]
+    async fn a_related_tables_total_stays_in_its_row() {
+        let scripts = [
+            r#"table.ref("lines").sum("share")"#,
+            r#"table.ref("lines").where(surreal::expr("invoice = $parent.id")).sum("share")"#,
+        ];
+        for (invoice, credit) in [(true, false), (true, true), (false, false)] {
+            let db = seeded_with(invoice, credit).await;
+            for code in scripts {
+                let shares = read(&invoices_with(&db, "shares", code), "shares").await;
+                for (id, expected) in [
+                    ("invoice:one", 1.0),
+                    ("invoice:two", 1.0),
+                    ("invoice:three", 0.0),
+                ] {
+                    let share = shares[id].as_f64();
+                    assert!(
+                        share.is_some_and(|s| (s - expected).abs() < 1e-9),
+                        "{id}, REFERENCE {invoice}/{credit}, {code}: {shares}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A relation narrowed on a child's computed column: the child's total
+    /// inside the condition is over that invoice's lines. Line c is the only
+    /// line of invoice two, so its share is 1; no other line's is. Counted
+    /// over the only `REFERENCE` link (`<~line[WHERE …]`) and a plain one.
+    #[tokio::test]
+    async fn a_relation_condition_on_a_related_total_is_per_parent() {
+        let script = r#"table.ref("lines").where("share", 1.0).count()"#;
+        for (invoice, credit) in [(true, false), (false, false)] {
+            let db = seeded_with(invoice, credit).await;
+            let invoices = invoices_with(&db, "whole", script);
+            assert_eq!(
+                read(&invoices, "whole").await,
+                json!({"invoice:one": 0, "invoice:two": 1, "invoice:three": 0}),
+                "REFERENCE {invoice}/{credit}: {}",
+                invoices.select().preview()
+            );
+        }
+    }
+
+    /// A record read by its id carries the table's total, not its own value.
+    #[tokio::test]
+    async fn a_record_by_id_carries_the_tables_total() {
+        let vista = fuel(TOTAL).await.unwrap();
+        let row = vista.get_value("e1").await.unwrap().expect("e1 exists");
+        assert_eq!(number(row.get("total_litres")), 23_000.0);
+    }
+}

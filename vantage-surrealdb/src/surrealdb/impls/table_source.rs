@@ -8,7 +8,7 @@ use vantage_dataset::traits::Result;
 use vantage_expressions::traits::associated_expressions::AssociatedExpression;
 use vantage_expressions::traits::datasource::ExprDataSource;
 use vantage_expressions::traits::expressive::ExpressiveEnum;
-use vantage_expressions::{Expression, Expressive};
+use vantage_expressions::{Expression, Expressive, Selectable};
 use vantage_table::column::core::{Column, ColumnType};
 use vantage_table::table::{Aggregate, RelationQuery, Table};
 use vantage_table::traits::table_source::TableSource;
@@ -412,7 +412,7 @@ impl TableSource for SurrealDB {
         let id_field_name = table.id_field_name();
 
         let select = table.try_select()?;
-        let result = self.execute(&select.expr()).await?;
+        let result = self.execute(&select.list_expr()).await?;
 
         let arr = result
             .into_value()
@@ -460,12 +460,12 @@ impl TableSource for SurrealDB {
         // Narrow the table's own select rather than `SELECT * FROM ONLY <id>`
         // — the table's select projects computed `with_expression` columns
         // (e.g. record-link lookups), which a bare `*` fetch would silently
-        // drop from the single-record read path.
+        // drop from the single-record read path. The id narrows the select,
+        // not the table: a column totalling the table (`table.sum(c)`) is
+        // built from the table and must not total this one record.
         let id_column: Column<AnySurrealType> = Column::new(&id_field_name);
-        let narrowed = table
-            .clone()
-            .with_condition(SurrealOperation::eq(&id_column, id.clone()));
-        let mut select = narrowed.try_select()?;
+        let mut select = table.try_select()?;
+        select.add_where_condition(SurrealOperation::eq(&id_column, id.clone()));
         select.limit = Some(1);
         let result = match self.execute(&select.expr()).await {
             Ok(result) => result,

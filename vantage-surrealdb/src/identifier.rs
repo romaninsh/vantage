@@ -54,11 +54,15 @@ impl Expressive<crate::AnySurrealType> for Identifier {
 
 /// The `$parent` subquery parameter.
 pub struct Parent {}
+
+/// The template of [`Parent::dot`].
+pub(crate) const PARENT_DOT: &str = "$parent.{}";
+
 impl Parent {
     /// `$parent.field`: `$parent` is a built-in parameter, emitted verbatim;
     /// the field is escaped.
     pub fn dot(field: impl Into<String>) -> crate::Expr {
-        crate::surreal_expr!("$parent.{}", (Identifier::new(field.into())))
+        crate::surreal_expr!(PARENT_DOT, (Identifier::new(field.into())))
     }
 }
 

@@ -62,11 +62,7 @@ impl SurrealDB {
         // `math::sum` would refuse a NONE.
         let mut filters: Vec<Expr> = condition.into_iter().collect();
         if let Some(name) = value {
-            filters.push(surreal_expr!(
-                "{} != NONE AND {} != NULL",
-                (Identifier::new(name)),
-                (Identifier::new(name))
-            ));
+            filters.push(has_value(Identifier::new(name).expr()));
         }
 
         let link = parent.ref_foreign_key(relation)?;
@@ -149,6 +145,19 @@ fn referenced_rows(
     }
     rows
 }
+
+/// `value` is neither NONE nor NULL: a row without it is skipped, as SQL's
+/// aggregates skip NULL.
+pub(crate) fn has_value(value: Expr) -> Expr {
+    surreal_expr!("{} != NONE AND {} != NULL", (value.clone()), (value))
+}
+
+/// The template of a total over a table's rows (`table.sum(c)`): a block
+/// valid on its own, which a list read can find and calculate once. The
+/// block ends in `$set`, not `RETURN $set`: inside a larger expression a
+/// `RETURN` makes the total the whole expression's value
+/// (`litres / { …; RETURN $set }` reads as the total).
+pub(crate) const SET_TOTAL: &str = "{ LET $set = {}; $set }";
 
 /// `op` over the array `rows`. Over no rows `count` and `math::sum` give 0 and
 /// `array::min` / `array::max` NONE; `math::mean` gives NaN, so the mean is
