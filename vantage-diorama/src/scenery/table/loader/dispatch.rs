@@ -149,6 +149,7 @@ pub(super) async fn run_chunk_callback(
         inner: dio_inner.clone(),
     });
     let t = std::time::Instant::now();
+    let read_at = tokio::time::Instant::now();
     // A view serving windows has a plan with no residual: the master takes
     // this whole query.
     let query = plan.query().clone();
@@ -242,6 +243,7 @@ pub(super) async fn run_chunk_callback(
         writer,
         result,
         t,
+        read_at,
         force_load,
         priority,
         mark,

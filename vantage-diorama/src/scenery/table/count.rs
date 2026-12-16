@@ -152,6 +152,13 @@ struct CountRun {
     /// Ever asked for: a re-read counts again only rows counted before.
     ever: bool,
     last: Option<Instant>,
+    /// When the count running, or the last one kept, was sent. A read that
+    /// began before it needs no count of its own; a dropped or failed count
+    /// serves none.
+    serving: Option<Instant>,
+    /// A read relied on the running count: if that count is dropped, the
+    /// read gets one of its own.
+    relied_on: bool,
     /// After a failed count, none before this.
     retry_at: Option<Instant>,
     /// The last count failed: a repeat failure logs at debug.
@@ -233,6 +240,20 @@ impl SharedRows {
     /// with `Window` that no view refines locally. Rows never wait for it.
     /// A count already running finishes, and one more follows it.
     pub(crate) fn request_count(self: &Arc<Self>) {
+        self.count_unless_sent_since(None);
+    }
+
+    /// [`request_count`](Self::request_count) for rows a read that began at
+    /// `read_at` brought: a count sent since, running or done, already saw
+    /// them, so a burst of re-reads of one change costs one count. `read_at`
+    /// is taken before the read's query runs, so a count sent in between
+    /// may miss a write the read saw; the total then trails by that write
+    /// until the next read.
+    pub(crate) fn request_count_since(self: &Arc<Self>, read_at: Instant) {
+        self.count_unless_sent_since(Some(read_at));
+    }
+
+    fn count_unless_sent_since(self: &Arc<Self>, read_at: Option<Instant>) {
         let Some(dio) = self.dio_weak.upgrade() else {
             return;
         };
@@ -242,6 +263,12 @@ impl SharedRows {
         {
             let mut run = self.counter.run.lock().unwrap();
             if run.retry_at.is_some_and(|at| Instant::now() < at) {
+                return;
+            }
+            if let (Some(read_at), Some(sent)) = (read_at, run.serving)
+                && sent >= read_at
+            {
+                run.relied_on |= run.running;
                 return;
             }
             run.wanted = true;
@@ -270,11 +297,23 @@ impl SharedRows {
         }
     }
 
+    /// The running count's answer was dropped: it serves no read, and a read
+    /// that relied on it is counted again.
+    fn drop_count(&self) {
+        let mut run = self.counter.run.lock().unwrap();
+        run.serving = None;
+        if std::mem::take(&mut run.relied_on) {
+            run.wanted = true;
+        }
+    }
+
     /// No count of these rows for [`RETRY_AFTER_FAILURE`]. With `failed`,
     /// marks the count failed and returns whether the one before failed too.
     fn back_off_counting(&self, failed: bool) -> bool {
         let mut run = self.counter.run.lock().unwrap();
         run.wanted = false;
+        run.serving = None;
+        run.relied_on = false;
         run.retry_at = Some(Instant::now() + RETRY_AFTER_FAILURE);
         failed && std::mem::replace(&mut run.failed, true)
     }
@@ -305,8 +344,11 @@ async fn count_loop(rows: Weak<SharedRows>) {
         };
         let asked = {
             let mut run = state.counter.run.lock().unwrap();
+            let now = Instant::now();
             run.wanted = false;
-            run.last = Some(Instant::now());
+            run.last = Some(now);
+            run.serving = Some(now);
+            run.relied_on = false;
             state.counter.reached.store(0, Ordering::SeqCst);
             state.counter.asked()
         };
@@ -320,6 +362,7 @@ async fn count_loop(rows: Weak<SharedRows>) {
         if state.counter.asked() != asked {
             // An exact total newer than the answer stands; a request made
             // meanwhile counts again.
+            state.drop_count();
             continue;
         }
         match counted {
@@ -327,6 +370,7 @@ async fn count_loop(rows: Weak<SharedRows>) {
                 // `None`: overtaken by an exact total, or the source served
                 // rows past it after it was sent.
                 let Some(moved) = state.set_counted_total(total, asked) else {
+                    state.drop_count();
                     continue;
                 };
                 crate::debug::tapline!(

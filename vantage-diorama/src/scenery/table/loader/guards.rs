@@ -54,6 +54,9 @@ pub(super) struct PendingChunk {
     pub(super) writer: ChunkSink,
     pub(super) result: vantage_core::Result<()>,
     pub(super) t: std::time::Instant,
+    /// When the loader began reading, on the runtime's clock: a count sent
+    /// since already saw what this read saw.
+    pub(super) read_at: tokio::time::Instant,
     pub(super) force_load: bool,
     /// The priority the callback ran under; a failed `Background` load is
     /// logged quietly because the next refresh retries it.

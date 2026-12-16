@@ -34,6 +34,7 @@ pub(super) async fn finish_chunk_load(state: &Arc<SharedRows>, pending: PendingC
         writer,
         mut result,
         t,
+        read_at,
         force_load,
         priority,
         mark,
@@ -146,14 +147,15 @@ pub(super) async fn finish_chunk_load(state: &Arc<SharedRows>, pending: PendingC
                 state.bump_generation();
             }
             // A full first page with no stated total is counted behind the
-            // rows; a re-read of counted rows counts them again.
+            // rows; a re-read of counted rows counts them again, unless a
+            // count was sent after this read began.
             let full_first_page = effective_range.start == 0
                 && effective_len >= state.page_size.max(1)
                 && pushed >= effective_len;
             if (full_first_page && !state.counter.ever_asked())
                 || (force_load && state.counter.ever_asked())
             {
-                state.request_count();
+                state.request_count_since(read_at);
             }
             state.note_state("chunk load");
             tracing::debug!(

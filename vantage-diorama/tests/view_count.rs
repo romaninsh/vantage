@@ -269,21 +269,40 @@ async fn a_count_of_a_replaced_query_is_dropped() {
 #[tokio::test(start_paused = true)]
 async fn a_change_counts_again() {
     let probe = Probe::default();
-    let (dio, shell) = windows(133, &probe, None).await;
+    let (dio, shell) = windows(200, &probe, None).await;
     let view = open(&dio).await;
-    wait_stats("the count", &view, |s| s.total == Some(133)).await;
+    wait_stats("the count", &view, |s| s.total == Some(200)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
     let counted = probe.counts();
 
-    add_row(&shell, 134);
+    add_row(&shell, 201);
     for _ in 0..5 {
         view.refresh_source();
     }
-    let stats = wait_stats("the recount", &view, |s| s.total == Some(134)).await;
+    let stats = wait_stats("the recount", &view, |s| s.total == Some(201)).await;
     assert!(stats.total_exact);
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(view.view_stats().total, Some(134));
-    let more = probe.counts() - counted;
-    assert!((1..=2).contains(&more), "{more} more counts");
+    assert_eq!(view.view_stats().total, Some(201));
+    assert_eq!(probe.counts() - counted, 1);
+
+    // One change read twice, as when two followers of a source both hear
+    // it: the second read begins before the count the first one asks for
+    // is sent, so that count serves both.
+    view.set_viewport(130..140, 130..140);
+    wait_stats("rows 130-139", &view, |s| s.loaded == 20).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let counted = probe.counts();
+    add_row(&shell, 202);
+    probe.hold_windows.store(true, Ordering::SeqCst);
+    view.refresh_source();
+    poll_until("the first read held", || probe.held.load(Ordering::SeqCst)).await;
+    view.refresh_source();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    probe.hold_windows.store(false, Ordering::SeqCst);
+    wait_stats("the recount", &view, |s| s.total == Some(202)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(view.view_stats().total, Some(202));
+    assert_eq!(probe.counts() - counted, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
