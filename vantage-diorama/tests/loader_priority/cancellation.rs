@@ -148,10 +148,10 @@ async fn a_parked_refresh_survives_a_supersede() -> Result<()> {
     Ok(())
 }
 
-/// The other half of the same fold: the parked request's *wait* rides onto
-/// the superseding one too. A `request_load_more` someone is waiting on,
-/// parked behind a running load and then overtaken by the background refresh
-/// poll, must not come out of the merge as a poll.
+/// A `request_load_more` someone is waiting on, parked behind a running load
+/// that the background refresh poll then supersedes, must not come out as a
+/// poll. A load-more is not the view's viewport, so the refresh doesn't fold
+/// it in: it waits its turn and still runs as a wait.
 #[tokio::test]
 async fn a_parked_requests_priority_survives_a_supersede() -> Result<()> {
     let mut gated = Gated::new();
@@ -179,10 +179,13 @@ async fn a_parked_requests_priority_survives_a_supersede() -> Result<()> {
     scenery.refresh_source();
     wait_until("the superseding load to run", || gated.calls_len() >= 3).await;
     assert_eq!(gated.calls.lock().unwrap()[2], 0..20);
+    gated.release.notify_one();
+    wait_until("the parked load-more to run", || gated.calls_len() >= 4).await;
+    assert_eq!(gated.calls.lock().unwrap()[3], 10..20);
     assert_eq!(
-        gated.priority_of_call(2),
+        gated.priority_of_call(3),
         Some(Priority::Essential),
-        "the parked load-more's wait rode onto the request that superseded it",
+        "the parked load-more kept its wait",
     );
     gated.release.notify_one();
     Ok(())

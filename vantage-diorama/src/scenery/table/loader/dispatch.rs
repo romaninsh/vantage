@@ -28,6 +28,7 @@ pub(super) async fn run_chunk_callback(
         force_load,
         priority,
         view,
+        changed,
     } = request;
     let Some(dio_inner) = state.dio_weak.upgrade() else {
         tracing::warn!(target: "vantage_diorama::viewport", "fire_chunk_load: dio dropped");
@@ -45,13 +46,14 @@ pub(super) async fn run_chunk_callback(
         range: visible.clone(),
     });
 
-    // Two-pass: a viewport drives the detail pass over the visible rows, not a
-    // random-access chunk load. Hydration dedups against already-`Complete`
-    // ids, so re-entering the same viewport is a no-op.
+    // Two-pass: a viewport lists forward until the index covers it (one page
+    // when it starts past the view's reach), then drives the detail pass over
+    // the visible rows, not a random-access chunk load. Hydration dedups
+    // against already-`Complete` ids, so re-entering the same viewport is a
+    // no-op.
     //
-    // A `titles_only` picker skips hydration entirely — it only needs the
-    // cheap list columns, so the viewport just commits (the `ViewportChanged`
-    // above) and no detail fetch is issued.
+    // A `titles_only` picker lists too and skips hydration: it only needs the
+    // cheap list columns, so no detail fetch is issued.
     //
     // The sweep runs here, inside the cancellable phase, so a viewport that
     // moves on drops it mid-flight. That is safe because it self-heals: the
@@ -62,6 +64,7 @@ pub(super) async fn run_chunk_callback(
     // The rows hydrate under the ticket of the view that asked, so two views
     // on the same rows keep their own places in the scheduler's round robin.
     if state.two_pass {
+        crate::scenery::table::two_pass::list_to_cover(&state, &visible).await;
         if !state.titles_only {
             let ticket = state.ticket_for(view);
             crate::scenery::table::two_pass::run_detail_for_range(state.clone(), visible, ticket)
@@ -80,6 +83,14 @@ pub(super) async fn run_chunk_callback(
         && (force_load || !state.settled.load(std::sync::atomic::Ordering::SeqCst))
     {
         0..state.page_size.max(1)
+    } else {
+        visible
+    };
+    // A changed set's first load from the top reads at least a page: the
+    // grid re-declares only the rows it shows, and a page says whether the
+    // set ends inside it (short) or is counted (full).
+    let visible = if state.counter.fresh_set() && visible.start == 0 {
+        0..visible.end.max(state.page_size.max(1))
     } else {
         visible
     };
@@ -147,6 +158,7 @@ pub(super) async fn run_chunk_callback(
         inner: dio_inner.clone(),
     });
     let t = std::time::Instant::now();
+    let read_at = tokio::time::Instant::now();
     // A view serving windows has a plan with no residual: the master takes
     // this whole query.
     let query = plan.query().clone();
@@ -240,7 +252,9 @@ pub(super) async fn run_chunk_callback(
         writer,
         result,
         t,
+        read_at,
         force_load,
+        changed,
         priority,
         mark,
         _in_flight: in_flight,

@@ -152,9 +152,10 @@ pub(crate) async fn viewport_loop(
         let load = run_chunk_callback(state.clone(), latest.clone());
         tokio::pin!(load);
         debounce_next = false;
+        // `None` when superseded; `Some(None)` when there was nothing to load.
         let finished = loop {
             tokio::select! {
-                finished = &mut load => break finished,
+                finished = &mut load => break Some(finished),
                 next = rx.recv() => match next {
                     None => {
                         tracing::debug!(target: "vantage_diorama::viewport", "viewport_loop: channel closed mid-load, exiting");
@@ -196,22 +197,28 @@ pub(crate) async fn viewport_loop(
             }
         };
         if let Some(finished) = finished {
-            finish_chunk_load(&state, finished).await;
+            if let Some(finished) = finished {
+                finish_chunk_load(&state, finished).await;
+            }
+            state.served(latest.view, &latest.range);
         }
     }
 }
 
 /// Fold `next` into the request its view already has waiting, if any: the
-/// newest range, with `force_load` and `Essential` kept from either.
+/// newest range, with `force_load`, `changed` and `Essential` kept from
+/// either.
 fn merge(pending: &mut Pending, next: ViewportRequest) {
     let Some(queued) = pending.get_mut(&next.view) else {
         pending.insert(next.view, next);
         return;
     };
     let force = queued.force_load || next.force_load;
+    let changed = queued.changed || next.changed;
     let essential = queued.priority.is_essential() || next.priority.is_essential();
     *queued = next;
     queued.force_load = force;
+    queued.changed = changed;
     if essential {
         queued.priority = vantage_core::Priority::Essential;
     }

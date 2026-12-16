@@ -8,15 +8,18 @@ use std::sync::{Arc, Mutex};
 use ciborium::Value as CborValue;
 use tempfile::TempDir;
 use vantage_core::Result;
-use vantage_diorama::TableScenery;
+use vantage_diorama::{Loader, TableScenery};
 use vantage_types::Record;
 use vantage_vista::Vista;
+use vantage_vista::mocks::MockShell;
 
 mod support;
 use support::chunk::{
-    Backend, master as master_cols, order as order_col, paged_lens as paged_lens_in_arrival_order,
-    paged_lens_native_desc, settle, wait_for_gen,
+    Backend, col_at, master as master_cols, master_over, order as order_col,
+    paged_lens as paged_lens_in_arrival_order, paged_lens_native_desc, redb_lens, settle,
+    wait_for_gen,
 };
+use support::poll_until;
 
 fn rec(name: &str, pos: i64) -> Record<CborValue> {
     let mut r = Record::new();
@@ -204,5 +207,63 @@ async fn warm_reopen_seats_rows_in_the_order_they_arrived() -> Result<()> {
 
     let warm = dio.table_scenery().open().await?;
     assert_eq!(order(&warm), ids);
+    Ok(())
+}
+
+/// A far window puts rows in the cache that don't follow the rows before
+/// them, so the order they arrived in places them wrong. A warm reopen
+/// seats only what its re-pull reads again: no slot keeps another row's
+/// record, and the far rows load at their own places when asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_warm_reopen_after_a_far_window_shows_no_row_at_another_rows_place() -> Result<()> {
+    let tmp = TempDir::new().unwrap();
+    let rows: Vec<(String, Record<CborValue>)> = (0..300)
+        .map(|i| (format!("id{i:04}"), rec(&format!("r{i}"), i)))
+        .collect();
+    let shell = rows
+        .iter()
+        .fold(MockShell::new(), |s, (id, r)| s.with_record(id, r.clone()));
+    // Rows at their index, and no total stated: the end is found by paging
+    // or counted.
+    let loader = Loader::paged(move |_cx, range, _query, sink| {
+        let rows = rows.clone();
+        async move {
+            for idx in range {
+                if let Some((id, r)) = rows.get(idx) {
+                    sink.push(idx, id.clone(), r.clone()).await?;
+                }
+            }
+            Ok(())
+        }
+    });
+    let lens = redb_lens(tmp.path().join("c.redb"), loader);
+    let dio = lens
+        .dio(master_over(shell, &[("name", "String"), ("pos", "i64")]))
+        .build()
+        .await?;
+    let at = |view: &Arc<dyn TableScenery>, p: usize| col_at(view, p, "name");
+
+    {
+        let first = dio.table_scenery().page_size(10).open().await?;
+        first.set_viewport(0..100, 0..0);
+        poll_until("rows 0-99", || (0..100).all(|p| first.row(p).is_some())).await;
+        first.set_viewport(150..160, 0..0);
+        poll_until("rows 150-159", || at(&first, 159).is_some()).await;
+    }
+    settle().await;
+
+    let warm = dio.table_scenery().page_size(10).open().await?;
+    poll_until("the count", || warm.view_stats().total == Some(300)).await;
+    settle().await;
+    for p in 0..300 {
+        if let Some(name) = at(&warm, p) {
+            assert_eq!(name, format!("r{p}"), "slot {p} holds another row");
+        }
+    }
+    warm.set_viewport(150..160, 0..0);
+    poll_until("rows 150-159 at their places", || {
+        at(&warm, 150).as_deref() == Some("r150")
+    })
+    .await;
     Ok(())
 }

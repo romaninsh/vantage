@@ -114,6 +114,7 @@ impl SharedRows {
                         force_load: true,
                         priority: Priority::Essential,
                         view: Some(view),
+                        changed: false,
                     })
                     .collect();
                 if requests.is_empty() {
@@ -122,6 +123,7 @@ impl SharedRows {
                         force_load: true,
                         priority: Priority::Essential,
                         view: None,
+                        changed: false,
                     });
                 }
                 for request in requests {

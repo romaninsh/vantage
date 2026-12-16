@@ -125,6 +125,15 @@ pub(in super::super) async fn list_page_into(
     if index.is_complete() {
         appended.extend(index.flush_deferred());
     }
+    keep_stated_total(state, index, total);
+    if let Some(last) = index.len().checked_sub(1) {
+        state.counter.saw(last);
+    }
+    // A full first page from a master that states no total is counted
+    // behind the rows; a re-list of the first page counts again.
+    if first_master_page && total.is_none() && rows_len >= limit && !state.local_refine() {
+        state.request_count();
+    }
     // The first master page ends the mark either way: only an index that
     // page listed to its end (a short page, or the stated total; not a
     // guess) is the whole set.
@@ -162,6 +171,23 @@ pub(in super::super) async fn list_page_into(
         ids: appended,
         rows: read,
     })
+}
+
+/// Keep the total the source stated with a page of the live index while it
+/// lists, so the view's total and reach know it before the list ends. Once
+/// listed to the end the index's length is the total, and the stored one
+/// is cleared. A refined view's rows are fewer than the source's, so it
+/// keeps none, and neither does a detached index a refresh builds. A
+/// counted total stays as it is: the count owns the slot.
+fn keep_stated_total(state: &SharedRows, index: &Arc<QueryIndex>, total: Option<usize>) {
+    let live = state.index().is_some_and(|live| Arc::ptr_eq(&live, index));
+    if !live || state.local_refine() || state.counter.counted() {
+        return;
+    }
+    let stated = total.filter(|_| !index.is_complete());
+    if *state.total.read().unwrap() != stated {
+        state.set_total(stated);
+    }
 }
 
 /// Write each master row to the cache with its status, and return the ids

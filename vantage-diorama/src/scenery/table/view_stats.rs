@@ -42,6 +42,16 @@ pub struct ViewStats {
     pub showing: Option<Range<usize>>,
     /// More rows can be fetched beyond `loaded`.
     pub has_more: bool,
+    /// Rows a consumer may offer to scroll to: 0 until the first page
+    /// lands, then the total; while that is unknown, the rows loaded or
+    /// listed plus one page. A whole copy reaches its rows, a capped view
+    /// stays inside its cap.
+    pub reachable: usize,
+    /// Rows this view asked for through
+    /// [`set_viewport`](super::TableScenery::set_viewport) aren't here yet,
+    /// and their load is queued or running. True as soon as the call
+    /// returns; a refresh of rows already held doesn't set it.
+    pub fetching: bool,
     /// Active sort column and direction.
     pub order: Option<(String, SortDirection)>,
     /// Active quicksearch text.
@@ -196,8 +206,10 @@ impl ViewStats {
             self.total = Some(cap);
             self.total_exact = true;
             self.has_more = false;
+            self.reachable = cap;
         } else {
             self.total = self.total.map(|t| t.min(cap));
+            self.reachable = self.reachable.min(cap);
         }
         self.showing = clamp_range(self.showing, cap);
         self

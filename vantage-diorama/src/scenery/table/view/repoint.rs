@@ -164,6 +164,7 @@ impl TableView {
                     force_load: false,
                     priority: Priority::Essential,
                     view: Some(self.id),
+                    changed: false,
                 },
             );
         }
@@ -188,6 +189,7 @@ impl TableView {
                     force_load: true,
                     priority: Priority::Essential,
                     view: Some(self.id),
+                    changed: false,
                 },
             );
         }
