@@ -189,10 +189,11 @@ impl<T: TableSource + 'static, E: Entity<T::Value> + 'static> Table<T, E> {
         Ok(target)
     }
 
-    /// Attach the correlated join condition binding `target` back to `self`
-    /// (`target.<id> = self.<foreign_key>`). Shared by the typed and erased
-    /// subquery builders, which otherwise differ only in the target entity type
-    /// and which `build_target*` closure produced `target`.
+    /// Attach the correlated join conditions binding `target` back to `self`,
+    /// one per key (`target.<to> = self.<from>`, `to` being the target's id
+    /// when unset). Shared by the typed and erased subquery builders, which
+    /// otherwise differ only in the target entity type and which
+    /// `build_target*` closure produced `target`.
     fn attach_correlated_condition<E2: Entity<T::Value> + 'static>(
         &self,
         relation: &str,
@@ -200,16 +201,20 @@ impl<T: TableSource + 'static, E: Entity<T::Value> + 'static> Table<T, E> {
         target: &mut Table<T, E2>,
     ) -> Result<()> {
         let source_id = self.id_field_name();
-        single_key(reference, relation, &source_id)?;
         let target_id = target.id_field_name();
-        let (src_col, tgt_col) = reference.columns(&source_id, &target_id);
-        let condition = self.data_source().try_related_correlated_condition(
-            target.table_name(),
-            &tgt_col,
-            self.table_name(),
-            &src_col,
-        )?;
-        target.add_condition(condition);
+        let keys = reference
+            .vista_reference(relation, String::new(), &source_id)
+            .keys;
+        for key in keys {
+            let to = key.to.unwrap_or_else(|| target_id.clone());
+            let condition = self.data_source().try_related_correlated_condition(
+                target.table_name(),
+                &to,
+                self.table_name(),
+                &key.from,
+            )?;
+            target.add_condition(condition);
+        }
         Ok(())
     }
 

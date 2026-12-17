@@ -9,6 +9,7 @@ use vantage_rhai::{Env, Host, Limits};
 use vantage_table::prelude::*;
 use vantage_table::rule::{RuleCodec, TableRuleTarget};
 use vantage_types::{EmptyEntity, Record};
+use vantage_vista::JoinKey;
 use vantage_vista::rhai::{RuleHandle, eval_rule_script, register_rule_vocab};
 
 type T = Table<MemoryDB, EmptyEntity>;
@@ -124,6 +125,25 @@ async fn memory_rule_other_aggregate_is_refused() {
         err.contains("memory rules take `exists()` over a relation"),
         "{err}"
     );
+}
+
+/// A row rule matches one parent column against the related rows, so a
+/// relation joined by several keys is refused naming the relation.
+#[tokio::test]
+async fn memory_rule_over_a_multi_key_relation_is_refused() {
+    let db = seeded(&[]);
+    let keys = [
+        JoinKey::new("id", "project_id"),
+        JoinKey::new("owner_id", "user_id"),
+    ];
+    let projects = Table::<MemoryDB, EmptyEntity>::new("project", db.clone())
+        .with_id_column("id")
+        .with_column_of::<String>("owner_id")
+        .try_with_many_keyed("members", &keys, "member", |db| Ok(member(db)))
+        .unwrap();
+    let err = format!("{:?}", ruled(projects, ON_U1).unwrap_err());
+    assert!(err.contains("more than one key"), "{err}");
+    assert!(err.contains("`members`"), "names the relation: {err}");
 }
 
 /// `or()`, `and()` and `t.where(..)` run on SQL only: in a scenario test

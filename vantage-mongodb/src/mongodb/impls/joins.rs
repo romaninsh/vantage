@@ -108,6 +108,20 @@ fn hop(
 ) -> Result<(JoinHop, Table<MongoDB, EmptyEntity>)> {
     let fk = table.ref_foreign_key(relation)?;
     let target = table.get_ref_target_erased(relation)?;
+    // `$lookup` matches one field against the target's id. A backstop: the
+    // shared rule in `Table::add_imported_column` refuses such a hop first.
+    let keys = table.ref_keys(relation)?;
+    let target_id = target.id_field_name();
+    if keys.len() != 1 || keys[0].to.as_ref().is_some_and(|to| *to != target_id) {
+        return Err(error!(
+            format!(
+                "dotted column `{name}`: relation `{relation}` isn't one key on its target's id; \
+                 MongoDB joins it by `$lookup` on the id"
+            ),
+            column = name,
+            relation = relation
+        ));
+    }
     if target.data_source().view().is_some() {
         return Err(error!(
             "joined column cannot traverse into a pipeline view",

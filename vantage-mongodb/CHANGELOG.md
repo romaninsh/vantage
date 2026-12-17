@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.2.0 — 2026-12-17
+
+- A dotted column through a relation with several keys, or with a key on a target field other than the id, is refused naming the relation: a `$lookup` matches one field against the target's id. The join builder refuses such a hop as well, instead of joining by the first key. Requires vantage-table 6.1.0.
+
 ## 5.1.0 — 2026-12-12
 
 - `type: binary` columns: stored as BSON binary (generic subtype), and writable collections advertise `Capability::Binary` (a pipeline view doesn't). Only CBOR bytes are written; `""` and null store null, and text is refused with "`content`: expected bytes". Other binary subtypes (UUID, MD5) read and write as before.

@@ -42,6 +42,19 @@ fn resolving_dotted() -> bool {
     RESOLVING_DOTTED.with(Cell::get)
 }
 
+/// Where a dotted column's chain of `has_one` hops leads.
+struct HasOneTarget<T: TableSource> {
+    /// The last hop's target.
+    table: Table<T, EmptyEntity>,
+    /// Each hop's foreign-key/link field, in hop order. A backend-native path
+    /// follows these fields; the relation names only address the refs
+    /// registry.
+    link_fields: Vec<String>,
+    /// The first hop that isn't one key on its target's id. A native path
+    /// follows the link a key holds, so it can't take that hop.
+    keyed_hop: Option<String>,
+}
+
 impl<T, E> Table<T, E>
 where
     T: SelectableDataSource<T::Value, T::Condition> + TableSource,
@@ -379,7 +392,11 @@ where
         // Every table built from here to the lowering below is built only to
         // look the column up.
         let resolving = ResolvingDotted::enter();
-        let (target, fk_hops) = self.resolve_has_one_target(hops)?;
+        let HasOneTarget {
+            table: target,
+            link_fields: fk_hops,
+            keyed_hop: keyed,
+        } = self.resolve_has_one_target(hops)?;
         let computed = target.is_calculated_column(column);
         if !computed && !target.columns().contains_key(column) {
             return Err(error!(
@@ -401,6 +418,16 @@ where
         // is refused.
         let fk_refs: Vec<&str> = fk_hops.iter().map(String::as_str).collect();
         let native = self.data_source().traversal_path_expr(&fk_refs, column);
+        if let (Some(_), Some(relation)) = (&native, &keyed) {
+            return Err(error!(
+                format!(
+                    "dotted column `{col}`: relation `{relation}` isn't one key on its \
+                     target's id; this backend follows the link a key holds"
+                ),
+                column = col,
+                relation = relation.as_str()
+            ));
+        }
         let expr = match (native, computed) {
             (Some(_), true) => {
                 return Err(error!(
@@ -414,7 +441,10 @@ where
                 ));
             }
             (Some(e), false) => e,
-            (None, _) => self.traverse_rest_generic(hops, column)?,
+            (None, _) => {
+                let mut outer = vec![self.table_name().to_string()];
+                self.traverse_rest_generic(hops, column, &mut outer)?
+            }
         };
         drop(resolving);
 
@@ -430,11 +460,20 @@ where
     }
 
     /// Recursively lower a dotted implicit reference into nested correlated
-    /// subqueries. One hop wraps the recursion's inner expression in a
-    /// `get_subquery_as` target via [`select_expression`](Self::select_expression);
+    /// subqueries. One hop wraps the recursion's inner expression in the
+    /// correlated target via [`select_expression`](Self::select_expression);
     /// the base case projects the final column. Used only when the backend has
     /// no native [`traversal_path_expr`](crate::prelude::TableSource::traversal_path_expr).
-    fn traverse_rest_generic(&self, hops: &[&str], column: &str) -> Result<Expression<T::Value>>
+    ///
+    /// `outer` holds the table names of the enclosing queries. A target with
+    /// one of those names is read under `<name>_hop<depth>`: otherwise its
+    /// join would compare the inner row with itself.
+    fn traverse_rest_generic(
+        &self,
+        hops: &[&str],
+        column: &str,
+        outer: &mut Vec<String>,
+    ) -> Result<Expression<T::Value>>
     where
         T: 'static,
         E: 'static,
@@ -449,8 +488,14 @@ where
                 )
             }),
             Some((head, tail)) => {
-                let target: Table<T, EmptyEntity> = self.get_subquery_erased(head)?;
-                let inner = target.traverse_rest_generic(tail, column)?;
+                let target = self.get_ref_target_erased(head)?;
+                let name = target.table_name().to_string();
+                let alias = outer
+                    .contains(&name)
+                    .then(|| format!("{name}_hop{}", outer.len()));
+                let target = self.correlate_ref_target(head, target, alias.as_deref())?;
+                outer.push(name);
+                let inner = target.traverse_rest_generic(tail, column, outer)?;
                 // The base case returns a bare column; a deeper hop returns a
                 // SELECT that must be parenthesized before it can nest as a
                 // scalar inside this hop's SELECT.
@@ -464,12 +509,9 @@ where
         }
     }
 
-    /// Walk a chain of `has_one` hops and return the final target table along
-    /// with each hop's foreign-key/link field (in hop order), erroring at
-    /// build time on an unknown relation or a `has_many` hop. The FK fields
-    /// feed the backend-native path lowering, which traverses fields — the
-    /// relation *names* only address the refs registry.
-    fn resolve_has_one_target(&self, hops: &[&str]) -> Result<(Table<T, EmptyEntity>, Vec<String>)>
+    /// Walk a chain of `has_one` hops to where it leads, erroring at build
+    /// time on an unknown relation or a `has_many` hop.
+    fn resolve_has_one_target(&self, hops: &[&str]) -> Result<HasOneTarget<T>>
     where
         T: 'static,
         E: 'static,
@@ -485,23 +527,21 @@ where
         }
         let fk = self.ref_foreign_key(head)?;
         let target: Table<T, EmptyEntity> = self.get_ref_target_erased(head)?;
-        // The path follows the link the key holds, which only a single key
-        // on the target's id is.
         let keys = self.ref_keys(head)?;
         let target_id = target.id_field_name();
-        if keys.len() > 1 || keys[0].to.as_ref().is_some_and(|to| *to != target_id) {
-            return Err(error!(
-                "implicit reference hop must join the target's id by one key",
-                relation = *head
-            ));
-        }
+        let by_link = keys.len() == 1 && keys[0].to.as_ref().is_none_or(|to| *to == target_id);
+        let keyed = (!by_link).then(|| head.to_string());
         if tail.is_empty() {
-            Ok((target, vec![fk]))
-        } else {
-            let (final_target, mut fks) = target.resolve_has_one_target(tail)?;
-            fks.insert(0, fk);
-            Ok((final_target, fks))
+            return Ok(HasOneTarget {
+                table: target,
+                link_fields: vec![fk],
+                keyed_hop: keyed,
+            });
         }
+        let mut rest = target.resolve_has_one_target(tail)?;
+        rest.link_fields.insert(0, fk);
+        rest.keyed_hop = keyed.or(rest.keyed_hop);
+        Ok(rest)
     }
 }
 
