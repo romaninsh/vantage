@@ -110,7 +110,25 @@ impl SharedRows {
         requested: &mut Vec<Range<usize>>,
         changed: bool,
     ) {
-        for (view, viewport) in self.viewports() {
+        self.refresh_viewports(self.viewports(), priority, requested, changed);
+    }
+
+    /// Re-fetch the loaded block around each of `viewports` not in
+    /// `requested`, adding the ones it asks for. Views on the same viewport
+    /// share its block, so it is worked out once for all of them: thousands
+    /// of views following one table cost one block per change, not one each.
+    fn refresh_viewports(
+        &self,
+        viewports: Vec<(ViewId, Range<usize>)>,
+        priority: vantage_core::Priority,
+        requested: &mut Vec<Range<usize>>,
+        changed: bool,
+    ) {
+        let mut seen = std::collections::HashSet::new();
+        for (view, viewport) in viewports {
+            if !seen.insert(viewport.clone()) {
+                continue;
+            }
             let range = self.loaded_block(viewport);
             if requested.contains(&range) {
                 continue;
@@ -129,11 +147,23 @@ impl SharedRows {
         }
     }
 
-    /// The re-pull a view attaching to live rows asks for on its first
-    /// viewport. A block another attaching view re-pulled within
-    /// [`ATTACH_REPULL_WINDOW`] is skipped, so K views opening together on
-    /// one block cost one re-pull; a view on another block still gets its own.
-    pub(crate) fn repull_for_attach(&self) {
+    /// The re-pull `view`, attaching to live rows, asks for on its first
+    /// viewport: the block around it. A block another attaching view
+    /// re-pulled within [`ATTACH_REPULL_WINDOW`] is skipped, so K views
+    /// opening together on one block cost one re-pull; a view on another
+    /// block still gets its own. Only the attaching view's block: the other
+    /// views' blocks are as current as they were, and walking them on every
+    /// attach made K views opening together cost K² work.
+    pub(crate) fn repull_for_attach(&self, view: ViewId) {
+        let viewport = self
+            .views
+            .lock()
+            .unwrap()
+            .get(&view)
+            .and_then(|hook| hook.viewport.clone());
+        let Some(viewport) = viewport else {
+            return;
+        };
         let mut last = self.last_attach_repull.lock().unwrap();
         let now = std::time::Instant::now();
         // The window runs from the first re-pull in it.
@@ -141,7 +171,12 @@ impl SharedRows {
             Some((at, covered)) if now.duration_since(at) < ATTACH_REPULL_WINDOW => (at, covered),
             _ => (now, Vec::new()),
         };
-        self.refresh_blocks(vantage_core::Priority::Background, &mut covered, false);
+        self.refresh_viewports(
+            vec![(view, viewport)],
+            vantage_core::Priority::Background,
+            &mut covered,
+            false,
+        );
         *last = Some((since, covered));
     }
 

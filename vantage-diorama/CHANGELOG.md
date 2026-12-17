@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.1 — 2026-12-17
+
+- Fix: views opening together on one table open in linear time. Each view attaching to shared rows re-pulled the block of every view already on them, and registering a view walked every live view, so 8000 views took 4.2 s to open and 40,000 (a server's listeners connecting at once) timed out. A view attaching now re-pulls only its own block, and the live-view list is pruned only when it fills up. 8000 views open in 0.14 s.
+- Fix: a view's waiting viewport request is taken off the queue in constant time, not by shifting every request behind it. With tens of thousands of views queued at once, a server whose listeners reconnected in waves kept one core busy for minutes after they had all left.
+- A change to shared rows works out the loaded block once for each distinct viewport, not once per view: thousands of views on the same rows cost one block per change.
+
 ## 2.3.0 — 2026-12-15
 
 - Fix: an empty page after rows never loaded no longer sets the total. A viewport past the end of a paged view whose source states no total (row 200,000 of 100,580) reported the position asked for as the exact total. Such a page now counts the view's query at the master, once, and takes the count as the exact total, at most the position asked for. If the master can't count, a page past the known total leaves the total as it was, and a page inside it ends the set where it starts, as before. An empty page right after a loaded row, or at 0, still ends the set.

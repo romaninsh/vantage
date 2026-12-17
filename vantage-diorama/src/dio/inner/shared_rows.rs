@@ -58,10 +58,17 @@ impl DioInner {
         rows
     }
 
-    /// Add `view` to the live-view list, pruning closed views.
+    /// Add `view` to the live-view list, pruning closed views when the list
+    /// is full: pruning on every add walked every view, so views opening
+    /// together cost quadratic time. After a prune the list has room for as
+    /// many adds as it holds views, which keeps an add O(1) on average.
     pub(crate) fn register_view(&self, view: &Arc<TableView>) {
         let mut views = self.table_views.lock().unwrap();
-        views.retain(|weak| weak.strong_count() > 0);
+        if views.len() == views.capacity() {
+            views.retain(|weak| weak.strong_count() > 0);
+            let live = views.len();
+            views.reserve(live.max(16));
+        }
         views.push(Arc::downgrade(view));
     }
 

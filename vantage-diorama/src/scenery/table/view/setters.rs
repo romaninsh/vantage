@@ -34,7 +34,7 @@ impl TableView {
             let before = self.fetching(&shared);
             self.ask(&shared, range);
             if self.repull_on_viewport.swap(false, Ordering::SeqCst) {
-                shared.repull_for_attach();
+                shared.repull_for_attach(self.id);
             }
             self.fetching(&shared) != before
         };
