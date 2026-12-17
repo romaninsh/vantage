@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.6.0 — 2026-12-17
+
+- A relation expression read from a sub-select (a has_one's field over `keys:`, an ordered or limited aggregate, a list) narrows by every key of its relation (vantage-table 6.1.0). Before, a relation with several keys was refused.
+- A roll-up, or a count or `exists` without a limit, over a relation with more than one key is refused when a query includes the column, with ``roll-up over `lines`: SurrealDB can't join a roll-up by more than one key``. It used to be refused when the roll-up was added.
+- A dotted column follows the record link a key holds, so one through a relation with several keys, or with a key on another target column, is refused when the table is built, naming the relation.
+- Requires vantage-table 6.1.0.
+
 ## 3.5.0 — 2026-12-16
 
 - Rhai: `table.sum(c)`, `table.avg(c)`, `table.min(c)`, `table.max(c)` and `table.count()` in an `expr:` script give a total of the rows the list matches: the table's conditions, access rules, filters and search, without its order and page. `c` may be an expression column; rows without a value, or with NULL, are skipped; an unknown column fails the load, and a column totalling itself fails through the cycle check. A record read by its id carries the table's total.

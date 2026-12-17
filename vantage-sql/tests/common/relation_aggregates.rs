@@ -22,7 +22,7 @@ macro_rules! relation_aggregates_tests {
         use serde_json::{Value as JsonValue, json};
         use vantage_dataset::prelude::*;
         use vantage_table::sorting::SortDirection;
-        use vantage_table::table::{Aggregate, RelationQuery};
+        use vantage_table::table::{Aggregate, RelationQuery, RollupOp};
         use vantage_table::traits::table_source::TableSource;
 
         type T = Table<$db, EmptyEntity>;
@@ -345,6 +345,208 @@ macro_rules! relation_aggregates_tests {
                 .unwrap();
             assert!(!truthy(&read(&projects, "any").await["7"]));
             assert_eq!(read(&projects, "first").await["7"], JsonValue::Null);
+        }
+
+        /// `rk_product(id, document_id, locale, is_draft, name)`: document 1
+        /// in `en` and `de`, each draft and published. `rk_plan(id,
+        /// product_document_id, locale, is_draft)`: 1 on the `en` draft, 2 on
+        /// the published `en`, 3 on the `de` draft, none on the published
+        /// `de`; plan 7 has no locale.
+        async fn setup_versions() -> $db {
+            let db = connect().await;
+            let statements = [
+                "CREATE TABLE IF NOT EXISTS rk_product (id INTEGER PRIMARY KEY, \
+                 document_id INTEGER, locale TEXT, is_draft INTEGER, name TEXT)"
+                    .replace("TEXT", TEXT),
+                "CREATE TABLE IF NOT EXISTS rk_plan (id INTEGER PRIMARY KEY, \
+                 product_document_id INTEGER, locale TEXT, is_draft INTEGER)"
+                    .replace("TEXT", TEXT),
+                insert_ignore(
+                    "rk_product",
+                    "(1, 1, 'en', 1, 'EN draft'), (2, 1, 'en', 0, 'EN live'), \
+                     (3, 1, 'de', 1, 'DE draft'), (4, 1, 'de', 0, 'DE live')",
+                ),
+                insert_ignore(
+                    "rk_plan",
+                    "(1, 1, 'en', 1), (2, 1, 'en', 0), (3, 1, 'en', 0), \
+                     (4, 1, 'de', 1), (5, 1, 'de', 1), (6, 1, 'de', 1), (7, 1, NULL, 0)",
+                ),
+            ];
+            for sql in statements {
+                let run = || sqlx::query(sqlx::AssertSqlSafe(sql.clone())).execute(db.pool());
+                if run().await.is_err() {
+                    run().await.unwrap();
+                }
+            }
+            db
+        }
+
+        fn version_keys(first: &str, second: &str) -> Vec<vantage_vista::JoinKey> {
+            vec![
+                vantage_vista::JoinKey::new(first, second),
+                vantage_vista::JoinKey::new("locale", "locale"),
+                vantage_vista::JoinKey::new("is_draft", "is_draft"),
+            ]
+        }
+
+        fn rk_product(db: $db) -> T {
+            Table::new("rk_product", db)
+                .with_id_column("id")
+                .with_column_of::<i64>("document_id")
+                .with_column_of::<String>("locale")
+                .with_column_of::<i64>("is_draft")
+                .with_column_of::<String>("name")
+                .try_with_many_keyed(
+                    "plans",
+                    &version_keys("document_id", "product_document_id"),
+                    "rk_plan",
+                    |db| Ok(rk_plan(db)),
+                )
+                .unwrap()
+        }
+
+        fn rk_plan(db: $db) -> T {
+            Table::new("rk_plan", db)
+                .with_id_column("id")
+                .with_column_of::<i64>("product_document_id")
+                .with_column_of::<String>("locale")
+                .with_column_of::<i64>("is_draft")
+                .try_with_one_keyed(
+                    "product",
+                    &version_keys("product_document_id", "document_id"),
+                    "rk_product",
+                    |db| Ok(rk_product(db)),
+                )
+                .unwrap()
+        }
+
+        /// A relation joined by several keys narrows by all of them: each
+        /// plan reads its own version's name, and each version counts its
+        /// own plans. A NULL key matches nothing.
+        #[tokio::test]
+        async fn relation_joined_by_several_keys_uses_every_key() {
+            let db = setup_versions().await;
+            let plans = rk_plan(db.clone())
+                .with_active_columns(&["id", "product.name"])
+                .unwrap();
+            let names = read(&plans, "product.name").await;
+            assert_eq!(
+                ["1", "2", "3", "4", "7"].map(|id| names[id].clone()),
+                [json!("EN draft"), json!("EN live"), json!("EN live"), json!("DE draft"), JsonValue::Null]
+            );
+
+            let products = rk_product(db)
+                .with_rollup("plans_count", "plans", RollupOp::Count, None, None)
+                .unwrap()
+                .with_relation_column("has_plans", RelationQuery::new("plans"), Aggregate::Exists)
+                .unwrap();
+            let counts = read(&products, "plans_count").await;
+            assert_eq!(
+                ["1", "2", "3", "4"].map(|id| counts[id].clone()),
+                [json!(1), json!(2), json!(3), json!(0)]
+            );
+            let has = read(&products, "has_plans").await;
+            assert_eq!(
+                ["1", "2", "3", "4"].map(|id| truthy(&has[id])),
+                [true, true, true, false]
+            );
+        }
+
+        /// `rk_employee(id, name, manager_id, department_id)`: Ann (1) is
+        /// managed by Bob (2), Bob by Cid (3), Cid by no one; Ann is in
+        /// Sales (10), Bob and Cid in Ops (20). `rk_department(id, name,
+        /// lead_id)`: Sales is led by Bob, Ops by Cid.
+        async fn setup_staff() -> $db {
+            let db = connect().await;
+            let statements = [
+                "CREATE TABLE IF NOT EXISTS rk_employee (id INTEGER PRIMARY KEY, name TEXT, \
+                 manager_id INTEGER, department_id INTEGER)"
+                    .replace("TEXT", TEXT),
+                "CREATE TABLE IF NOT EXISTS rk_department (id INTEGER PRIMARY KEY, name TEXT, \
+                 lead_id INTEGER)"
+                    .replace("TEXT", TEXT),
+                insert_ignore(
+                    "rk_employee",
+                    "(1, 'Ann', 2, 10), (2, 'Bob', 3, 20), (3, 'Cid', NULL, 20)",
+                ),
+                insert_ignore("rk_department", "(10, 'Sales', 2), (20, 'Ops', 3)"),
+            ];
+            for sql in statements {
+                let run = || sqlx::query(sqlx::AssertSqlSafe(sql.clone())).execute(db.pool());
+                if run().await.is_err() {
+                    run().await.unwrap();
+                }
+            }
+            db
+        }
+
+        fn rk_employee(db: $db) -> T {
+            Table::new("rk_employee", db)
+                .with_id_column("id")
+                .with_column_of::<String>("name")
+                .with_column_of::<i64>("manager_id")
+                .with_column_of::<i64>("department_id")
+                .with_one("manager", "manager_id", rk_employee)
+                .with_one("department", "department_id", rk_department)
+                .try_with_one_keyed(
+                    "manager_in_department",
+                    &[
+                        vantage_vista::JoinKey::new("manager_id", "id"),
+                        vantage_vista::JoinKey::new("department_id", "department_id"),
+                    ],
+                    "rk_employee",
+                    |db| Ok(rk_employee(db)),
+                )
+                .unwrap()
+        }
+
+        fn rk_department(db: $db) -> T {
+            Table::new("rk_department", db)
+                .with_id_column("id")
+                .with_column_of::<String>("name")
+                .with_column_of::<i64>("lead_id")
+                .with_one("lead", "lead_id", rk_employee)
+        }
+
+        /// A dotted column to the same table reads the related row, not the
+        /// row itself: each level is read under its own alias. A path that
+        /// comes back to an outer table (`department.lead.department`)
+        /// reads the lead's department, not the employee's.
+        #[tokio::test]
+        async fn dotted_column_to_the_same_table_reads_the_related_row() {
+            let employees = rk_employee(setup_staff().await)
+                .with_active_columns(&[
+                    "id",
+                    "manager.name",
+                    "manager.manager.name",
+                    "department.lead.department.name",
+                    "manager_in_department.name",
+                ])
+                .unwrap();
+            let read_all = |column: &'static str| {
+                let employees = employees.clone();
+                async move {
+                    let values = read(&employees, column).await;
+                    ["1", "2", "3"].map(|id| values[id].clone())
+                }
+            };
+            assert_eq!(
+                read_all("manager.name").await,
+                [json!("Bob"), json!("Cid"), JsonValue::Null]
+            );
+            assert_eq!(
+                read_all("manager.manager.name").await,
+                [json!("Cid"), JsonValue::Null, JsonValue::Null]
+            );
+            assert_eq!(
+                read_all("department.lead.department.name").await,
+                [json!("Ops"), json!("Ops"), json!("Ops")]
+            );
+            // Every key reads the aliased row: Bob isn't in Ann's department.
+            assert_eq!(
+                read_all("manager_in_department.name").await,
+                [JsonValue::Null, json!("Cid"), JsonValue::Null]
+            );
         }
 
         #[tokio::test]

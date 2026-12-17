@@ -66,6 +66,54 @@ mongo:
     Ok(())
 }
 
+/// A `$lookup` matches one field against the target's id, so a dotted column
+/// through a relation joined by several keys, or by another target field, is
+/// refused naming the relation.
+#[tokio::test]
+async fn dotted_column_through_a_keyed_relation_is_rejected() -> TestResult {
+    let (db, name) = setup().await;
+
+    for keys in [
+        "[{ from: client_id }, { from: country_id, to: country_id }]",
+        "[{ from: client_name, to: name }]",
+    ] {
+        let err = db
+            .vista_factory()
+            .with_resolver(resolver())
+            .build_from_spec(spec(&format!(
+                r#"
+name: order
+columns:
+  _id: {{ type: string, flags: [id] }}
+  client_id: {{ type: string }}
+  client_name: {{ type: string }}
+  country_id: {{ type: string }}
+  client.name: {{ type: string }}
+mongo:
+  collection: orders
+references:
+  client:
+    table: client
+    kind: has_one
+    keys: {keys}
+"#
+            )))
+            .map(drop)
+            .expect_err("a keyed relation can't be joined by $lookup");
+        assert!(
+            err.to_string().contains("one key on its target's id"),
+            "{err}"
+        );
+        assert!(
+            err.to_string().contains("`client`"),
+            "names the relation: {err}"
+        );
+    }
+
+    teardown(&db, &name).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn joined_columns_are_for_collections_only() -> TestResult {
     let (db, name) = setup().await;

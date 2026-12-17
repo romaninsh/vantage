@@ -371,6 +371,200 @@ async fn a_rollup_sums_decimal_children() {
     assert_eq!(v2("mean"), CborValue::Float(1.75));
 }
 
+const UUID_TEXT: &str = "6f1c2b9a-0d3e-4f5a-8b7c-9d0e1f2a3b4c";
+
+fn uuid_bytes() -> CborValue {
+    let hex: String = UUID_TEXT.chars().filter(|c| *c != '-').collect();
+    let bytes = (0..16)
+        .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap())
+        .collect();
+    CborValue::Tag(37, Box::new(CborValue::Bytes(bytes)))
+}
+
+fn text(s: &str) -> CborValue {
+    CborValue::Text(s.into())
+}
+
+fn raw_row(cells: &[(&str, CborValue)]) -> Record<CborValue> {
+    cells
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect()
+}
+
+/// Document `d1` in `en` and `de`, each draft and published (`p1`–`p4`),
+/// `p5` without a locale, `p6` of document 7 held as an integer and `p7` of
+/// a document held as a binary uuid. Plans: one on the `en` draft, two on the
+/// published `en`, three on the `de` draft, one without a locale, one of
+/// document "7" and two of the uuid document, as text and as tagged text.
+fn versions() -> MemoryDB {
+    let db = MemoryDB::new();
+    let products = db.store().table("product");
+    for (id, document, locale, draft) in [
+        ("p1", text("d1"), text("en"), true),
+        ("p2", text("d1"), text("en"), false),
+        ("p3", text("d1"), text("de"), true),
+        ("p4", text("d1"), text("de"), false),
+        ("p5", text("d1"), CborValue::Null, false),
+        ("p6", int(7), text("en"), false),
+        ("p7", uuid_bytes(), text("en"), false),
+    ] {
+        products.upsert(
+            id,
+            raw_row(&[
+                ("document_id", document),
+                ("locale", locale),
+                ("is_draft", CborValue::Bool(draft)),
+            ]),
+        );
+    }
+    let plans = db.store().table("plan");
+    let tagged = CborValue::Tag(9, Box::new(text(UUID_TEXT)));
+    for (id, document, locale, draft, price) in [
+        ("a1", text("d1"), text("en"), true, 10),
+        ("a2", text("d1"), text("en"), false, 20),
+        ("a3", text("d1"), text("en"), false, 30),
+        ("a4", text("d1"), text("de"), true, 1),
+        ("a5", text("d1"), text("de"), true, 2),
+        ("a6", text("d1"), text("de"), true, 3),
+        ("a7", text("d1"), CborValue::Null, false, 100),
+        ("a8", text("7"), text("en"), false, 7),
+        ("a9", text(UUID_TEXT), text("en"), false, 40),
+        ("a10", tagged.clone(), text("en"), false, 50),
+    ] {
+        plans.upsert(
+            id,
+            raw_row(&[
+                ("product_document_id", document),
+                ("locale", locale),
+                ("is_draft", CborValue::Bool(draft)),
+                ("price", int(price)),
+            ]),
+        );
+    }
+    db
+}
+
+fn over_plans(column: &str, op: RollupOp) -> MemoryRollup {
+    MemoryRollup::new(column, "plan", "", op)
+        .with_key("product_document_id", "document_id")
+        .with_key("locale", "locale")
+        .with_key("is_draft", "is_draft")
+}
+
+fn products(db: &MemoryDB) -> Table<MemoryDB, EmptyEntity> {
+    Table::new("product", db.clone())
+        .with_id_column("id")
+        .with_column_of::<String>("locale")
+        .with_memory_rollup(over_plans("plans", RollupOp::Count))
+        .with_memory_rollup(over_plans("total", RollupOp::Sum).with_source("price"))
+}
+
+fn plans(db: &MemoryDB) -> Table<MemoryDB, EmptyEntity> {
+    Table::new("plan", db.clone())
+        .with_id_column("id")
+        .with_column_of::<String>("product_document_id")
+        .with_column_of::<String>("locale")
+        .with_column_of::<bool>("is_draft")
+        .with_column_of::<i64>("price")
+}
+
+/// Each product's plans, read as a list, as `[(count, sum)]` by id.
+async fn per_product(db: &MemoryDB) -> Vec<(String, CborValue, CborValue)> {
+    let t = products(db);
+    let rows = t.data_source().list_table_values(&t).await.unwrap();
+    rows.into_iter()
+        .map(|(id, row)| {
+            (
+                id,
+                row["plans"].value().clone(),
+                row["total"].value().clone(),
+            )
+        })
+        .collect()
+}
+
+/// A roll-up joined by several keys counts and sums each version's own
+/// rows. A NULL key matches nothing; an integer key matches its text form,
+/// and a binary uuid matches its text, plain or tagged.
+#[tokio::test]
+async fn a_rollup_over_several_keys_matches_every_key() {
+    let db = versions();
+    let expected = [
+        ("p1", 1, 10),
+        ("p2", 2, 50),
+        ("p3", 3, 6),
+        ("p4", 0, 0),
+        ("p5", 0, 0),
+        ("p6", 1, 7),
+        ("p7", 2, 90),
+    ]
+    .map(|(id, n, sum)| (id.to_string(), int(n), int(sum)));
+    assert_eq!(per_product(&db).await, expected);
+    // One parent read on its own finds the same rows.
+    let t = products(&db);
+    assert_eq!(cell(&t, "p2", "total").await, int(50));
+    assert_eq!(cell(&t, "p5", "plans").await, int(0));
+
+    // The id and another key together: plans of no document, naming their
+    // product by id, count only where the locale matches too.
+    let plans = db.store().table("plan");
+    for (id, product, locale) in [
+        ("c1", "p2", text("en")),
+        ("c2", "p2", text("de")),
+        ("c3", "p3", text("de")),
+        ("c4", "p5", CborValue::Null),
+    ] {
+        let row = raw_row(&[("product_id", text(product)), ("locale", locale)]);
+        plans.upsert(id, row);
+    }
+    let by_id = MemoryRollup::new("mine", "plan", "product_id", RollupOp::Count)
+        .with_key("locale", "locale");
+    let t = products(&db).with_memory_rollup(by_id);
+    let rows = t.data_source().list_table_values(&t).await.unwrap();
+    let mine: Vec<CborValue> = rows.values().map(|r| r["mine"].value().clone()).collect();
+    assert_eq!(mine, [0, 1, 1, 0, 0, 0, 0].map(int));
+    // One parent: its id narrows the read, and the locale still applies.
+    assert_eq!(cell(&t, "p2", "mine").await, int(1));
+    assert_eq!(cell(&t, "p5", "mine").await, int(0));
+}
+
+/// A plan added in an open transaction counts inside it, and a plan whose
+/// key changes counts for its new version on the next read.
+#[tokio::test]
+async fn a_rollup_over_several_keys_follows_writes() {
+    let db = versions();
+    let tx = Transaction::new();
+    let joined = db.in_transaction(&tx).unwrap();
+    let row: Record<AnyMemoryType> = [
+        ("product_document_id", AnyMemoryType::from("d1")),
+        ("locale", AnyMemoryType::from("de")),
+        ("is_draft", AnyMemoryType::from(false)),
+        ("price", AnyMemoryType::from(5_i64)),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    joined
+        .insert_table_value(&plans(&joined), &"b1".to_string(), &row)
+        .await
+        .unwrap();
+    assert_eq!(cell(&products(&joined), "p4", "plans").await, int(1));
+    assert_eq!(cell(&products(&db), "p4", "plans").await, int(0));
+    tx.commit().await.unwrap();
+    assert_eq!(cell(&products(&db), "p4", "plans").await, int(1));
+
+    let moved: Record<AnyMemoryType> = [("locale".to_string(), AnyMemoryType::from("de"))]
+        .into_iter()
+        .collect();
+    db.patch_table_value(&plans(&db), &"a1".to_string(), &moved)
+        .await
+        .unwrap();
+    let t = products(&db);
+    assert_eq!(cell(&t, "p1", "plans").await, int(0));
+    assert_eq!(cell(&t, "p3", "plans").await, int(4));
+}
+
 /// `Decimal::MAX` plus a large integer overflows the decimal sum.
 #[tokio::test]
 async fn a_decimal_sum_past_the_decimal_range_is_a_float() {

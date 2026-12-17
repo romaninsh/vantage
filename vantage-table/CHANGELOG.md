@@ -1,5 +1,11 @@
 # Changelog
 
+## 6.1.0 — 2026-12-17
+
+- A relation joined by several keys, or by a key on a target column other than its id, works in dotted columns, roll-ups and relation expressions: the correlated subquery has one condition per key (`"product"."document_id" = "plan"."product_document_id" AND "product"."locale" = "plan"."locale" AND …`). Before, `product.name`, a roll-up and a count over such a relation were refused. A NULL in a key matches nothing. A relation with one key on the target's id renders the same SQL as before.
+- A dotted column on a backend with its own link path (`TableSource::traversal_path_expr`, as SurrealDB and MongoDB have) is refused when a hop isn't one key on its target's id, with ``dotted column `X`: relation `R` isn't one key on its target's id``. Each backend refuses what it can't join itself; `get_ref_as` still refuses a relation with several keys.
+- A dotted column whose hop reaches a table with the same name as an enclosing one (an employee's `manager.name`, `manager.manager.name`, `department.lead.department.name`) reads that hop under its own alias (`"employee" AS "employee_hop1"`), as roll-ups do. Before, the subquery compared the row with itself and the value was always NULL. A hop to a table of another name renders the same SQL as before. A backend that can't alias a target refuses such a column, naming the relation.
+
 ## 6.0.1 — 2026-11-28
 
 - A write refused because it falls outside the table's set (a patch of a row the set doesn't hold, a value that conflicts with the set's invariants) carries the context `outside_set` with the table's name, so a caller can tell a refusal from a failure by reading it anywhere in the error's source chain. Kinds and messages are unchanged.

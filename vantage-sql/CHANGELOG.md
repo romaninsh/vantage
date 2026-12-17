@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.4 — 2026-12-17
+
+- Relations joined by several keys work in dotted columns, roll-ups and relation expressions, and a dotted column back into the same table reads the related row instead of NULL (vantage-table 6.1.0). No code change in this crate; the shared tests cover both on SQLite, PostgreSQL and MySQL. Requires vantage-table 6.1.0.
+
 ## 0.21.3 — 2026-12-16
 
 - Rhai: `table.sum(c)`, `table.avg(c)`, `table.min(c)`, `table.max(c)` and `table.count()` in an `expr:` script give a total of the rows the list matches: the table's conditions, access rules, filters and search, without its order and page, so a window at row 1,500 carries the same total as the first page. `c` may be an expression column; an unknown column fails the load with ``table.sum("c"): `<table>` has no column `c` ``, and a column totalling itself fails through the cycle check. `get_sum_query` and its siblings are unchanged, and still take the table's page.

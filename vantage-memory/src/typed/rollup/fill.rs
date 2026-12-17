@@ -12,7 +12,7 @@ use vantage_vista::FilterOp;
 use super::{Fill, MemoryRollup, RollupColumn};
 use crate::eval::{MemoryCondition, Query, matches_all, reads_columns, sort_rows, window_rows};
 use crate::store::Row;
-use crate::store::ids::{id_forms, supplied_id};
+use crate::store::ids::{id_forms, key_form, supplied_id};
 use crate::typed::MemoryDB;
 use crate::typed::aggregate::rollup_value;
 use crate::types::AnyMemoryType;
@@ -123,21 +123,25 @@ impl MemoryDB {
             let rollup = rollup.resolve(self)?;
             let children = self.children(&rollup, parent.as_deref()).await?;
             for (id, row) in rows.iter_mut() {
-                let cells = children.get(id.as_str()).map_or(&[][..], Vec::as_slice);
-                Arc::make_mut(row).insert(rollup.column.clone(), rollup_value(rollup.op, cells));
+                let cells = parent_key(&rollup, id, row)
+                    .and_then(|key| children.get(&key))
+                    .map_or(&[][..], Vec::as_slice);
+                let value = rollup_value(rollup.op, cells);
+                Arc::make_mut(row).insert(rollup.column.clone(), value);
             }
         }
         Ok(())
     }
 
-    /// The aggregated cells of `rollup`'s child rows, by the parent id their
-    /// foreign key holds; only `parent`'s when given. Deferred conditions
-    /// (a target's traversal or policy subqueries) resolve here, per read.
+    /// The aggregated cells of `rollup`'s child rows, by the key their join
+    /// columns hold (see [`child_key`]); only `parent`'s when given and the
+    /// join uses the id. Deferred conditions (a target's traversal or policy
+    /// subqueries) resolve here, per read.
     async fn children(
         &self,
         rollup: &MemoryRollup,
         parent: Option<&str>,
-    ) -> Result<HashMap<String, Vec<CborValue>>> {
+    ) -> Result<HashMap<Vec<String>, Vec<CborValue>>> {
         let Some(live) = self.store.existing_table(&rollup.target) else {
             return Ok(HashMap::new());
         };
@@ -149,7 +153,7 @@ impl MemoryDB {
         for c in &rollup.conditions {
             q = q.filter(c.clone());
         }
-        if let Some(id) = parent {
+        if let Some(id) = parent.filter(|_| !rollup.foreign_key.is_empty()) {
             let forms = CborValue::Array(id_forms(id));
             q = q.filter(MemoryCondition::cmp(
                 &rollup.foreign_key,
@@ -157,16 +161,50 @@ impl MemoryDB {
                 forms,
             ));
         }
-        let mut out: HashMap<String, Vec<CborValue>> = HashMap::new();
+        let mut out: HashMap<Vec<String>, Vec<CborValue>> = HashMap::new();
         for (_, row) in target.query(&q.resolve(self).await?)? {
-            let Some(parent) = supplied_id(row.get(&rollup.foreign_key)) else {
+            let Some(key) = child_key(rollup, &row) else {
                 continue;
             };
             let cell = rollup.source.as_ref().and_then(|c| row.get(c)).cloned();
-            out.entry(parent)
+            out.entry(key)
                 .or_default()
                 .push(cell.unwrap_or(CborValue::Null));
         }
         Ok(out)
     }
+}
+
+/// The values a child row joins by: the parent id its foreign key holds,
+/// when the join uses the id, then each [`MemoryRollup::with_key`] column's
+/// [`key_form`]. `None` when one is missing or NULL, or there is no key: the
+/// row matches no parent.
+fn child_key(rollup: &MemoryRollup, row: &Row) -> Option<Vec<String>> {
+    let id = match rollup.foreign_key.as_str() {
+        "" => None,
+        column => Some(supplied_id(row.get(column))?),
+    };
+    let extra = rollup.keys().map(|(child, _)| key_form(row.get(child)));
+    join_key(id, extra)
+}
+
+/// [`child_key`]'s counterpart on parent row `id`.
+fn parent_key(rollup: &MemoryRollup, id: &str, row: &Row) -> Option<Vec<String>> {
+    let id = (!rollup.foreign_key.is_empty()).then(|| id.to_string());
+    let extra = rollup.keys().map(|(_, parent)| key_form(row.get(parent)));
+    join_key(id, extra)
+}
+
+/// `id` (when the join uses it) and the `extra` key values, or `None` when
+/// one of them is missing or there are none.
+fn join_key(
+    id: Option<String>,
+    extra: impl Iterator<Item = Option<String>>,
+) -> Option<Vec<String>> {
+    let key: Vec<String> = id
+        .into_iter()
+        .map(Some)
+        .chain(extra)
+        .collect::<Option<_>>()?;
+    (!key.is_empty()).then_some(key)
 }
