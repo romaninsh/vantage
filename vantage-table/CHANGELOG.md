@@ -1,5 +1,10 @@
 # Changelog
 
+## 6.2.0 — 2026-12-17
+
+- A before-insert or Validate hook sees the id the new row gets: `BeforeCx::insert_id`, `None` when the database makes it. `BeforeCx::id` stays `None` on insert.
+- `Table::prepare_insert_as(&id, &record)`: `prepare_insert` for a row inserted under a given id, for a driver that writes many rows at once.
+
 ## 6.0.1 — 2026-11-28
 
 - A write refused because it falls outside the table's set (a patch of a row the set doesn't hold, a value that conflicts with the set's invariants) carries the context `outside_set` with the table's name, so a caller can tell a refusal from a failure by reading it anywhere in the error's source chain. Kinds and messages are unchanged.

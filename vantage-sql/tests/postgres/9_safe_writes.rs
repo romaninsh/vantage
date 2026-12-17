@@ -56,6 +56,44 @@ fn rule(table: Table<PostgresDB, EmptyEntity>, script: &str) -> Table<PostgresDB
     target.into_table()
 }
 
+/// An insert binds its timestamp as one, and the patch's check binds the
+/// stored row's, read back as text. Both must reach PostgreSQL as a timestamp:
+/// the connection keeps the statement's first types, and the rule compares.
+#[tokio::test]
+async fn a_rule_on_a_timestamp_holds_for_an_insert_then_a_patch() {
+    use chrono::{DateTime, Utc};
+    use vantage_dataset::prelude::*;
+
+    let db = PostgresDB::connect(PG_URL).await.unwrap();
+    let name = "item_timestamp_rule";
+    for sql in [
+        format!("DROP TABLE IF EXISTS \"{name}\""),
+        format!("CREATE TABLE \"{name}\" (id TEXT PRIMARY KEY, name TEXT, taken_at TIMESTAMPTZ)"),
+        format!("INSERT INTO \"{name}\" VALUES ('a', 'old', now())"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(db.pool())
+            .await
+            .unwrap();
+    }
+    let mut table = Table::<PostgresDB, EmptyEntity>::new(name, db)
+        .with_id_column("id")
+        .with_text_id()
+        .with_column_of::<String>("name")
+        .with_column_of::<DateTime<Utc>>("taken_at");
+    table.add_condition(vantage_sql::postgres_expr!(
+        "taken_at > now() - interval '1 day'"
+    ));
+
+    let mut row = vantage_types::Record::new();
+    row.insert("taken_at".to_string(), AnyPostgresType::new(Utc::now()));
+    table.insert_value("b".to_string(), &row).await.unwrap();
+
+    let mut patch = vantage_types::Record::new();
+    patch.insert("name".to_string(), AnyPostgresType::new("new".to_string()));
+    table.patch_value("a".to_string(), &patch).await.unwrap();
+}
+
 #[tokio::test]
 async fn patch_through_is_not_true_rule_on_postgres() {
     use vantage_dataset::prelude::*;

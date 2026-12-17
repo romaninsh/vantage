@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.21.5 — 2026-12-17
+
+- Fix: on PostgreSQL, a patch of a row that holds a timestamp, in a table with a rule checked on write, failed with "incorrect binary data format in bind parameter" once the same rule had checked an insert. The rule check now binds a stored value with its column's type, as it does a written one.
+- A MySQL import gives its before-insert hooks each row's id (vantage-table 6.2.0).
+
 ## 0.21.3 — 2026-12-16
 
 - Rhai: `table.sum(c)`, `table.avg(c)`, `table.min(c)`, `table.max(c)` and `table.count()` in an `expr:` script give a total of the rows the list matches: the table's conditions, access rules, filters and search, without its order and page, so a window at row 1,500 carries the same total as the first page. `c` may be an expression column; an unknown column fails the load with ``table.sum("c"): `<table>` has no column `c` ``, and a column totalling itself fails through the cycle check. `get_sum_query` and its siblings are unchanged, and still take the table's page.

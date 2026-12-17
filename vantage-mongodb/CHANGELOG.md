@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.2.1 — 2026-12-17
+
+- An import gives its before-insert hooks each row's id (vantage-table 6.2.0).
+
 ## 5.1.0 — 2026-12-12
 
 - `type: binary` columns: stored as BSON binary (generic subtype), and writable collections advertise `Capability::Binary` (a pipeline view doesn't). Only CBOR bytes are written; `""` and null store null, and text is refused with "`content`: expected bytes". Other binary subtypes (UUID, MD5) read and write as before.

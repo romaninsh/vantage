@@ -111,7 +111,7 @@ async fn prepare(
         let id = shell.parse_id(id);
         let record = shell
             .table
-            .prepare_insert(&shell.flatten_for_write(record, None)?)
+            .prepare_insert_as(&id, &shell.flatten_for_write(record, None)?)
             .await?;
         let mut doc = doc! { "_id": id.to_bson() };
         for (key, value) in &record {
