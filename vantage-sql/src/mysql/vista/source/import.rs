@@ -94,7 +94,7 @@ where
     let mut prepared = Vec::with_capacity(records.len());
     for (id, record) in records {
         let mut row = table
-            .prepare_insert(&native_record::<MysqlDB>(record))
+            .prepare_insert_as(id, &native_record::<MysqlDB>(record))
             .await?;
         row.insert(id_field.clone(), id_value(id));
         prepared.push(Prepared {

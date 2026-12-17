@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.2.1 — 2026-12-17
+
+- An import gives its before-insert hooks each row's id (vantage-table 6.2.0).
+
 ## 5.2.0 — 2026-12-17
 
 - A dotted column through a relation with several keys, or with a key on a target field other than the id, is refused naming the relation: a `$lookup` matches one field against the target's id. The join builder refuses such a hop as well, instead of joining by the first key. Requires vantage-table 6.1.0.

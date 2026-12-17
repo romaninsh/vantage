@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.21.5 — 2026-12-17
+
+- Fix: on PostgreSQL, a patch of a row that holds a timestamp, in a table with a rule checked on write, failed with "incorrect binary data format in bind parameter" once the same rule had checked an insert. The rule check now binds a stored value with its column's type, as it does a written one.
+- A MySQL import gives its before-insert hooks each row's id (vantage-table 6.2.0).
+
 ## 0.21.4 — 2026-12-17
 
 - Relations joined by several keys work in dotted columns, roll-ups and relation expressions, and a dotted column back into the same table reads the related row instead of NULL (vantage-table 6.1.0). No code change in this crate; the shared tests cover both on SQLite, PostgreSQL and MySQL. Requires vantage-table 6.1.0.

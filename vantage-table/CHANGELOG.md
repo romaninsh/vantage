@@ -1,5 +1,10 @@
 # Changelog
 
+## 6.2.0 — 2026-12-17
+
+- A before-insert or Validate hook sees the id the new row gets: `BeforeCx::insert_id`, `None` when the database makes it. `BeforeCx::id` stays `None` on insert.
+- `Table::prepare_insert_as(&id, &record)`: `prepare_insert` for a row inserted under a given id, for a driver that writes many rows at once.
+
 ## 6.1.0 — 2026-12-17
 
 - A relation joined by several keys, or by a key on a target column other than its id, works in dotted columns, roll-ups and relation expressions: the correlated subquery has one condition per key (`"product"."document_id" = "plan"."product_document_id" AND "product"."locale" = "plan"."locale" AND …`). Before, `product.name`, a roll-up and a count over such a relation were refused. A NULL in a key matches nothing. A relation with one key on the target's id renders the same SQL as before.

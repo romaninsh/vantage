@@ -39,12 +39,32 @@ where
     /// Everything a single insert does to `record` before the driver write:
     /// the denial and confined-writes checks, before-insert hooks, dropping
     /// read-only imported and expression columns, and conforming to the
-    /// set's invariants. Returns the record to store.
+    /// set's invariants. Returns the record to store. For a row whose id the
+    /// database makes; see [`prepare_insert_as`](Self::prepare_insert_as).
     pub async fn prepare_insert(&self, record: &Record<T::Value>) -> Result<Record<T::Value>> {
+        self.prepare(None, record).await
+    }
+
+    /// [`prepare_insert`](Self::prepare_insert) for a row inserted as `id`,
+    /// which the hooks get as [`BeforeCx::insert_id`].
+    pub async fn prepare_insert_as(
+        &self,
+        id: &T::Id,
+        record: &Record<T::Value>,
+    ) -> Result<Record<T::Value>> {
+        self.prepare(Some(id), record).await
+    }
+
+    async fn prepare(
+        &self,
+        id: Option<&T::Id>,
+        record: &Record<T::Value>,
+    ) -> Result<Record<T::Value>> {
         self.require_allowed(Capability::Insert)?;
         self.require_confined_writes("insert")?;
         let mut record = record.clone();
-        self.before_write(self.before_insert_hooks(), &mut record, None)
+        let hooks = self.before_insert_hooks();
+        self.write_steps(hooks, &mut record, id, None, false)
             .await?;
         enforce_invariants(&mut record, &self.typed_invariants(), self.table_name())?;
         Ok(record)
@@ -81,16 +101,17 @@ impl<T: TableSource, E: Entity<T::Value>> Table<T, E> {
     where
         T::Value: InvariantValue,
     {
-        self.write_steps(hooks, record, update, false).await
+        self.write_steps(hooks, record, None, update, false).await
     }
 
-    /// The steps of [`Self::before_write`]. `contained`: this is a contained
-    /// table checking a record for its host, so an id it doesn't declare is
-    /// no column.
+    /// The steps of [`Self::before_write`]. `insert_id` is the id an insert
+    /// was given. `contained`: this is a contained table checking a record
+    /// for its host, so an id it doesn't declare is no column.
     async fn write_steps(
         &self,
         hooks: &[(Phase, BeforeFn<T>)],
         record: &mut Record<T::Value>,
+        insert_id: Option<&T::Id>,
         update: Option<UpdateOf<'_, T>>,
         contained: bool,
     ) -> Result<()>
@@ -100,7 +121,7 @@ impl<T: TableSource, E: Entity<T::Value>> Table<T, E> {
         let (shaping, validating) =
             hooks.split_at(hooks.partition_point(|(phase, _)| *phase < Phase::Validate));
         let erased = self.as_entity_erased();
-        run_before(shaping, record, update, erased).await?;
+        run_before(shaping, record, insert_id, update, erased).await?;
         // After the shaping hooks, so a host value a hook set is checked too.
         Box::pin(self.write_contained(record, update)).await?;
         self.refuse_undeclared_columns(record, contained)?;
@@ -112,7 +133,7 @@ impl<T: TableSource, E: Entity<T::Value>> Table<T, E> {
         let nested = self.nested_values(record);
         let names: Vec<String> = nested.iter().map(|(name, _)| name.clone()).collect();
         record.extend(nested);
-        let checked = run_before(validating, record, update, erased).await;
+        let checked = run_before(validating, record, insert_id, update, erased).await;
         for name in &names {
             record.shift_remove(name);
         }
@@ -342,7 +363,7 @@ impl<T: TableSource, E: Entity<T::Value>> Table<T, E> {
         } else {
             self.before_insert_hooks()
         };
-        self.write_steps(hooks, record, update, true).await
+        self.write_steps(hooks, record, None, update, true).await
     }
 
     /// Every column a write key stands for, as rules name them: the key
@@ -477,10 +498,11 @@ impl<T: TableSource> Clone for UpdateOf<'_, T> {
 
 impl<T: TableSource> Copy for UpdateOf<'_, T> {}
 
-/// `update` is `None` on insert.
+/// `update` is `None` on insert, and `insert_id` the id it was given.
 pub(crate) async fn run_before<T: TableSource>(
     hooks: &[(Phase, BeforeFn<T>)],
     record: &mut Record<T::Value>,
+    insert_id: Option<&T::Id>,
     update: Option<UpdateOf<'_, T>>,
     table: &Table<T, EmptyEntity>,
 ) -> Result<()> {
@@ -492,6 +514,7 @@ pub(crate) async fn run_before<T: TableSource>(
         hook(BeforeCx {
             record: &mut *record,
             id: update.as_ref().map(|u| u.id),
+            insert_id,
             stored: update.as_ref().and_then(|u| u.stored),
             patch: update.as_ref().is_some_and(|u| u.patch),
             context: context.as_ref(),

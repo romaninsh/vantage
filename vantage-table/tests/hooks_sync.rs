@@ -176,7 +176,7 @@ async fn a_before_update_hook_on_a_missing_row_sees_no_stored_row() {
 }
 
 #[tokio::test]
-async fn a_before_insert_hook_sees_no_id_or_stored_row() {
+async fn a_before_insert_hook_sees_the_id_the_insert_was_given() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
     let table = table(vec![]).await.with_hook(Hook::BeforeSave(
@@ -184,10 +184,11 @@ async fn a_before_insert_hook_sees_no_id_or_stored_row() {
         before_hook_sync_cx::<MockTableSource>(move |cx| {
             log.lock()
                 .unwrap()
-                .push((cx.id.cloned(), cx.stored.is_some()));
+                .push((cx.insert_id.cloned(), cx.id.cloned(), cx.stored.is_some()));
             Ok(())
         }),
     ));
+    let one = || Some("1".to_string());
     table
         .insert_value("1".to_string(), &rec(json!({"name": "a"})))
         .await
@@ -196,9 +197,17 @@ async fn a_before_insert_hook_sees_no_id_or_stored_row() {
         .patch_value("1".to_string(), &rec(json!({"name": "b"})))
         .await
         .unwrap();
+    table
+        .insert_return_id_value(&rec(json!({"name": "c"})))
+        .await
+        .unwrap();
     assert_eq!(
         *seen.lock().unwrap(),
-        [(None, false), (Some("1".to_string()), true)]
+        [
+            (one(), None, false),
+            (None, one(), true),
+            (None, None, false)
+        ]
     );
 }
 

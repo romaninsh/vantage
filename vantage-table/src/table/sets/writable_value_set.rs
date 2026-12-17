@@ -33,8 +33,8 @@ where
         if self.id_is_expression() {
             return Err(computed_id(self.table_name(), "insert"));
         }
-        let record = self.prepare_insert(record).await?;
         let id = id.into();
+        let record = self.prepare_insert_as(&id, record).await?;
         let (source, id_ref, record_ref) = (self.data_source(), &id, &record);
         // After an `Unavailable` attempt that may have landed, a row found
         // existing is this call's own write: the hooks below run once for it.

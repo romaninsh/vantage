@@ -44,7 +44,9 @@ pub type BoxFuture<'r, X> = Pin<Box<dyn Future<Output = X> + Send + 'r>>;
 /// On an update (replace or patch), `id` is the row being written and
 /// `stored` the row as the set holds it now, read once before the hooks
 /// run; `stored` is `None` when the set doesn't hold the row. Both are
-/// `None` on insert.
+/// `None` on insert, where `insert_id` is the id the new row gets. That is
+/// `None` when the database makes the id. `record` doesn't hold it, and a
+/// hook can't change it.
 ///
 /// `patch` is true on a patch, whose `record` holds only the patched
 /// fields: a hook judging the whole row reads the rest from `stored`. On a
@@ -53,6 +55,7 @@ pub type BoxFuture<'r, X> = Pin<Box<dyn Future<Output = X> + Send + 'r>>;
 pub struct BeforeCx<'r, T: TableSource> {
     pub record: &'r mut Record<T::Value>,
     pub id: Option<&'r T::Id>,
+    pub insert_id: Option<&'r T::Id>,
     pub stored: Option<&'r Record<T::Value>>,
     pub patch: bool,
     pub context: Option<&'r WriteContext>,

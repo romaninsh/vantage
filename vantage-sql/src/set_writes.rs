@@ -47,6 +47,23 @@ pub(crate) trait SetWrites:
         expr_any!("{}", null)
     }
 
+    /// The probe cell for `value`, typed as [`absent`](Self::absent) types a
+    /// NULL, so a column is bound with the same type whichever row it came
+    /// from: a stored timestamp reads back as text, a written one is a
+    /// timestamp. A stored value that doesn't fit its column is bound as it
+    /// is: it mustn't refuse a patch of another column.
+    fn present<E: Entity<Self::Value>>(
+        table: &Table<Self, E>,
+        column: &str,
+        value: &Self::Value,
+    ) -> Expression<Self::Value> {
+        let typed = table
+            .data_source()
+            .coerce_column_value(table, column, value.clone())
+            .unwrap_or_else(|_| value.clone());
+        expr_any!("{}", typed)
+    }
+
     /// `name` quoted as an identifier.
     fn quoted(name: &str) -> Expression<Self::Value>;
 
@@ -299,8 +316,7 @@ where
                     // DISTINCT FROM true` then fails as `text = boolean`.
                     let cell: Expression<T::Value> = match row.get(name) {
                         Some(value) if T::into_cbor(value.clone()) != CborValue::Null => {
-                            let value = value.clone();
-                            expr_any!("{}", value)
+                            T::present(table, name, value)
                         }
                         _ => T::absent(table, name),
                     };
