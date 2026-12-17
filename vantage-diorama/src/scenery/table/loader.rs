@@ -17,11 +17,11 @@ mod guards;
 mod range;
 mod telemetry;
 
+use std::collections::{HashMap, VecDeque};
 use std::sync::Weak;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use indexmap::IndexMap;
 use tokio::sync::mpsc;
 
 use super::ViewportRequest;
@@ -33,7 +33,77 @@ use dispatch::run_chunk_callback;
 
 /// The requests waiting to be served: one per view (and one for the requests
 /// no view made), in the order each first asked.
-type Pending = IndexMap<Option<ViewId>, ViewportRequest>;
+///
+/// Taking the oldest is O(1): thousands of views opening on one table at
+/// once each queue a request, and a queue that shifted every entry on each
+/// take drained them in quadratic time. `order` may hold entries a request
+/// has since left, moving to the front or being served; their stamp no
+/// longer matches and they are skipped.
+#[derive(Default)]
+struct Pending {
+    requests: HashMap<Option<ViewId>, (u64, ViewportRequest)>,
+    order: VecDeque<(Option<ViewId>, u64)>,
+    stamp: u64,
+}
+
+impl Pending {
+    fn is_empty(&self) -> bool {
+        self.requests.is_empty()
+    }
+
+    fn next_stamp(&mut self) -> u64 {
+        self.stamp += 1;
+        self.stamp
+    }
+
+    /// Fold `next` into the request its view already has waiting, if any: the
+    /// newest range, with `force_load`, `changed` and `Essential` kept from
+    /// either. A view's first request joins the back of the queue.
+    fn merge(&mut self, next: ViewportRequest) {
+        let Some((_, queued)) = self.requests.get_mut(&next.view) else {
+            let stamp = self.next_stamp();
+            self.order.push_back((next.view, stamp));
+            self.requests.insert(next.view, (stamp, next));
+            return;
+        };
+        let force = queued.force_load || next.force_load;
+        let changed = queued.changed || next.changed;
+        let essential = queued.priority.is_essential() || next.priority.is_essential();
+        *queued = next;
+        queued.force_load = force;
+        queued.changed = changed;
+        if essential {
+            queued.priority = vantage_core::Priority::Essential;
+        }
+    }
+
+    /// Serve `view`'s waiting request next.
+    fn jump_queue(&mut self, view: Option<ViewId>) {
+        let stamp = self.next_stamp();
+        if let Some((queued, _)) = self.requests.get_mut(&view) {
+            *queued = stamp;
+            self.order.push_front((view, stamp));
+        }
+    }
+
+    /// The oldest waiting request.
+    fn pop(&mut self) -> Option<ViewportRequest> {
+        while let Some((view, stamp)) = self.order.pop_front() {
+            if self
+                .requests
+                .get(&view)
+                .is_some_and(|(queued, _)| *queued == stamp)
+            {
+                let request = self.requests.remove(&view).map(|(_, request)| request);
+                if self.requests.is_empty() {
+                    self.order.clear();
+                }
+                return request;
+            }
+        }
+        None
+    }
+}
 
 /// Debounces viewport requests and fires chunk loads. Restarts the
 /// debounce timer on every new request — rapid scroll bursts coalesce
@@ -55,7 +125,7 @@ pub(crate) async fn viewport_loop(
     // re-enters the debounce below rather than firing straight away, on
     // purpose: the scroll burst that superseded the previous load is usually
     // still arriving, and the carried request is only its leading edge.
-    let mut pending = Pending::new();
+    let mut pending = Pending::default();
     let mut debounce_next = true;
     loop {
         if pending.is_empty() {
@@ -67,7 +137,7 @@ pub(crate) async fn viewport_loop(
                 return;
             };
             state.viewport_queue_depth.fetch_sub(1, Ordering::SeqCst);
-            merge(&mut pending, req);
+            pending.merge(req);
             debounce_next = true;
         }
         let Some(state) = rows.upgrade() else {
@@ -105,7 +175,7 @@ pub(crate) async fn viewport_loop(
                     Ok(Some(next)) => {
                         state.viewport_queue_depth.fetch_sub(1, Ordering::SeqCst);
                         absorbed += 1;
-                        merge(&mut pending, next);
+                        pending.merge(next);
                     }
                     Ok(None) => {
                         tracing::debug!(target: "vantage_diorama::viewport", "viewport_loop: channel closed mid-debounce, exiting");
@@ -115,7 +185,7 @@ pub(crate) async fn viewport_loop(
                 }
             }
         }
-        let Some((_, latest)) = pending.shift_remove_index(0) else {
+        let Some(latest) = pending.pop() else {
             continue;
         };
         let depth_after = state.viewport_queue_depth.load(Ordering::SeqCst);
@@ -180,17 +250,15 @@ pub(crate) async fn viewport_loop(
                             // an `Essential` here would leave the request
                             // someone is waiting on running as a poll.
                             let key = req.view;
-                            merge(&mut pending, req);
-                            if let Some(at) = pending.get_index_of(&key) {
-                                pending.move_index(at, 0);
-                            }
+                            pending.merge(req);
+                            pending.jump_queue(key);
                             debounce_next = true;
                             break None; // dropping `load` cancels the callback
                         }
                         // Same view, same range, already loading: absorbed,
                         // unless it asks for a re-pull.
                         if !own || req.force_load {
-                            merge(&mut pending, req);
+                            pending.merge(req);
                         }
                     }
                 },
@@ -202,25 +270,6 @@ pub(crate) async fn viewport_loop(
             }
             state.served(latest.view, &latest.range);
         }
-    }
-}
-
-/// Fold `next` into the request its view already has waiting, if any: the
-/// newest range, with `force_load`, `changed` and `Essential` kept from
-/// either.
-fn merge(pending: &mut Pending, next: ViewportRequest) {
-    let Some(queued) = pending.get_mut(&next.view) else {
-        pending.insert(next.view, next);
-        return;
-    };
-    let force = queued.force_load || next.force_load;
-    let changed = queued.changed || next.changed;
-    let essential = queued.priority.is_essential() || next.priority.is_essential();
-    *queued = next;
-    queued.force_load = force;
-    queued.changed = changed;
-    if essential {
-        queued.priority = vantage_core::Priority::Essential;
     }
 }
 

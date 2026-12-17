@@ -265,6 +265,35 @@ async fn views_opening_together_re_pull_the_shared_rows_once() {
     );
 }
 
+/// Thousands of views opening together on one table, as a server does when
+/// its listeners connect at once, each cost the same: opening them all takes
+/// time linear in their number, and every one has its rows.
+#[tokio::test]
+async fn thousands_of_views_opening_together_each_open_in_constant_time() {
+    let dio = paged_dio(Vista::new("nominal", nominals())).await;
+    let _kept = open_loaded(&dio).await;
+
+    let started = std::time::Instant::now();
+    let mut views = Vec::new();
+    for _ in 0..8000 {
+        let view = dio.table_scenery().open().await.expect("view opens");
+        view.set_viewport(0..6, 0..0);
+        views.push(view);
+    }
+    assert!(
+        eventually(WITHIN, || views.iter().all(|v| !v.view_stats().fetching)).await,
+        "a view still waits for its rows"
+    );
+    // Quadratic work took about 4 s here in a debug build; linear takes a
+    // fraction of one.
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "8000 views took {:?} to open",
+        started.elapsed()
+    );
+    assert!(views.iter().all(|v| names(v).len() == 6));
+}
+
 /// Two views attach together to different loaded blocks: the second one's
 /// block is re-pulled too, though the first one's re-pull ran moments ago.
 #[tokio::test]
