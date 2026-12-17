@@ -609,17 +609,88 @@ async fn rollup_over_a_keyed_relation_joins_on_its_keys() {
     }
 }
 
-/// A roll-up over a relation joined by more than one key is refused: one
-/// correlated key would aggregate rows the other keys rule out.
+/// A roll-up over a relation joined by more than one key is refused when a
+/// query includes it: the lookup reads one key, and would aggregate rows the
+/// other keys rule out.
 #[tokio::test]
 async fn rollup_over_a_multi_key_relation_is_refused() {
     let db = seeded_by_doc(true).await;
-    let built = keyed_invoices(&db, "[{ from: doc, to: doc }, { from: id, to: invoice }]")
-        .with_rollup("vat", "lines", RollupOp::Sum, Some("vat"), None);
-    let error = built
-        .expect_err("a multi-key roll-up is refused")
-        .to_string();
+    let table = keyed_invoices(&db, "[{ from: doc, to: doc }, { from: id, to: invoice }]")
+        .with_rollup("vat", "lines", RollupOp::Sum, Some("vat"), None)
+        .unwrap();
+    let error = query_time_error(&table).await;
     assert!(error.contains("more than one key"), "{error}");
+    assert!(error.contains("`lines`"), "names the relation: {error}");
+}
+
+/// A relation expression that reads its rows from a sub-select (a has_one's
+/// field over keys, an ordered list) narrows by every key. Line a is
+/// invoice:one's and shares its doc; line b has no invoice; line c names
+/// invoice:three, whose doc isn't c's, so the first key alone would match it.
+#[tokio::test]
+async fn relation_rows_over_several_keys_narrow_by_every_key() {
+    use vantage_vista::JoinKey;
+
+    let db = seeded_by_doc(true).await;
+    for statement in [
+        "UPDATE invoice:one SET name = 'One'",
+        "UPDATE invoice:two SET name = 'Two'",
+        "UPDATE invoice:three SET name = 'Three'",
+        "UPDATE line:a SET invoice = invoice:one",
+        "UPDATE line:c SET invoice = invoice:three",
+    ] {
+        db.execute(&surreal_expr!(statement)).await.unwrap();
+    }
+    let invoice = |db: SurrealDB| -> vantage_core::Result<Table<SurrealDB, EmptyEntity>> {
+        Ok(Table::new("invoice", db)
+            .with_id_column("id")
+            .with_column_of::<String>("name"))
+    };
+    let lines = Table::<SurrealDB, EmptyEntity>::new("line", db.clone())
+        .with_id_column("id")
+        .with_column_of::<i64>("vat")
+        .try_with_one_keyed(
+            "owner",
+            &[JoinKey::new("invoice", "id"), JoinKey::new("doc", "doc")],
+            "invoice",
+            invoice,
+        )
+        .unwrap()
+        .with_relation_column(
+            "owner_name",
+            RelationQuery::new("owner"),
+            Aggregate::Field("name".into()),
+        )
+        .unwrap();
+    assert_eq!(
+        read(&lines, "owner_name").await,
+        json!({"line:a": "One", "line:b": null, "line:c": null})
+    );
+
+    let line = |db: SurrealDB| -> vantage_core::Result<Table<SurrealDB, EmptyEntity>> {
+        Ok(Table::new("line", db)
+            .with_id_column("id")
+            .with_column_of::<i64>("vat"))
+    };
+    let invoices = Table::<SurrealDB, EmptyEntity>::new("invoice", db)
+        .with_id_column("id")
+        .try_with_many_keyed(
+            "lines",
+            &[JoinKey::new("doc", "doc"), JoinKey::new("id", "invoice")],
+            "line",
+            line,
+        )
+        .unwrap()
+        .with_relation_column(
+            "vats",
+            RelationQuery::new("lines").with_order("vat", SortDirection::Ascending),
+            Aggregate::JoinJson("vat".into()),
+        )
+        .unwrap();
+    assert_eq!(
+        read(&invoices, "vats").await,
+        json!({"invoice:one": [5], "invoice:two": [], "invoice:three": []})
+    );
 }
 
 #[tokio::test]

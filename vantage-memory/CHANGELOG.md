@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.5.0 — 2026-12-17
+
+- `MemoryRollup::with_key(child, parent)`: the roll-up counts only the child rows whose `child` column holds the parent row's `parent` cell, besides `foreign_key` holding its id. With `foreign_key` empty, the join doesn't use the id. Child rows are grouped by the values of all their key columns, with the target read once per fill. A NULL or missing key matches nothing. An integer and its text, and a binary uuid (`Tag(37)`) and its hyphenated text, plain or tagged, match. A roll-up without `with_key` works as before.
+- A row rule (`t.ref(rel).exists()`) over a relation with more than one key is refused, ``a memory row rule over `members` can't join it by more than one key``. vantage-table 6.1.0 no longer refuses it for every backend, and the rule matches one column.
+- Requires vantage-table 6.1.0.
+
 ## 5.4.0 — 2026-12-07
 
 - `t.ref(rel)` in a rule closure takes a contained relation: `t.ref("tags").where("name", "urgent").exists()` (and its `!`) is `MemoryCondition::Contains`, met when any record of the array the column holds (its one map, for `contains_one`) meets every `where`. A `where` on a column the contained record doesn't declare fails the rule's load.

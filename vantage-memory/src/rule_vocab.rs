@@ -109,11 +109,18 @@ impl RelationTest {
             &RelationQuery::<MemoryCondition>::new(relation),
             &Aggregate::Exists,
         )?;
-        let key = parent
-            .ref_keys(relation)?
-            .into_iter()
+        // The rows are matched by one parent column; the other keys would be
+        // dropped.
+        let mut keys = parent.ref_keys(relation)?.into_iter();
+        let key = keys
             .next()
             .ok_or_else(|| error!("Reference has no join key", relation = relation.clone()))?;
+        if keys.next().is_some() {
+            return Err(error!(
+                format!("a memory row rule over `{relation}` can't join it by more than one key"),
+                relation = relation.clone()
+            ));
+        }
         let mut child = parent.get_ref_target_erased(relation)?;
         let to = key.to.unwrap_or_else(|| child.id_field_name());
         let mut described = Vec::with_capacity(wheres.len());

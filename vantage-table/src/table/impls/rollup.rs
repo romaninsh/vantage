@@ -78,8 +78,8 @@ where
     /// each time a query that includes the column is built. The relation's
     /// target is built then, not here, so adding a roll-up builds no table.
     ///
-    /// Errors here: an unknown relation, one that isn't a has_many or is
-    /// joined by more than one key, an op without the column it needs.
+    /// Errors here: an unknown relation, one that isn't a has_many, an op
+    /// without the column it needs.
     ///
     /// Errors when a query includes the column ([`Self::try_select`]), and
     /// from [`Self::check_expressions`]: a target that fails to build or has
@@ -96,14 +96,6 @@ where
         if self.ref_cardinality(relation)? != ReferenceKind::HasMany {
             return Err(error!(
                 "a roll-up needs a has_many relation",
-                relation = relation,
-                table = self.table_name()
-            ));
-        }
-        // The aggregate correlates one key; the others would be dropped.
-        if self.ref_keys(relation)?.len() > 1 {
-            return Err(error!(
-                "a roll-up's relation can't be joined by more than one key",
                 relation = relation,
                 table = self.table_name()
             ));

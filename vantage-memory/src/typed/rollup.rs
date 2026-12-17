@@ -18,8 +18,9 @@ use crate::eval::{MemoryCondition, Query, reads_columns};
 use crate::types::AnyMemoryType;
 
 /// Column `column` as `op` over `source` (`None` for `count`) of the rows of
-/// `target` whose `foreign_key` holds the row's id and that match
-/// `conditions`.
+/// `target` whose `foreign_key` holds the row's id, whose
+/// [`with_key`](Self::with_key) columns hold the row's, and that match
+/// `conditions`. `foreign_key` is empty when the join doesn't use the id.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct MemoryRollup {
@@ -29,6 +30,8 @@ pub struct MemoryRollup {
     pub op: RollupOp,
     pub source: Option<String>,
     pub conditions: Vec<MemoryCondition>,
+    /// `(child, parent)` columns that must hold the same value.
+    keys: Vec<(String, String)>,
 }
 
 impl MemoryRollup {
@@ -45,7 +48,19 @@ impl MemoryRollup {
             op,
             source: None,
             conditions: Vec::new(),
+            keys: Vec::new(),
         }
+    }
+
+    /// Join also by the child's `child` column holding the row's `parent`
+    /// cell. A NULL on either side matches nothing.
+    pub fn with_key(mut self, child: impl Into<String>, parent: impl Into<String>) -> Self {
+        self.keys.push((child.into(), parent.into()));
+        self
+    }
+
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &(String, String)> {
+        self.keys.iter()
     }
 
     pub fn with_source(mut self, source: impl Into<String>) -> Self {

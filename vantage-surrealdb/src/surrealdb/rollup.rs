@@ -31,6 +31,18 @@ impl SurrealDB {
         column: Option<&str>,
         condition: Option<Expr>,
     ) -> Result<Expr> {
+        // The lookup follows one link; the other keys would be dropped.
+        let keys = parent.ref_keys(relation)?;
+        if keys.len() > 1 {
+            return Err(error!(
+                format!(
+                    "roll-up over `{relation}`: SurrealDB can't join a roll-up by more than \
+                     one key"
+                ),
+                relation = relation,
+                table = parent.table_name()
+            ));
+        }
         let child = match name {
             Some(name) => parent.rollup_target(name, relation, column)?,
             None => parent.get_ref_target_erased(relation)?,
@@ -68,10 +80,10 @@ impl SurrealDB {
         let link = parent.ref_foreign_key(relation)?;
         // The parent column the link holds: its id, or a `keys:` join's own
         // column, whose value the child's link field references.
-        let from = parent
-            .ref_keys(relation)?
-            .first()
-            .map(|key| key.from.clone())
+        let from = keys
+            .into_iter()
+            .next()
+            .map(|key| key.from)
             .filter(|from| *from != parent.id_field_name());
         let has_many = parent.ref_cardinality(relation)? == ReferenceKind::HasMany;
         let checked = self.is_reference_link(child.table_name(), &link);

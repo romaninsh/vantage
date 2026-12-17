@@ -130,8 +130,8 @@ impl Aggregate {
 
 impl<T: TableSource + 'static, E: Entity<T::Value> + 'static> Table<T, E> {
     /// The checks a relation expression passes before any table is built:
-    /// the relation exists, has the kind the aggregate reads, is joined by
-    /// one key, and an ordered list has an order.
+    /// the relation exists, has the kind the aggregate reads, and an ordered
+    /// list has an order.
     pub fn check_relation<C>(&self, q: &RelationQuery<C>, aggregate: &Aggregate) -> Result<()> {
         let relation = q.relation.as_str();
         let kind = self.ref_cardinality(relation)?;
@@ -145,14 +145,6 @@ impl<T: TableSource + 'static, E: Entity<T::Value> + 'static> Table<T, E> {
                     "`{relation}` of `{}` isn't a {needs} relation",
                     self.table_name()
                 ),
-                relation = relation,
-                table = self.table_name()
-            ));
-        }
-        // The subquery correlates one key; the others would be dropped.
-        if self.ref_keys(relation)?.len() > 1 {
-            return Err(error!(
-                "a relation expression's relation can't be joined by more than one key",
                 relation = relation,
                 table = self.table_name()
             ));
@@ -193,11 +185,11 @@ where
     /// gives for each row. Like a roll-up, the relation's target is built
     /// only when a query that includes the column is built.
     ///
-    /// Errors here: an unknown relation, one of the wrong kind or joined by
-    /// more than one key, an ordered list without an order. Errors when a
-    /// query includes the column, and from [`Self::check_expressions`]: a
-    /// target that fails to build, an unknown child column, a column that
-    /// would aggregate itself, a backend that refuses the aggregate.
+    /// Errors here: an unknown relation, one of the wrong kind, an ordered
+    /// list without an order. Errors when a query includes the column, and
+    /// from [`Self::check_expressions`]: a target that fails to build, an
+    /// unknown child column, a column that would aggregate itself, a backend
+    /// that refuses the aggregate.
     pub fn with_relation_column(
         mut self,
         name: &str,

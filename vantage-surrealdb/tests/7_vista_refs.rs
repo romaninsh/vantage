@@ -370,6 +370,46 @@ fn an_imported_column_outside_the_projection_is_not_orderable() {
     assert!(!orderable(outside));
 }
 
+/// A dotted column follows the record link the key holds, so a relation
+/// joined by several keys, or by a key on another target column, is refused
+/// naming the relation.
+#[test]
+fn dotted_column_through_a_keyed_relation_is_refused() {
+    use vantage_surrealdb::AnySurrealType;
+    use vantage_table::table::Table;
+    use vantage_types::EmptyEntity;
+    use vantage_vista::JoinKey;
+
+    let db = SurrealDB::new(surreal_client::SurrealMockBuilder::new().build());
+    let bakery = |db: SurrealDB| -> vantage_core::Result<Table<SurrealDB, EmptyEntity>> {
+        Ok(Table::new("bakery", db)
+            .with_id_column("id")
+            .with_column_of::<String>("code")
+            .with_column_of::<String>("name"))
+    };
+    for keys in [
+        vec![
+            JoinKey::to_target_id("bakery"),
+            JoinKey::new("region", "region"),
+        ],
+        vec![JoinKey::new("bakery_code", "code")],
+    ] {
+        let err = Table::<SurrealDB, EmptyEntity>::new("client", db.clone())
+            .with_id_column("id")
+            .with_column_of::<AnySurrealType>("bakery")
+            .with_column_of::<String>("bakery_code")
+            .with_column_of::<String>("region")
+            .try_with_one_keyed("bakery", &keys, "bakery", bakery)
+            .unwrap()
+            .with_imported_column("bakery.name")
+            .map(drop)
+            .expect_err("a keyed relation can't be followed by its link")
+            .to_string();
+        assert!(err.contains("one key on its target's id"), "{err}");
+        assert!(err.contains("`bakery`"), "names the relation: {err}");
+    }
+}
+
 /// Quicksearch reads every column when none is flagged, but leaves imported
 /// reference columns out: text only `bakery.name` holds matches no row.
 #[tokio::test]
