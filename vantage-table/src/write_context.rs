@@ -105,6 +105,7 @@ pub struct RequestContext {
     /// Keys are stored lowercase, so [`RequestContext::header`] ignores case.
     pub headers: IndexMap<String, String>,
     pub cookies: IndexMap<String, String>,
+    country: Option<String>,
 }
 
 impl fmt::Debug for RequestContext {
@@ -116,6 +117,7 @@ impl fmt::Debug for RequestContext {
         f.debug_struct("RequestContext")
             .field("transport", &self.transport)
             .field("ip", &self.ip)
+            .field("country", &self.country)
             .field("headers", &masked(&self.headers))
             .field("cookies", &masked(&self.cookies))
             .finish()
@@ -129,12 +131,26 @@ impl RequestContext {
             ip: None,
             headers: IndexMap::new(),
             cookies: IndexMap::new(),
+            country: None,
         }
     }
 
+    /// Stored in canonical form: an IPv4-mapped IPv6 address becomes the IPv4
+    /// address it wraps, so one client has one text however a proxy wrote it.
     pub fn with_ip(mut self, ip: IpAddr) -> Self {
-        self.ip = Some(ip);
+        self.ip = Some(ip.to_canonical());
         self
+    }
+
+    /// The country the host's trusted proxy reported for [`RequestContext::ip`].
+    pub fn with_country(mut self, country: impl Into<String>) -> Self {
+        self.country = Some(country.into());
+        self
+    }
+
+    /// The country as the host gave it; `None` when no trusted source did.
+    pub fn country(&self) -> Option<&str> {
+        self.country.as_deref()
     }
 
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {

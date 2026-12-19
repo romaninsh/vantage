@@ -1824,6 +1824,20 @@ async fn write_context_carries_the_request() {
         .await;
 }
 
+#[test]
+fn a_request_stores_its_address_canonically_and_carries_a_country() {
+    let mapped: IpAddr = "::ffff:203.0.113.7".parse().unwrap();
+    let request = RequestContext::new(Transport::Rest).with_ip(mapped);
+    assert_eq!(request.ip, Some("203.0.113.7".parse().unwrap()));
+    assert_eq!(request.country(), None);
+
+    let request = request.with_country("GB");
+    assert_eq!(request.country(), Some("GB"));
+
+    let v6: IpAddr = "2001:db8::1".parse().unwrap();
+    assert_eq!(RequestContext::new(Transport::Ws).with_ip(v6).ip, Some(v6));
+}
+
 // ---- unavailable sources ----
 // The clock is paused, so the back-off between attempts takes no real time.
 

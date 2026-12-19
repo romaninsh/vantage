@@ -9,6 +9,7 @@
 //! JSON goes through `vantage_rhai::{to_json, from_json}`.
 
 use ciborium::Value as CborValue;
+use vantage_rhai::Ip;
 use vantage_rhai::rhai::{Array, Blob, Dynamic, Engine, EvalAltResult, Map as RhaiMap, Token};
 use vantage_types::Record;
 
@@ -51,6 +52,9 @@ pub fn dynamic_to_cbor(d: Dynamic) -> Result<CborValue, Box<EvalAltResult>> {
             0,
             Box::new(CborValue::Text(dt.to_rfc3339())),
         ));
+    }
+    if let Some(ip) = d.clone().try_cast::<Ip>() {
+        return Ok(CborValue::Text(ip.to_string()));
     }
     if d.is_unit() || d.is::<Null>() {
         Ok(CborValue::Null)

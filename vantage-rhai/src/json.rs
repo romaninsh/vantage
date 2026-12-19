@@ -4,6 +4,8 @@ use chrono::{DateTime, Utc};
 use rhai::{Array, Dynamic, Map};
 use serde_json::{Map as JsonMap, Number, Value};
 
+use crate::ip::Ip;
+
 /// Convert a rhai value to JSON, walking maps and arrays so an unsupported
 /// value costs only its own leaf.
 ///
@@ -44,6 +46,9 @@ pub fn to_json(value: &Dynamic) -> Value {
     }
     if let Some(dt) = value.clone().try_cast::<DateTime<Utc>>() {
         return Value::String(dt.to_rfc3339());
+    }
+    if let Some(ip) = value.clone().try_cast::<Ip>() {
+        return Value::String(ip.to_string());
     }
     Value::String(value.to_string())
 }

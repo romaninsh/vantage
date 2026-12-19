@@ -1,5 +1,9 @@
 # Changelog
 
+## 6.3.0 — 2026-12-19
+
+- `RequestContext::with_country` and `country()`: the country a host's trusted proxy reported for the request's address. `with_ip` now stores the address in canonical form, so an IPv4-mapped IPv6 address (`::ffff:203.0.113.7`) is kept as `203.0.113.7`.
+
 ## 6.2.0 — 2026-12-17
 
 - A before-insert or Validate hook sees the id the new row gets: `BeforeCx::insert_id`, `None` when the database makes it. `BeforeCx::id` stays `None` on insert.
