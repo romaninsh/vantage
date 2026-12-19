@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 — 2026-12-19
+
+- Breaking: `Do::Action` gains `request: Option<RequestFacts>`, written `do: { action: …, request: { ip, country, headers, cookies } }`, every key optional. A host gives the action's body those facts as `request`, as if a client sent them; without it the body sees an internal request.
+
 ## 0.4.0 — 2026-12-06
 
 - Breaking: `Do` gains `Workflow(name)`, written `do: { workflow: <name> }`, so exhaustive matches need an arm. The host runs the workflow's passes in the step. A `workflow:` map takes no other key.

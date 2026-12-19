@@ -9,7 +9,7 @@ use serde_json::Value;
 use serde_yaml_ng::Value as Yaml;
 
 pub use clock::{ClockOffset, ClockUnit};
-pub use values::{Do, RecordSource, Session, VarDef, WhatIf};
+pub use values::{Do, RecordSource, RequestFacts, Session, VarDef, WhatIf};
 
 /// Stub answers by action name: the value a call returns, or `{ fails: "…" }`.
 pub type Stubs = IndexMap<String, Value>;

@@ -1,3 +1,5 @@
+use std::net::IpAddr;
+
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -144,11 +146,12 @@ impl TryFrom<Value> for Session {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(try_from = "Value")]
 pub enum Do {
-    /// `{ action: <name>, args: { … }, record: $var }`.
+    /// `{ action: <name>, args: { … }, record: $var, request: { … } }`.
     Action {
         action: String,
         args: Option<Value>,
         record: Option<String>,
+        request: Option<RequestFacts>,
     },
     /// A Rhai block that runs as an action body would.
     Script(String),
@@ -157,12 +160,27 @@ pub enum Do {
     Workflow(String),
 }
 
+/// What the action's body reads as `request`, as if a client sent it:
+/// `{ ip, country, headers, cookies }`, every key optional. Without it the
+/// body sees an `internal` request with nothing in it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestFacts {
+    pub ip: Option<IpAddr>,
+    pub country: Option<String>,
+    #[serde(default)]
+    pub headers: IndexMap<String, String>,
+    #[serde(default)]
+    pub cookies: IndexMap<String, String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawAction {
     action: String,
     args: Option<Value>,
     record: Option<String>,
+    request: Option<RequestFacts>,
 }
 
 #[derive(Deserialize)]
@@ -189,6 +207,7 @@ impl TryFrom<Value> for Do {
                     action: raw.action,
                     args: raw.args,
                     record: raw.record,
+                    request: raw.request,
                 })
             }
             other => Err(error!(
