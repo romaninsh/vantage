@@ -2,7 +2,7 @@
 
 ## 6.3.0 — 2026-12-19
 
-- `RequestContext::with_country` and `country()`: the country a host's trusted proxy reported for the request's address. `with_ip` now stores the address in canonical form, so an IPv4-mapped IPv6 address (`::ffff:203.0.113.7`) is kept as `203.0.113.7`.
+- `RequestContext::with_country` and `country()`: the country a host's trusted proxy reported for the request's address, trimmed and upper-cased. `with_ip` now stores the address in canonical form, so an IPv4-mapped IPv6 address (`::ffff:203.0.113.7`) is kept as `203.0.113.7`.
 
 ## 6.2.0 — 2026-12-17
 

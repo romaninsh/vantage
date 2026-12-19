@@ -142,9 +142,12 @@ impl RequestContext {
         self
     }
 
-    /// The country the host's trusted proxy reported for [`RequestContext::ip`].
+    /// The country the host's trusted proxy reported for [`RequestContext::ip`],
+    /// trimmed and upper-cased; an empty one is no country.
     pub fn with_country(mut self, country: impl Into<String>) -> Self {
-        self.country = Some(country.into());
+        let country: String = country.into();
+        let country = country.trim().to_ascii_uppercase();
+        self.country = (!country.is_empty()).then_some(country);
         self
     }
 

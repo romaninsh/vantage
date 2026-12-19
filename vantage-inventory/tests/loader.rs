@@ -534,6 +534,101 @@ fn an_existing_but_broken_include_under_a_profile_still_fails() {
 }
 
 #[test]
+fn a_missing_include_does_not_hide_another_error_in_the_same_profile() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "api/bad.yaml", "key: [unclosed\n");
+    write(tmp.path(), "api/cyc.yaml", "x: !include cyc.yaml\n");
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "t.yaml", "a: 1\n");
+    let outside_path = format!("{}/t.yaml", outside.path().display());
+
+    let cases = [
+        ("malformed", "b: !include bad.yaml".to_string(), "bad.yaml"),
+        ("tag", "b: !weird x".to_string(), "!weird"),
+        ("cycle", "b: !include cyc.yaml".to_string(), "cycle"),
+        ("escape", format!("b: !include {outside_path}"), "escapes"),
+        (
+            "nested",
+            "b: { c: !include bad.yaml }".to_string(),
+            "bad.yaml",
+        ),
+        ("seq", "b: [ !include bad.yaml ]".to_string(), "bad.yaml"),
+    ];
+    for (name, entry, expected) in cases {
+        for (label, body) in [
+            ("before", format!("{{ {entry}, a: !include gone.yaml }}")),
+            ("after", format!("{{ a: !include gone.yaml, {entry} }}")),
+        ] {
+            write(
+                tmp.path(),
+                "api/p.yaml",
+                &format!("auth:\n  prod: {body}\n"),
+            );
+            let err = soft_error_of(tmp.path(), "api/p.yaml");
+            assert!(err.contains(expected), "{name} {label}: {err}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_include_does_not_hide_an_unreadable_one() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let locked = write(tmp.path(), "api/locked.yaml", "a: 1\n");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    write(
+        tmp.path(),
+        "api/p.yaml",
+        "auth:\n  prod: { a: !include gone.yaml, b: !include locked.yaml }\n",
+    );
+    if std::fs::read(&locked).is_ok() {
+        return;
+    }
+
+    let err = soft_error_of(tmp.path(), "api/p.yaml");
+
+    assert!(
+        err.contains("locked.yaml") && err.contains("cannot read"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_missing_include_beside_an_existing_one_still_marks_the_profile() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "api/ok.yaml", "- k\n");
+    write(
+        tmp.path(),
+        "api/p.yaml",
+        "auth:\n  prod: { a: !include ok.yaml, b: !include gone.yaml, c: !include gone2.yaml }\n",
+    );
+
+    let doc = soft(tmp.path(), "api/p.yaml").unwrap();
+
+    assert_eq!(marker_of(&doc, "prod").0, "gone.yaml");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_include_behind_a_symlinked_directory_is_judged_where_the_os_looks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("api")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), tmp.path().join("api/link")).unwrap();
+    write(
+        tmp.path(),
+        "api/p.yaml",
+        "auth:\n  prod: !include link/../t.yaml\n",
+    );
+
+    let err = soft_error_of(tmp.path(), "api/p.yaml");
+
+    assert!(err.contains("escapes"), "{err}");
+}
+
+#[test]
 fn an_empty_include_under_a_profile_is_not_a_marker() {
     let tmp = tempfile::tempdir().unwrap();
     write(tmp.path(), "api/empty.yaml", "");

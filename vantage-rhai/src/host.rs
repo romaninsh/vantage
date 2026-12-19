@@ -6,6 +6,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use rhai::{AST, Engine, EvalAltResult, FLOAT, INT, Position};
 
 use crate::error::{Result, RhaiError};
+use crate::ip::Ips;
 use crate::limits::Limits;
 use crate::modules::ModuleDir;
 
@@ -127,6 +128,7 @@ impl Host {
         crate::resolver::install(&mut engine);
         crate::modules::install_none(&mut engine);
         remove_core_sleep(&mut engine);
+        Ips.register(&mut engine);
         HostBuilder { limits, engine }
     }
 

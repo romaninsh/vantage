@@ -1,10 +1,11 @@
 use std::net::IpAddr;
 
-use vantage_rhai::rhai::{Dynamic, Scope};
-use vantage_rhai::{Host, Ip, Ips, Limits, to_json};
+use vantage_rhai::rhai::{Dynamic, Engine, Scope};
+use vantage_rhai::{Clock, Dates, Host, Ip, Limits, to_json, ui_host};
 
+/// No vocabulary added: `Ip` must work on a host built the usual way.
 fn host() -> Host {
-    Host::builder(Limits::Ui).vocab(Ips).build()
+    Host::builder(Limits::Ui).build()
 }
 
 fn ip(text: &str, country: Option<&str>) -> Ip {
@@ -118,6 +119,51 @@ fn equality_compares_addresses_and_ignores_the_country() {
     assert!(!run("a == c"));
     assert!(!run("a == ()"));
     assert!(run("a != ()"));
+}
+
+#[test]
+fn an_address_compares_with_text_by_its_parsed_address() {
+    let run = |addr: &str, src: &str| eval::<bool>(ip(addr, Some("GB")), src);
+
+    assert!(run("203.0.113.7", r#"ip == "203.0.113.7""#));
+    assert!(run("203.0.113.7", r#""203.0.113.7" == ip"#));
+    assert!(run("203.0.113.7", r#"ip == "::ffff:203.0.113.7""#));
+    assert!(run("2001:db8::1", r#""2001:DB8:0:0:0:0:0:1" == ip"#));
+    assert!(!run("203.0.113.7", r#"ip == "203.0.113.8""#));
+    assert!(run("203.0.113.7", r#"ip != "203.0.113.8""#));
+    assert!(run("203.0.113.7", r#""203.0.113.8" != ip"#));
+    assert!(!run("203.0.113.7", r#"ip != "203.0.113.7""#));
+    assert!(!run("203.0.113.7", r#"ip == "not an address""#));
+    assert!(run("203.0.113.7", r#"ip != "not an address""#));
+    assert!(!run("203.0.113.7", r#"ip == """#));
+    assert!(run("203.0.113.7", r#"ip in ["10.0.0.1", "203.0.113.7"]"#));
+    assert!(!run("203.0.113.7", r#"ip in ["10.0.0.1", "nope"]"#));
+}
+
+#[test]
+fn a_host_built_with_no_vocabulary_or_only_dates_prints_an_address_as_text() {
+    assert_eq!(
+        text("203.0.113.7", r#"ip + "|" + `${ip}`"#),
+        "203.0.113.7|203.0.113.7"
+    );
+    let shared: String = {
+        let mut scope = Scope::new();
+        scope.push("ip", ip("::ffff:203.0.113.7", None));
+        ui_host()
+            .engine()
+            .eval_with_scope(&mut scope, r#"ip + "|""#)
+            .unwrap()
+    };
+    assert_eq!(shared, "203.0.113.7|");
+
+    let mut engine = Engine::new();
+    Dates::register_with(&mut engine, Clock::system());
+    let mut scope = Scope::new();
+    scope.push("ip", ip("2001:DB8::1", None));
+    let dates_only: String = engine
+        .eval_with_scope(&mut scope, r#"ip + "|" + `${ip}`"#)
+        .unwrap();
+    assert_eq!(dates_only, "2001:db8::1|2001:db8::1");
 }
 
 #[test]

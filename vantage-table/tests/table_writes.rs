@@ -1833,6 +1833,18 @@ fn a_request_stores_its_address_canonically_and_carries_a_country() {
 
     let request = request.with_country("GB");
     assert_eq!(request.country(), Some("GB"));
+    assert_eq!(
+        RequestContext::new(Transport::Rest)
+            .with_country(" gb ")
+            .country(),
+        Some("GB")
+    );
+    assert_eq!(
+        RequestContext::new(Transport::Rest)
+            .with_country("")
+            .country(),
+        None
+    );
 
     let v6: IpAddr = "2001:db8::1".parse().unwrap();
     assert_eq!(RequestContext::new(Transport::Ws).with_ip(v6).ip, Some(v6));

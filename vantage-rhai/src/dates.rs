@@ -15,6 +15,7 @@ use chrono::{
 use rhai::{Dynamic, Engine, EvalAltResult, FuncRegistration, ImmutableString};
 
 use crate::host::Vocab;
+use crate::ip::Ips;
 
 pub use clock::Clock;
 
@@ -35,6 +36,7 @@ impl Vocab for Dates {
 impl Dates {
     /// The vocabulary with `now()` and `today()` reading `clock`.
     pub fn register_with(engine: &mut Engine, clock: Clock) {
+        Ips.register(engine);
         engine.register_type_with_name::<Instant>("DateTime");
         engine.register_fn("to_string", |dt: &mut Instant| dt.to_rfc3339());
         engine.register_fn("to_debug", |dt: &mut Instant| dt.to_rfc3339());

@@ -88,35 +88,33 @@ impl fmt::Display for SoftMissing {
 
 impl std::error::Error for SoftMissing {}
 
-/// `path` made absolute and free of `.` and `..`, with the part that exists
-/// resolved through symlinks, so it equals what `canonicalize` returns once
-/// the file is created.
+/// `path` made absolute and free of `.` and `..`, resolved the way the OS
+/// walks it: each existing component goes through symlinks before the next
+/// `..` applies. Equals what `canonicalize` returns once the file is created.
 fn settle(path: &Path) -> PathBuf {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut clean = PathBuf::new();
+    let mut real = PathBuf::new();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
     for part in absolute.components() {
         match part {
             Component::ParentDir => {
-                clean.pop();
+                if tail.pop().is_none() {
+                    real.pop();
+                }
             }
             Component::CurDir => {}
-            other => clean.push(other),
-        }
-    }
-    let mut tail = Vec::new();
-    let mut head = clean.as_path();
-    loop {
-        if let Ok(real) = head.canonicalize() {
-            return tail.iter().rev().fold(real, |acc, part| acc.join(part));
-        }
-        match (head.parent(), head.file_name()) {
-            (Some(parent), Some(name)) => {
-                tail.push(name);
-                head = parent;
+            Component::Normal(name) if tail.is_empty() => {
+                let next = real.join(name);
+                match next.canonicalize() {
+                    Ok(resolved) => real = resolved,
+                    Err(_) => tail.push(name.to_os_string()),
+                }
             }
-            _ => return clean,
+            Component::Normal(name) => tail.push(name.to_os_string()),
+            other => real.push(other),
         }
     }
+    tail.into_iter().fold(real, |acc, part| acc.join(part))
 }
 
 impl Includer {
@@ -183,17 +181,31 @@ impl Includer {
                 self.include(&rel, base_dir, file, keys)
             }
             Value::Sequence(items) => {
+                let defer = self.is_below_profile(keys);
+                let mut pending = None;
                 let mut out = Vec::with_capacity(items.len());
                 for (at, item) in items.into_iter().enumerate() {
                     keys.push(at.to_string());
                     let item = self.expand_in(item, base_dir, file, keys);
                     keys.pop();
-                    out.push(item?);
+                    match item {
+                        Err(e) if defer && e.is::<SoftMissing>() => {
+                            pending.get_or_insert(e);
+                        }
+                        other => out.push(other?),
+                    }
                 }
-                Ok(Value::Sequence(out))
+                match pending {
+                    Some(missing) => Err(missing),
+                    None => Ok(Value::Sequence(out)),
+                }
             }
             Value::Mapping(map) => {
                 let profiles = self.is_soft_root(keys);
+                // Below a profile a miss waits until every sibling has been
+                // expanded, so it cannot hide a hard error beside it.
+                let defer = self.is_below_profile(keys);
+                let mut pending = None;
                 let mut out = serde_yaml_ng::Mapping::with_capacity(map.len());
                 for (k, v) in map {
                     let name = k.as_str().unwrap_or_default().to_string();
@@ -206,11 +218,18 @@ impl Includer {
                             Some(missing) => missing.marker(),
                             None => return Err(e),
                         },
+                        Err(e) if defer && e.is::<SoftMissing>() => {
+                            pending.get_or_insert(e);
+                            continue;
+                        }
                         other => other?,
                     };
                     out.insert(k, v);
                 }
-                Ok(Value::Mapping(out))
+                match pending {
+                    Some(missing) => Err(missing),
+                    None => Ok(Value::Mapping(out)),
+                }
             }
             scalar => Ok(scalar),
         }

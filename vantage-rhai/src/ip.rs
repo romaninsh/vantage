@@ -10,8 +10,9 @@ use crate::host::Vocab;
 
 type Fallible<T> = Result<T, Box<EvalAltResult>>;
 
-/// An address plus the country reported for it. Text, equality and the stored
-/// form all go by the address alone, in canonical form: dotted IPv4, RFC 5952
+/// An address plus the country reported for it. In scripts, text, equality
+/// (with an `Ip` or with text) and the stored form all go by the address alone;
+/// the Rust `PartialEq` also compares the country. The address is in canonical form: dotted IPv4, RFC 5952
 /// IPv6, and an IPv4-mapped IPv6 address as the IPv4 address it wraps.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ip {
@@ -79,11 +80,18 @@ where
     Some(value & (!T::from(0) << host_bits))
 }
 
+fn same_as_text(ip: &Ip, text: &str) -> bool {
+    text.parse::<IpAddr>()
+        .is_ok_and(|other| other.to_canonical() == ip.addr())
+}
+
 fn out_of_range(bits: i64, what: &str, width: u32) -> Box<EvalAltResult> {
     format!("network({bits}) is out of range: {what} has {width} bits").into()
 }
 
-/// The `Ip` type for scripts; register it on any host with `.vocab(Ips)`.
+/// The `Ip` type for scripts. `Host::builder` and `Dates::register_with`
+/// register it already, so a host never has to remember it; it is public for
+/// an engine built some other way.
 ///
 /// Members: `country` (text or `()`), `is_v4`, `is_v6`, `network(n)`, `==`,
 /// `!=`, and text through `to_string()`, interpolation and `+` with a string
@@ -110,6 +118,21 @@ impl Vocab for Ips {
         engine.register_fn("!=", |_: Ip, _: ()| true);
         engine.register_fn("==", |_: (), _: Ip| false);
         engine.register_fn("!=", |_: (), _: Ip| true);
+        // A script that compared `request.ip` with text before it was an
+        // `Ip` keeps working: the text is read as an address, and text that
+        // is not one is never equal.
+        engine.register_fn("==", |ip: Ip, text: ImmutableString| {
+            same_as_text(&ip, &text)
+        });
+        engine.register_fn("!=", |ip: Ip, text: ImmutableString| {
+            !same_as_text(&ip, &text)
+        });
+        engine.register_fn("==", |text: ImmutableString, ip: Ip| {
+            same_as_text(&ip, &text)
+        });
+        engine.register_fn("!=", |text: ImmutableString, ip: Ip| {
+            !same_as_text(&ip, &text)
+        });
 
         engine.register_fn("+", |ip: Ip, text: ImmutableString| format!("{ip}{text}"));
         engine.register_fn("+", |text: ImmutableString, ip: Ip| format!("{text}{ip}"));
