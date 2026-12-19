@@ -106,6 +106,7 @@ pub struct RequestContext {
     pub headers: IndexMap<String, String>,
     pub cookies: IndexMap<String, String>,
     country: Option<String>,
+    client_headers: Vec<String>,
 }
 
 impl fmt::Debug for RequestContext {
@@ -132,7 +133,29 @@ impl RequestContext {
             headers: IndexMap::new(),
             cookies: IndexMap::new(),
             country: None,
+            client_headers: Vec::new(),
         }
+    }
+
+    /// The header names, beyond [`REQUEST_HEADER_ALLOW_LIST`], the API this
+    /// request reached lets its scripts read (its `client_headers:`). Names are
+    /// trimmed and lower-cased. A script reads a header only if it is on that
+    /// list or this one, whatever [`RequestContext::headers`] holds.
+    pub fn with_client_headers<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.client_headers = names
+            .into_iter()
+            .map(|name| name.as_ref().trim().to_ascii_lowercase())
+            .filter(|name| !name.is_empty())
+            .collect();
+        self
+    }
+
+    pub fn client_headers(&self) -> &[String] {
+        &self.client_headers
     }
 
     /// Stored in canonical form: an IPv4-mapped IPv6 address becomes the IPv4

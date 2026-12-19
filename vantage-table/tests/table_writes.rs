@@ -1850,6 +1850,15 @@ fn a_request_stores_its_address_canonically_and_carries_a_country() {
     assert_eq!(RequestContext::new(Transport::Ws).with_ip(v6).ip, Some(v6));
 }
 
+#[test]
+fn a_request_carries_the_header_names_its_api_lets_scripts_read() {
+    let request = RequestContext::new(Transport::Rest);
+    assert!(request.client_headers().is_empty());
+
+    let request = request.with_client_headers([" X-Region ", "x-tier", ""]);
+    assert_eq!(request.client_headers(), ["x-region", "x-tier"]);
+}
+
 // ---- unavailable sources ----
 // The clock is paused, so the back-off between attempts takes no real time.
 
