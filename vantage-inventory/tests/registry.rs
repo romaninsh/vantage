@@ -5,7 +5,9 @@
 mod note;
 
 use note::{NOTE_README, NoteKind, SettingsKind, write};
-use vantage_inventory::{Change, Inventory, Kind, Missing};
+use vantage_inventory::{
+    Change, Depth, Document, Inventory, Kind, Location, MISSING_INCLUDE_KEY, Missing,
+};
 
 fn notes(root: &std::path::Path) -> Inventory {
     let mut inv = Inventory::new(root).with(NoteKind::flat());
@@ -78,6 +80,73 @@ fn include_change_reloads_dependents() {
     );
     assert_eq!(inv.get::<NoteKind>("a").unwrap().title, "Goodbye");
     assert_eq!(inv.leaf::<NoteKind>("b").unwrap().serial, 1);
+}
+
+struct Apis;
+
+impl Kind for Apis {
+    type Value = serde_yaml_ng::Value;
+
+    fn id(&self) -> &'static str {
+        "api"
+    }
+
+    fn location(&self) -> Location {
+        Location::Folder {
+            name: "api",
+            depth: Depth::Flat,
+        }
+    }
+
+    fn parse(&self, _key: &str, doc: &Document) -> anyhow::Result<Self::Value> {
+        Ok(doc.value.clone())
+    }
+
+    fn schema(&self) -> anyhow::Result<serde_json::Value> {
+        Ok(serde_json::json!({ "type": "object" }))
+    }
+
+    fn soft_include_key(&self) -> Option<&'static str> {
+        Some("auth")
+    }
+}
+
+#[test]
+fn a_kind_with_a_soft_key_loads_past_a_missing_auth_include_and_reloads_when_it_appears() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "api/p.yaml",
+        "auth:\n  local: none\n  prod: { tokens: !include ../private/t.yaml }\n",
+    );
+    let mut inv = Inventory::new(dir.path()).with(Apis);
+    assert!(inv.load().unwrap().is_empty());
+    let marker = &inv.get::<Apis>("p").unwrap()["auth"]["prod"][MISSING_INCLUDE_KEY];
+    assert_eq!(marker["path"], "../private/t.yaml");
+
+    write(dir.path(), "private/t.yaml", "- k\n");
+    let changes = inv.reload_path(&dir.path().join("private/t.yaml")).changes;
+
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        inv.get::<Apis>("p").unwrap()["auth"]["prod"]["tokens"][0],
+        "k"
+    );
+}
+
+#[test]
+fn a_kind_without_a_soft_key_still_fails_on_a_missing_include() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "note/a.yaml",
+        "title: !include ../private/t.txt\n",
+    );
+    let mut inv = Inventory::new(dir.path()).with(NoteKind::flat());
+
+    let failures = inv.load().unwrap();
+
+    assert_eq!(failures.len(), 1);
 }
 
 #[test]

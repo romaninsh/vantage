@@ -7,19 +7,29 @@
 //! - `.yaml` / `.yml` / `.json` are spliced as data; anything else is one string.
 //! - A file included twice is read once; a cycle is an error listing the chain.
 //! - Every resolved path is recorded so a watcher can reload dependents.
+//! - A document loaded with a soft key tolerates a not-found include below a
+//!   profile of that top-level key: the profile's whole value becomes a
+//!   [`MISSING_INCLUDE_KEY`] marker and the missing path is recorded. Every
+//!   other failure, and every other place, stays an error.
 //!
 //! YAML merge keys (`<<:`) are not applied, so `!include` cannot be combined
 //! with them.
 
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
-use serde_yaml_ng::Value;
+use anyhow::{Context, Result, anyhow, bail};
+use serde_yaml_ng::{Mapping, Value};
 
 const INCLUDE_TAG: &str = "!include";
+
+/// The key of the mapping that stands in for a profile whose `!include` file
+/// is missing: `{ "$missing_include": { path, looked_at } }`.
+pub const MISSING_INCLUDE_KEY: &str = "$missing_include";
 
 /// A parsed, tag-free document, the files it pulled in through `!include`,
 /// and a hash over its bytes plus every include's.
@@ -37,6 +47,76 @@ pub(crate) struct Includer {
     /// Canonical paths being expanded, outermost first; a repeat is a cycle.
     stack: Vec<PathBuf>,
     hasher: DefaultHasher,
+    /// The top-level key whose profiles survive a missing include.
+    soft_key: Option<String>,
+}
+
+/// A not-found include below a profile of the soft key. It is an error until
+/// the profile's mapping entry catches it and stores [`SoftMissing::marker`].
+#[derive(Debug)]
+struct SoftMissing {
+    from: PathBuf,
+    rel: String,
+    looked_at: PathBuf,
+}
+
+impl SoftMissing {
+    fn marker(&self) -> Value {
+        let mut inner = Mapping::new();
+        inner.insert("path".into(), Value::String(self.rel.clone()));
+        inner.insert(
+            "looked_at".into(),
+            Value::String(self.looked_at.display().to_string()),
+        );
+        let mut outer = Mapping::new();
+        outer.insert(MISSING_INCLUDE_KEY.into(), Value::Mapping(inner));
+        Value::Mapping(outer)
+    }
+}
+
+impl fmt::Display for SoftMissing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}: include `{}` not found (looked at {})",
+            self.from.display(),
+            self.rel,
+            self.looked_at.display()
+        )
+    }
+}
+
+impl std::error::Error for SoftMissing {}
+
+/// `path` made absolute and free of `.` and `..`, with the part that exists
+/// resolved through symlinks, so it equals what `canonicalize` returns once
+/// the file is created.
+fn settle(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut clean = PathBuf::new();
+    for part in absolute.components() {
+        match part {
+            Component::ParentDir => {
+                clean.pop();
+            }
+            Component::CurDir => {}
+            other => clean.push(other),
+        }
+    }
+    let mut tail = Vec::new();
+    let mut head = clean.as_path();
+    loop {
+        if let Ok(real) = head.canonicalize() {
+            return tail.iter().rev().fold(real, |acc, part| acc.join(part));
+        }
+        match (head.parent(), head.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name);
+                head = parent;
+            }
+            _ => return clean,
+        }
+    }
 }
 
 impl Includer {
@@ -50,7 +130,13 @@ impl Includer {
             includes: Vec::new(),
             stack: Vec::new(),
             hasher: DefaultHasher::new(),
+            soft_key: None,
         })
+    }
+
+    pub(crate) fn soft_below(mut self, key: &str) -> Self {
+        self.soft_key = Some(key.to_string());
+        self
     }
 
     pub(crate) fn hash_bytes(&mut self, bytes: &[u8]) {
@@ -68,10 +154,16 @@ impl Includer {
     /// `file` need not exist on disk; only its directory is used.
     pub(crate) fn expand(&mut self, value: Value, file: &Path) -> Result<Value> {
         let base_dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
-        self.expand_in(value, &base_dir, file)
+        self.expand_in(value, &base_dir, file, &mut Vec::new())
     }
 
-    fn expand_in(&mut self, value: Value, base_dir: &Path, file: &Path) -> Result<Value> {
+    fn expand_in(
+        &mut self,
+        value: Value,
+        base_dir: &Path,
+        file: &Path,
+        keys: &mut Vec<String>,
+    ) -> Result<Value> {
         match value {
             Value::Tagged(tagged) => {
                 if tagged.tag != INCLUDE_TAG {
@@ -88,18 +180,34 @@ impl Includer {
                         describe(&tagged.value)
                     );
                 };
-                self.include(&rel, base_dir, file)
+                self.include(&rel, base_dir, file, keys)
             }
-            Value::Sequence(items) => items
-                .into_iter()
-                .map(|v| self.expand_in(v, base_dir, file))
-                .collect::<Result<Vec<_>>>()
-                .map(Value::Sequence),
+            Value::Sequence(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for (at, item) in items.into_iter().enumerate() {
+                    keys.push(at.to_string());
+                    let item = self.expand_in(item, base_dir, file, keys);
+                    keys.pop();
+                    out.push(item?);
+                }
+                Ok(Value::Sequence(out))
+            }
             Value::Mapping(map) => {
+                let profiles = self.is_soft_root(keys);
                 let mut out = serde_yaml_ng::Mapping::with_capacity(map.len());
                 for (k, v) in map {
-                    let k = self.expand_in(k, base_dir, file)?;
-                    let v = self.expand_in(v, base_dir, file)?;
+                    let name = k.as_str().unwrap_or_default().to_string();
+                    let k = self.expand_in(k, base_dir, file, keys)?;
+                    keys.push(name);
+                    let v = self.expand_in(v, base_dir, file, keys);
+                    keys.pop();
+                    let v = match v {
+                        Err(e) if profiles => match e.downcast_ref::<SoftMissing>() {
+                            Some(missing) => missing.marker(),
+                            None => return Err(e),
+                        },
+                        other => other?,
+                    };
                     out.insert(k, v);
                 }
                 Ok(Value::Mapping(out))
@@ -108,15 +216,59 @@ impl Includer {
         }
     }
 
-    fn include(&mut self, rel: &str, base_dir: &Path, from: &Path) -> Result<Value> {
-        let joined = base_dir.join(rel);
-        let path = joined.canonicalize().with_context(|| {
-            format!(
-                "{}: include `{rel}` not found (looked at {})",
+    /// The mapping whose entries are the profiles: the document's own soft key.
+    fn is_soft_root(&self, keys: &[String]) -> bool {
+        matches!((&self.soft_key, keys), (Some(soft), [first]) if soft == first)
+    }
+
+    /// Below a profile of the soft key.
+    fn is_below_profile(&self, keys: &[String]) -> bool {
+        matches!((&self.soft_key, keys), (Some(soft), [first, _, ..]) if soft == first)
+    }
+
+    fn missing(&mut self, rel: &str, from: &Path, joined: &Path) -> anyhow::Error {
+        let looked_at = settle(joined);
+        if !looked_at.starts_with(&self.root) {
+            return anyhow!(
+                "{}: include `{rel}` escapes the project ({} is outside {})",
                 from.display(),
-                joined.display()
-            )
-        })?;
+                looked_at.display(),
+                self.root.display()
+            );
+        }
+        if !self.includes.contains(&looked_at) {
+            self.includes.push(looked_at.clone());
+        }
+        anyhow::Error::new(SoftMissing {
+            from: from.to_path_buf(),
+            rel: rel.to_string(),
+            looked_at,
+        })
+    }
+
+    fn include(
+        &mut self,
+        rel: &str,
+        base_dir: &Path,
+        from: &Path,
+        keys: &mut Vec<String>,
+    ) -> Result<Value> {
+        let joined = base_dir.join(rel);
+        let path = match joined.canonicalize() {
+            Ok(path) => path,
+            Err(e) if e.kind() == ErrorKind::NotFound && self.is_below_profile(keys) => {
+                return Err(self.missing(rel, from, &joined));
+            }
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!(
+                        "{}: include `{rel}` not found (looked at {})",
+                        from.display(),
+                        joined.display()
+                    )
+                });
+            }
+        };
         if !path.starts_with(&self.root) {
             bail!(
                 "{}: include `{rel}` escapes the project ({} is outside {})",
@@ -155,7 +307,7 @@ impl Includer {
                 .with_context(|| format!("parsing include {}", path.display()))?;
             self.stack.push(path.clone());
             let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
-            let expanded = self.expand_in(raw, &base, &path);
+            let expanded = self.expand_in(raw, &base, &path, keys);
             self.stack.pop();
             expanded?
         } else {

@@ -7,8 +7,8 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use vantage_inventory::{
-    Document, load_document, load_yaml_validated, parse_document, parse_yaml_validated,
-    schema_for_type, validate_into,
+    Document, MISSING_INCLUDE_KEY, load_document, load_document_soft, load_yaml_validated,
+    parse_document, parse_yaml_validated, schema_for_type, validate_into,
 };
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -369,4 +369,228 @@ fn a_validation_failure_from_a_file_names_the_file() {
     let text = format!("{err:#}");
     assert!(text.contains("a.yaml"), "{text}");
     assert!(text.contains("extra"), "{text}");
+}
+
+fn soft(root: &Path, rel: &str) -> anyhow::Result<Document> {
+    load_document_soft(&root.join(rel), root, "auth")
+}
+
+fn soft_error_of(root: &Path, rel: &str) -> String {
+    format!("{:#}", soft(root, rel).unwrap_err())
+}
+
+fn marker_of(doc: &Document, profile: &str) -> (String, String) {
+    let m = &doc.value["auth"][profile][MISSING_INCLUDE_KEY];
+    let text = |key: &str| m[key].as_str().unwrap_or_default().to_string();
+    (text("path"), text("looked_at"))
+}
+
+#[test]
+fn a_missing_include_under_an_auth_profile_becomes_a_marker_for_that_profile_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "api/p.yaml",
+        "auth:\n  local: none\n  prod: { tokens: !include ../private/t.yaml }\n",
+    );
+    let root = tmp.path().canonicalize().unwrap();
+
+    let doc = soft(tmp.path(), "api/p.yaml").unwrap();
+
+    assert_eq!(doc.value["auth"]["local"], str_value("none"));
+    let (path, looked_at) = marker_of(&doc, "prod");
+    assert_eq!(path, "../private/t.yaml");
+    assert_eq!(looked_at, root.join("private/t.yaml").display().to_string());
+    assert!(doc.value["auth"]["prod"]["tokens"].is_null());
+    assert!(doc.includes.contains(&root.join("private/t.yaml")));
+}
+
+#[test]
+fn a_profile_whose_whole_value_is_a_missing_include_becomes_a_marker() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "api/p.yaml",
+        "auth:\n  local: none\n  prod: !include gone.yaml\n",
+    );
+
+    let doc = soft(tmp.path(), "api/p.yaml").unwrap();
+
+    assert_eq!(marker_of(&doc, "prod").0, "gone.yaml");
+}
+
+#[test]
+fn an_include_nested_deeper_under_a_profile_marks_the_profile() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "api/p.yaml",
+        "auth:\n  prod: { secret: { table: k, fields: !include gone.yaml } }\n",
+    );
+
+    let doc = soft(tmp.path(), "api/p.yaml").unwrap();
+
+    assert_eq!(marker_of(&doc, "prod").0, "gone.yaml");
+    assert!(doc.value["auth"]["prod"]["secret"].is_null());
+}
+
+#[test]
+fn a_missing_include_inside_an_included_file_under_a_profile_marks_the_profile() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "api/tokens.yaml", "list: !include gone.yaml\n");
+    write(
+        tmp.path(),
+        "api/p.yaml",
+        "auth:\n  prod: { tokens: !include tokens.yaml }\n",
+    );
+
+    let doc = soft(tmp.path(), "api/p.yaml").unwrap();
+
+    assert_eq!(marker_of(&doc, "prod").0, "gone.yaml");
+}
+
+#[test]
+fn a_missing_include_anywhere_else_still_fails_the_document() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "api/routes.yaml",
+        "auth: { local: none }\nroutes: !include gone.yaml\n",
+    );
+    write(
+        tmp.path(),
+        "api/nested.yaml",
+        "routes:\n  r:\n    auth:\n      prod: !include gone.yaml\n",
+    );
+    write(
+        tmp.path(),
+        "api/param.yaml",
+        "actions:\n  a:\n    params: { auth: !include gone.yaml }\n",
+    );
+    write(tmp.path(), "api/whole.yaml", "auth: !include gone.yaml\n");
+    write(tmp.path(), "api/seq.yaml", "auth: [ !include gone.yaml ]\n");
+
+    for file in ["routes", "nested", "param", "whole", "seq"] {
+        let err = soft_error_of(tmp.path(), &format!("api/{file}.yaml"));
+        assert!(
+            err.contains("gone.yaml") && err.contains("not found"),
+            "{file}: {err}"
+        );
+    }
+}
+
+#[test]
+fn without_a_soft_key_a_missing_auth_include_fails_as_before() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "api/p.yaml",
+        "auth:\n  prod: { tokens: !include gone.yaml }\n",
+    );
+
+    let err = error_of(tmp.path(), "api/p.yaml");
+
+    assert!(
+        err.contains("gone.yaml") && err.contains("not found"),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_existing_but_broken_include_under_a_profile_still_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "api/bad.yaml", "key: [unclosed\n");
+    write(
+        tmp.path(),
+        "api/p.yaml",
+        "auth:\n  prod: { tokens: !include bad.yaml }\n",
+    );
+    write(tmp.path(), "api/cyc.yaml", "x: !include cyc.yaml\n");
+    write(
+        tmp.path(),
+        "api/q.yaml",
+        "auth:\n  prod: !include cyc.yaml\n",
+    );
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "t.yaml", "a: 1\n");
+    write(
+        tmp.path(),
+        "api/r.yaml",
+        &format!(
+            "auth:\n  prod: !include {}/t.yaml\n",
+            outside.path().display()
+        ),
+    );
+    write(
+        tmp.path(),
+        "api/s.yaml",
+        "auth:\n  prod: !include ../../escape/gone.yaml\n",
+    );
+
+    assert!(soft_error_of(tmp.path(), "api/p.yaml").contains("bad.yaml"));
+    assert!(soft_error_of(tmp.path(), "api/q.yaml").contains("cycle"));
+    assert!(soft_error_of(tmp.path(), "api/r.yaml").contains("escapes"));
+    assert!(soft_error_of(tmp.path(), "api/s.yaml").contains("escapes"));
+}
+
+#[test]
+fn an_empty_include_under_a_profile_is_not_a_marker() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "api/empty.yaml", "");
+    write(
+        tmp.path(),
+        "api/p.yaml",
+        "auth:\n  prod: { tokens: !include empty.yaml }\n",
+    );
+
+    let doc = soft(tmp.path(), "api/p.yaml").unwrap();
+
+    assert!(doc.value["auth"]["prod"][MISSING_INCLUDE_KEY].is_null());
+    assert!(doc.value["auth"]["prod"]["tokens"].is_null());
+    assert_eq!(doc.includes.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_include_under_a_profile_still_fails() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let locked = write(tmp.path(), "api/locked.yaml", "a: 1\n");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    write(
+        tmp.path(),
+        "api/p.yaml",
+        "auth:\n  prod: { tokens: !include locked.yaml }\n",
+    );
+    if std::fs::read(&locked).is_ok() {
+        return;
+    }
+
+    let err = soft_error_of(tmp.path(), "api/p.yaml");
+
+    assert!(
+        err.contains("locked.yaml") && err.contains("cannot read"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_missing_include_is_recorded_so_creating_the_file_reloads_the_document() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "api/p.yaml",
+        "auth:\n  prod: { tokens: !include ../private/t.yaml }\n",
+    );
+    let recorded = tmp.path().canonicalize().unwrap().join("private/t.yaml");
+    let first = soft(tmp.path(), "api/p.yaml").unwrap();
+
+    write(tmp.path(), "private/t.yaml", "- k\n");
+    let second = soft(tmp.path(), "api/p.yaml").unwrap();
+
+    assert_ne!(first.hash, second.hash);
+    assert_eq!(second.value["auth"]["prod"]["tokens"][0], str_value("k"));
+    assert_eq!(first.includes, vec![recorded.clone()]);
+    assert_eq!(second.includes, vec![recorded]);
 }
