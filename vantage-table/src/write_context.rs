@@ -137,10 +137,13 @@ impl RequestContext {
         }
     }
 
+    /// Set by `Backend::inbound`.
+    ///
     /// The header names, beyond [`REQUEST_HEADER_ALLOW_LIST`], the API this
     /// request reached lets its scripts read (its `client_headers:`). Names are
     /// trimmed and lower-cased. A script reads a header only if it is on that
     /// list or this one, whatever [`RequestContext::headers`] holds.
+    #[doc(hidden)]
     pub fn with_client_headers<I, S>(mut self, names: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -154,6 +157,8 @@ impl RequestContext {
         self
     }
 
+    /// Glue for `Backend::inbound`.
+    #[doc(hidden)]
     pub fn client_headers(&self) -> &[String] {
         &self.client_headers
     }
@@ -165,8 +170,11 @@ impl RequestContext {
         self
     }
 
+    /// Set by `Backend::inbound`.
+    ///
     /// The country the host's trusted proxy reported for [`RequestContext::ip`],
     /// trimmed and upper-cased; an empty one is no country.
+    #[doc(hidden)]
     pub fn with_country(mut self, country: impl Into<String>) -> Self {
         let country: String = country.into();
         let country = country.trim().to_ascii_uppercase();
