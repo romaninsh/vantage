@@ -207,6 +207,3 @@ where
     let doc = parse_document(content, Path::new("inline.yaml"), Path::new("."))?;
     validate_into(&doc)
 }
-
-#[cfg(test)]
-mod soft_tests;

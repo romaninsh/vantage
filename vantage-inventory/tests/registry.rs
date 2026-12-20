@@ -1,11 +1,14 @@
 //! Loading a project folder through the registry: walk, keys, cross-reference
 //! validation, include dependents, deletes, root files and schema emission.
 
+#[path = "support/apis.rs"]
+mod apis;
 #[path = "support/note.rs"]
 mod note;
 
+use apis::Apis;
 use note::{NOTE_README, NoteKind, SettingsKind, write};
-use vantage_inventory::{Change, Depth, Document, Inventory, Kind, Location, Missing};
+use vantage_inventory::{Change, Inventory, Kind, Missing};
 
 fn notes(root: &std::path::Path) -> Inventory {
     let mut inv = Inventory::new(root).with(NoteKind::flat());
@@ -80,35 +83,6 @@ fn include_change_reloads_dependents() {
     assert_eq!(inv.leaf::<NoteKind>("b").unwrap().serial, 1);
 }
 
-struct Apis;
-
-impl Kind for Apis {
-    type Value = serde_yaml_ng::Value;
-
-    fn id(&self) -> &'static str {
-        "api"
-    }
-
-    fn location(&self) -> Location {
-        Location::Folder {
-            name: "api",
-            depth: Depth::Flat,
-        }
-    }
-
-    fn parse(&self, _key: &str, doc: &Document) -> anyhow::Result<Self::Value> {
-        Ok(doc.value.clone())
-    }
-
-    fn schema(&self) -> anyhow::Result<serde_json::Value> {
-        Ok(serde_json::json!({ "type": "object" }))
-    }
-
-    fn soft_include_key(&self) -> Option<&'static str> {
-        Some("auth")
-    }
-}
-
 #[test]
 fn a_kind_with_a_soft_key_loads_past_a_missing_auth_include_and_reloads_when_it_appears() {
     let dir = tempfile::tempdir().unwrap();
@@ -117,19 +91,22 @@ fn a_kind_with_a_soft_key_loads_past_a_missing_auth_include_and_reloads_when_it_
         "api/p.yaml",
         "auth:\n  local: none\n  prod: { tokens: !include ../private/t.yaml }\n",
     );
-    let mut inv = Inventory::new(dir.path()).with(Apis);
+    let recorded = dir.path().canonicalize().unwrap().join("private/t.yaml");
+    let mut inv = Inventory::new(dir.path()).with(Apis::soft());
     assert!(inv.load().unwrap().is_empty());
-    let marker = &inv.get::<Apis>("p").unwrap()["auth"]["prod"]["$missing_include"];
+    let first = inv.leaf::<Apis>("p").unwrap();
+    let marker = &first.value.as_ref().unwrap()["auth"]["prod"]["$missing_include"];
     assert_eq!(marker["path"], "../private/t.yaml");
+    assert_eq!(first.includes, std::slice::from_ref(&recorded));
 
     write(dir.path(), "private/t.yaml", "- k\n");
     let changes = inv.reload_path(&dir.path().join("private/t.yaml")).changes;
 
     assert_eq!(changes.len(), 1);
-    assert_eq!(
-        inv.get::<Apis>("p").unwrap()["auth"]["prod"]["tokens"][0],
-        "k"
-    );
+    let second = inv.leaf::<Apis>("p").unwrap();
+    assert_eq!(second.value.unwrap()["auth"]["prod"]["tokens"][0], "k");
+    assert_ne!(first.hash, second.hash);
+    assert_eq!(second.includes, [recorded]);
 }
 
 #[test]
@@ -140,11 +117,22 @@ fn a_kind_without_a_soft_key_still_fails_on_a_missing_include() {
         "note/a.yaml",
         "title: !include ../private/t.txt\n",
     );
-    let mut inv = Inventory::new(dir.path()).with(NoteKind::flat());
+    write(
+        dir.path(),
+        "api/p.yaml",
+        "auth:\n  prod: { tokens: !include gone.yaml }\n",
+    );
+    let mut inv = Inventory::new(dir.path())
+        .with(NoteKind::flat())
+        .with(Apis::hard());
 
     let failures = inv.load().unwrap();
 
-    assert_eq!(failures.len(), 1);
+    assert_eq!(failures.len(), 2);
+    for (failure, missing) in failures.iter().zip(["t.txt", "gone.yaml"]) {
+        let err = format!("{:#}", failure.error);
+        assert!(err.contains(missing) && err.contains("not found"), "{err}");
+    }
 }
 
 #[test]
