@@ -43,6 +43,9 @@ pub struct SpyTable {
     pub fail_batches: AtomicBool,
     /// Ids whose single-row inserts fail without writing.
     pub fail_ids: Mutex<Vec<String>>,
+    /// When set, the next `get_value` of this id misses and the row lands
+    /// right after, without an event: a page load racing the read.
+    pub land_after_miss: Mutex<Option<(String, Rec)>>,
 }
 
 impl SpyTable {
@@ -65,7 +68,18 @@ impl CacheTable for SpyTable {
         self.inner.list_values().await
     }
     async fn get_value(&self, id: &str) -> Result<Option<Rec>> {
-        self.inner.get_value(id).await
+        let landing = {
+            let mut armed = self.land_after_miss.lock().unwrap();
+            match armed.as_ref() {
+                Some((armed_id, _)) if armed_id == id => armed.take(),
+                _ => None,
+            }
+        };
+        let found = self.inner.get_value(id).await;
+        if let Some((id, row)) = landing {
+            self.inner.insert_value(&id, &row).await?;
+        }
+        found
     }
     async fn insert_value(&self, id: &str, record: &Rec) -> Result<()> {
         self.check_insert(id)?;

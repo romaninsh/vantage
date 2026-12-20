@@ -97,6 +97,15 @@ impl RecordSceneryBuilder {
             state.open_on(record, status);
         } else if may_fetch && dio.cache.get_value(&state.id).await?.is_none() {
             dio.lens.runtime.spawn(fetch_on_miss(dio.clone(), state));
+        } else if let Some((row, cached)) = match may_fetch {
+            // The row landed since the read above missed it: a page load
+            // writes without an event, so nothing would show it later.
+            true => state.read(&dio).await?,
+            false => None,
+        } {
+            state.fetching.store(false, Ordering::SeqCst);
+            let (record, status) = shown(row, cached);
+            state.open_on(record, status);
         } else {
             state.fetching.store(false, Ordering::SeqCst);
             state.open_on(None, RecordStatus::NotFound);
