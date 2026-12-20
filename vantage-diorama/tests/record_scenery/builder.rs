@@ -10,6 +10,7 @@ use vantage_diorama::{Cache, ChangeEvent, Dio, Lens, RecordStatus};
 use vantage_vista::mocks::MockShell;
 use vantage_vista::{FilterOp, Vista, VistaCapabilities};
 
+use crate::support::spy_cache::{SpyCache, SpyTable};
 use crate::support::{
     augmented_dio, cond, eventually, fixed_augmentation, meta, quick_lens, record, size_detail,
     text,
@@ -94,6 +95,29 @@ async fn load_on_miss_never_caches_a_row_outside_the_dio() -> Result<()> {
     // itself must hold nothing either.
     #[cfg(feature = "diagnostics")]
     assert_eq!(dio.diagnostics().await?.cache_rows, 0, "nothing cached");
+    Ok(())
+}
+
+/// A row that lands in the cache just after the open's read missed it (a
+/// page load writes without an event) opens shown, not `NotFound`.
+#[tokio::test]
+async fn load_on_miss_shows_a_row_that_lands_during_the_open() -> Result<()> {
+    let shell = team_shell();
+    let table = Arc::new(SpyTable::default());
+    let lens = Lens::builder()
+        .cache(Cache::backend(Arc::new(SpyCache(table.clone()))))
+        .build()?;
+    let dio = lens.dio(Vista::new("items", shell.clone())).build().await?;
+    *table.land_after_miss.lock().unwrap() = Some((
+        "a".into(),
+        record(&[("id", "a"), ("name", "alpha"), ("team", "red")]),
+    ));
+
+    let scenery = dio.record_scenery("a").load_on_miss().open().await?;
+    assert_eq!(scenery.status(), RecordStatus::Fresh);
+    let row = scenery.record().expect("the row that landed");
+    assert_eq!(row.record.get("name"), Some(&text("alpha")));
+    assert_eq!(shell.calls().get, 0, "the cache had it: no fetch");
     Ok(())
 }
 
