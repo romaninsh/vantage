@@ -2,7 +2,7 @@
 
 ## 1.7.0 — 2026-12-19
 
-- `Ip`: a client address for scripts. It prints in canonical form (dotted IPv4, RFC 5952 IPv6, an IPv4-mapped address as the IPv4 one), carries an optional country, and offers `country`, `is_v4`, `is_v6`, `network(n)` (an error beyond the address length), `==` / `!=` on the address alone (also against text, read as an address, so `ip == "203.0.113.7"` and `ip in [..]` keep working), and `+` with text on either side. `to_json` writes it as its canonical text. Every `Host::builder` engine and `Dates::register_with` have the type.
+- New `Ip` type for scripts, a client address. It prints in canonical form: dotted IPv4, RFC 5952 IPv6, and an IPv4-mapped address as the IPv4 one. It carries an optional country and has `country`, `is_v4`, `is_v6` and `network(n)`, which is an error outside the address length. `==` and `!=` compare the address alone. They also accept text, read as an address, so `ip == "203.0.113.7"` and `ip in [..]` keep working. `+` joins an `Ip` and text, on either side, and `to_json` writes it as its canonical text. Every `Host::builder` engine and `Dates::register_with` register the type.
 
 ## 1.6.3 — 2026-12-08
 

@@ -2,7 +2,7 @@
 
 ## 0.5.0 — 2026-12-19
 
-- Breaking: `Do::Action` gains `request: Option<RequestFacts>`, written `do: { action: …, request: { ip, country, headers, cookies } }`, every key optional. A host gives the action's body those facts as `request`, as if a client sent them; without it the body sees an internal request.
+- Breaking: `Do::Action` gains a field `request: Option<Box<RequestFacts>>`, so an exhaustive match or a struct literal must handle it (`request: None` keeps the old behaviour). In a scenario it is written `do: { action: …, request: { ip, country, headers, cookies } }`, every key optional and no other key allowed. A host gives the action's body those facts as `request`, as if a client sent them. Without it, the body sees an internal request. `RequestFacts` is exported from the crate root.
 
 ## 0.4.0 — 2026-12-06
 

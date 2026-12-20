@@ -2,7 +2,7 @@
 
 ## 0.1.5 — 2026-12-19
 
-- A kind can name a top-level key (`Kind::soft_include_key`) whose profiles survive a missing `!include`: the profile's value becomes a `{ "$missing_include": { path, looked_at } }` marker, the missing path is recorded so creating the file reloads the document, and every other include failure (unreadable, malformed, cycle, outside the project) still fails the document.
+- A `Kind` can name a top-level key with `Kind::soft_include_key`. A profile under that key survives a missing `!include`: its value becomes a `{ "$missing_include": { path, looked_at } }` marker, and the missing path is recorded, so creating the file reloads the document. Every other include failure (unreadable, malformed, cycle, outside the project) still fails the document. Without the override, every missing include stays an error.
 
 ## 0.1.4 — 2026-11-17
 
