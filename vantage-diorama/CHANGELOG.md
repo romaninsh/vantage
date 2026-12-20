@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.2 — 2026-12-20
+
+- Fix: a record view opened by id with `load_on_miss` no longer stays blank when its row reaches the cache while it opens. A page load writes rows without an event, so a row that landed between the open's two cache checks left the view `NotFound` for good. The open now reads that row and shows it. A cached row outside the Dio's conditions still opens `NotFound`.
+
 ## 2.3.1 — 2026-12-17
 
 - Fix: views opening together on one table open in linear time. Each view attaching to shared rows re-pulled the block of every view already on them, and registering a view walked every live view, so 8000 views took 4.2 s to open and 40,000 (a server's listeners connecting at once) timed out. A view attaching now re-pulls only its own block, and the live-view list is pruned only when it fills up. 8000 views open in 0.14 s.
