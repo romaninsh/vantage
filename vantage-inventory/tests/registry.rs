@@ -106,7 +106,15 @@ fn a_kind_with_a_soft_key_loads_past_a_missing_auth_include_and_reloads_when_it_
     let second = inv.leaf::<Apis>("p").unwrap();
     assert_eq!(second.value.unwrap()["auth"]["prod"]["tokens"][0], "k");
     assert_ne!(first.hash, second.hash);
-    assert_eq!(second.includes, [recorded]);
+    assert_eq!(second.includes, std::slice::from_ref(&recorded));
+
+    // Broken, then gone again: the soft load clears the report.
+    write(dir.path(), "private/t.yaml", "[unclosed\n");
+    inv.reload_path(&recorded);
+    assert!(!inv.errors_for("api", "p").is_empty());
+    std::fs::remove_file(&recorded).unwrap();
+    inv.reload_path(&recorded);
+    assert!(inv.errors_for("api", "p").is_empty());
 }
 
 #[test]

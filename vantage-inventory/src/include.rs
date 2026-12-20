@@ -271,6 +271,9 @@ impl Includer {
         if !self.includes.contains(&looked_at) {
             self.includes.push(looked_at.clone());
         }
+        // Without this a document whose only include is missing hashes like
+        // its root's raw bytes, which is what a failed reload stores.
+        looked_at.hash(&mut self.hasher);
         anyhow::Error::new(SoftMissing {
             from: from.to_path_buf(),
             rel: rel.to_string(),
