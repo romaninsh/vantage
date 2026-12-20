@@ -151,7 +151,7 @@ pub enum Do {
         action: String,
         args: Option<Value>,
         record: Option<String>,
-        request: Option<RequestFacts>,
+        request: Option<Box<RequestFacts>>,
     },
     /// A Rhai block that runs as an action body would.
     Script(String),
@@ -207,7 +207,7 @@ impl TryFrom<Value> for Do {
                     action: raw.action,
                     args: raw.args,
                     record: raw.record,
-                    request: raw.request,
+                    request: raw.request.map(Box::new),
                 })
             }
             other => Err(error!(
