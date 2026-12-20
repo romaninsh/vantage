@@ -102,8 +102,8 @@ pub trait Kind: Send + Sync + 'static {
         Missing::Absent
     }
     /// A top-level key whose profiles may `!include` a file that is not
-    /// there: see [`load_document_soft`](crate::load_document_soft). `None`
-    /// keeps every missing include an error.
+    /// there: the profile's value becomes a `$missing_include` marker and the
+    /// missing path is recorded. `None` keeps every missing include an error.
     fn soft_include_key(&self) -> Option<&'static str> {
         None
     }

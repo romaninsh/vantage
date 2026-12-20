@@ -55,10 +55,10 @@ pub fn load_document(path: &Path, root: &Path) -> Result<Document> {
 /// [`load_document`] for a kind that keeps some secrets in files an author
 /// may leave out of git. A not-found `!include` below a profile of the
 /// top-level `soft_key` (`auth.<profile>`) does not fail the document: the
-/// profile's value becomes a [`MISSING_INCLUDE_KEY`](crate::MISSING_INCLUDE_KEY)
-/// marker and the missing path is listed in [`Document::includes`], so
-/// creating the file reloads the document. Any other failure still fails.
-pub fn load_document_soft(path: &Path, root: &Path, soft_key: &str) -> Result<Document> {
+/// profile's value becomes a `$missing_include` marker and the missing path
+/// is listed in [`Document::includes`], so creating the file reloads the
+/// document. Any other failure still fails.
+pub(crate) fn load_document_soft(path: &Path, root: &Path, soft_key: &str) -> Result<Document> {
     load(path, root, Some(soft_key))
 }
 
@@ -207,3 +207,6 @@ where
     let doc = parse_document(content, Path::new("inline.yaml"), Path::new("."))?;
     validate_into(&doc)
 }
+
+#[cfg(test)]
+mod soft_tests;

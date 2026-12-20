@@ -5,9 +5,7 @@
 mod note;
 
 use note::{NOTE_README, NoteKind, SettingsKind, write};
-use vantage_inventory::{
-    Change, Depth, Document, Inventory, Kind, Location, MISSING_INCLUDE_KEY, Missing,
-};
+use vantage_inventory::{Change, Depth, Document, Inventory, Kind, Location, Missing};
 
 fn notes(root: &std::path::Path) -> Inventory {
     let mut inv = Inventory::new(root).with(NoteKind::flat());
@@ -121,7 +119,7 @@ fn a_kind_with_a_soft_key_loads_past_a_missing_auth_include_and_reloads_when_it_
     );
     let mut inv = Inventory::new(dir.path()).with(Apis);
     assert!(inv.load().unwrap().is_empty());
-    let marker = &inv.get::<Apis>("p").unwrap()["auth"]["prod"][MISSING_INCLUDE_KEY];
+    let marker = &inv.get::<Apis>("p").unwrap()["auth"]["prod"]["$missing_include"];
     assert_eq!(marker["path"], "../private/t.yaml");
 
     write(dir.path(), "private/t.yaml", "- k\n");

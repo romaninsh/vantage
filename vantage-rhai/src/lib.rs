@@ -39,7 +39,7 @@ pub use compiled::{Compiled, Env, Slot};
 pub use dates::{Clock, Dates};
 pub use error::{Located, Result, RhaiError};
 pub use host::{AST_CACHE_BOUND, Host, HostBuilder, Mode, Vocab, background_host, ui_host};
-pub use ip::{Ip, Ips};
+pub use ip::Ip;
 pub use json::{from_json, to_json};
 pub use limits::{BACKGROUND_MAX_OPERATIONS, Limits, UI_MAX_OPERATIONS};
 pub use modules::ModuleDir;

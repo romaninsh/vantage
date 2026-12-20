@@ -89,14 +89,13 @@ fn out_of_range(bits: i64, what: &str, width: u32) -> Box<EvalAltResult> {
     format!("network({bits}) is out of range: {what} has {width} bits").into()
 }
 
-/// The `Ip` type for scripts. `Host::builder` and `Dates::register_with`
-/// register it already, so a host never has to remember it; it is public for
-/// an engine built some other way.
+/// The `Ip` type for scripts, registered by `Host::builder` and
+/// `Dates::register_with`.
 ///
 /// Members: `country` (text or `()`), `is_v4`, `is_v6`, `network(n)`, `==`,
 /// `!=`, and text through `to_string()`, interpolation and `+` with a string
 /// on either side.
-pub struct Ips;
+pub(crate) struct Ips;
 
 impl Vocab for Ips {
     fn register(&self, engine: &mut Engine) {

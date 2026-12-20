@@ -29,7 +29,7 @@ const INCLUDE_TAG: &str = "!include";
 
 /// The key of the mapping that stands in for a profile whose `!include` file
 /// is missing: `{ "$missing_include": { path, looked_at } }`.
-pub const MISSING_INCLUDE_KEY: &str = "$missing_include";
+pub(crate) const MISSING_INCLUDE_KEY: &str = "$missing_include";
 
 /// A parsed, tag-free document, the files it pulled in through `!include`,
 /// and a hash over its bytes plus every include's.
