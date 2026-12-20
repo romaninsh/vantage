@@ -21,6 +21,9 @@ pub trait DynKind: Send + Sync + 'static {
     fn schema(&self) -> anyhow::Result<serde_json::Value>;
     fn readme(&self) -> Option<&'static str>;
     fn on_missing(&self) -> Missing;
+    fn soft_include_key(&self) -> Option<&'static str> {
+        None
+    }
     fn on_reload_failure(&self, stage: Stage, error: &anyhow::Error) -> OnFailure;
     fn parse_any(&self, key: &str, doc: &Document) -> anyhow::Result<AnyValue>;
     fn validate_any(&self, key: &str, value: &AnyValue, keys: &KeySnapshot) -> Vec<String>;
@@ -49,6 +52,10 @@ impl<K: Kind> DynKind for K {
 
     fn on_missing(&self) -> Missing {
         Kind::on_missing(self)
+    }
+
+    fn soft_include_key(&self) -> Option<&'static str> {
+        Kind::soft_include_key(self)
     }
 
     fn on_reload_failure(&self, stage: Stage, error: &anyhow::Error) -> OnFailure {

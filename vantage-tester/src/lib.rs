@@ -14,8 +14,8 @@ use std::path::Path;
 use vantage_core::{Context, Result, error};
 
 pub use file::{
-    ClockOffset, ClockUnit, Do, OneOrMany, RecordSource, Scenario, ScenarioFile, Session, Step,
-    Stubs, VarDef, WhatIf,
+    ClockOffset, ClockUnit, Do, OneOrMany, RecordSource, RequestFacts, Scenario, ScenarioFile,
+    Session, Step, Stubs, VarDef, WhatIf,
 };
 pub use host::{ScenarioHost, StepFailure, StepRun};
 pub use report::{

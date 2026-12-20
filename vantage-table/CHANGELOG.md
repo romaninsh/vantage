@@ -1,5 +1,11 @@
 # Changelog
 
+## 6.3.0 — 2026-12-19
+
+- `RequestContext::with_country` and `country()` carry the country a host's trusted proxy reported for the request's address, trimmed and upper-cased. An empty value is no country.
+- `RequestContext::with_ip` stores the address in canonical form, so an IPv4-mapped IPv6 address (`::ffff:203.0.113.7`) is kept as `203.0.113.7`.
+- `RequestContext::with_client_headers` and `client_headers()` hold the extra header names an API lets its scripts read, beside `REQUEST_HEADER_ALLOW_LIST`. vantage-backend's `Backend::inbound` sets them, and the country, from the API file, and the setters are hidden from the docs. A script reads no other header, whatever the context holds.
+
 ## 6.2.0 — 2026-12-17
 
 - A before-insert or Validate hook sees the id the new row gets: `BeforeCx::insert_id`, `None` when the database makes it. `BeforeCx::id` stays `None` on insert.

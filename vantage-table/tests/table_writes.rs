@@ -1824,6 +1824,41 @@ async fn write_context_carries_the_request() {
         .await;
 }
 
+#[test]
+fn a_request_stores_its_address_canonically_and_carries_a_country() {
+    let mapped: IpAddr = "::ffff:203.0.113.7".parse().unwrap();
+    let request = RequestContext::new(Transport::Rest).with_ip(mapped);
+    assert_eq!(request.ip, Some("203.0.113.7".parse().unwrap()));
+    assert_eq!(request.country(), None);
+
+    let request = request.with_country("GB");
+    assert_eq!(request.country(), Some("GB"));
+    assert_eq!(
+        RequestContext::new(Transport::Rest)
+            .with_country(" gb ")
+            .country(),
+        Some("GB")
+    );
+    assert_eq!(
+        RequestContext::new(Transport::Rest)
+            .with_country("")
+            .country(),
+        None
+    );
+
+    let v6: IpAddr = "2001:db8::1".parse().unwrap();
+    assert_eq!(RequestContext::new(Transport::Ws).with_ip(v6).ip, Some(v6));
+}
+
+#[test]
+fn a_request_carries_the_header_names_its_api_lets_scripts_read() {
+    let request = RequestContext::new(Transport::Rest);
+    assert!(request.client_headers().is_empty());
+
+    let request = request.with_client_headers([" X-Region ", "x-tier", ""]);
+    assert_eq!(request.client_headers(), ["x-region", "x-tier"]);
+}
+
 // ---- unavailable sources ----
 // The clock is paused, so the back-off between attempts takes no real time.
 

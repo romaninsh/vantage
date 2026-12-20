@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.5.2 — 2026-12-19
+
+- A script value of type `Ip` written to a row crosses to CBOR as its canonical text, so an address stores as `203.0.113.7` or `2001:db8::1` on every backend.
+
 ## 3.5.1 — 2026-12-08
 
 - Tests: the `where_expr` refusal for a backend without native conditions runs on the mock, since a memory Vista now takes them.

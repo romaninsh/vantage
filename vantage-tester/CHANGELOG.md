@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 — 2026-12-19
+
+- Breaking: `Do::Action` gains a field `request: Option<Box<RequestFacts>>`, so an exhaustive match or a struct literal must handle it (`request: None` keeps the old behaviour). In a scenario it is written `do: { action: …, request: { ip, country, headers, cookies } }`, every key optional and no other key allowed. A host gives the action's body those facts as `request`, as if a client sent them. Without it, the body sees an internal request. `RequestFacts` is exported from the crate root.
+
 ## 0.4.0 — 2026-12-06
 
 - Breaking: `Do` gains `Workflow(name)`, written `do: { workflow: <name> }`, so exhaustive matches need an arm. The host runs the workflow's passes in the step. A `workflow:` map takes no other key.

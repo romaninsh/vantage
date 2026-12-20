@@ -205,6 +205,42 @@ fn step_count_excludes_skipped_scenarios() {
 }
 
 #[test]
+fn an_action_step_takes_request_facts() {
+    let yaml = "scenarios:\n  s:\n    steps:\n      - step: visit\n        do:\n          action: track\n          request: { ip: '2001:db8::1', country: GB, headers: { user-agent: x }, cookies: { sid: y } }\n";
+    let tree = plan_yaml(yaml).unwrap();
+    let Some(Do::Action {
+        request: Some(facts),
+        ..
+    }) = &tree.roots[0].steps[0].step.do_
+    else {
+        panic!("no request facts");
+    };
+    assert_eq!(facts.ip, Some("2001:db8::1".parse().unwrap()));
+    assert_eq!(facts.country.as_deref(), Some("GB"));
+    assert_eq!(facts.headers["user-agent"], "x");
+    assert_eq!(facts.cookies["sid"], "y");
+
+    let bare =
+        plan_yaml("scenarios:\n  s:\n    steps: [{ step: a, do: { action: track } }]\n").unwrap();
+    assert!(matches!(
+        &bare.roots[0].steps[0].step.do_,
+        Some(Do::Action { request: None, .. })
+    ));
+    assert!(
+        err(
+            "scenarios:\n  s:\n    steps: [{ step: a, do: { action: t, request: { ip: nope } } }]\n"
+        )
+        .contains("IP address")
+    );
+    assert!(
+        err(
+            "scenarios:\n  s:\n    steps: [{ step: a, do: { action: t, request: { port: 1 } } }]\n"
+        )
+        .contains("port")
+    );
+}
+
+#[test]
 fn plan_errors_name_the_file_and_scenario() {
     let shadow = "vars:\n  acme: { record: loan, id: a }\nscenarios:\n  s:\n    steps: [{ step: one, do: x, vars: { acme: { record: loan, from: result } } }]\n";
     let message = err(shadow);

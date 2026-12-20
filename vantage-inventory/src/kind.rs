@@ -101,6 +101,12 @@ pub trait Kind: Send + Sync + 'static {
     fn on_missing(&self) -> Missing {
         Missing::Absent
     }
+    /// A top-level key whose profiles may `!include` a file that is not
+    /// there: the profile's value becomes a `$missing_include` marker and the
+    /// missing path is recorded. `None` keeps every missing include an error.
+    fn soft_include_key(&self) -> Option<&'static str> {
+        None
+    }
     /// Called when a reload of an existing leaf fails at `stage`. A file
     /// that fails on its first load never becomes a leaf, whatever this
     /// returns; the failure is only returned (see

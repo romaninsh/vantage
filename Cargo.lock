@@ -6048,7 +6048,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-inventory"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "jsonschema",
@@ -6206,7 +6206,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-rhai"
-version = "1.6.3"
+version = "1.7.0"
 dependencies = [
  "chrono",
  "rhai",
@@ -6282,7 +6282,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-table"
-version = "6.2.0"
+version = "6.3.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -6307,7 +6307,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-tester"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "indexmap 2.14.0",
@@ -6348,7 +6348,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-vista"
-version = "3.5.1"
+version = "3.5.2"
 dependencies = [
  "async-stream",
  "async-trait",

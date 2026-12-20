@@ -20,7 +20,7 @@ use super::Inventory;
 use crate::dyn_kind::AnyValue;
 use crate::kind::{Location, Missing, OnFailure, Stage};
 use crate::leaf::{Change, Reload, Slot};
-use crate::{Document, load_document, walk};
+use crate::{Document, walk};
 
 impl Inventory {
     /// Update the store for a created, modified or deleted `path` and
@@ -67,7 +67,7 @@ impl Inventory {
                 error,
                 doc,
             };
-            match load_document(path, &self.root) {
+            match self.load_doc(at, path) {
                 Err(error) => self.failed(failed(Stage::Load, error, None), reload),
                 Ok(doc) if self.hash_of(at, &key) == Some(doc.hash) => return,
                 Ok(doc) => match self.kinds[at].parse_any(&key, &doc) {

@@ -49,18 +49,39 @@ pub fn schema_for_type<T: JsonSchema + 'static>() -> Result<Arc<CachedSchema>> {
 /// Read, parse and resolve includes for the file at `path`, confined to
 /// `root`. The result is tag-free and carries its composite hash.
 pub fn load_document(path: &Path, root: &Path) -> Result<Document> {
+    load(path, root, None)
+}
+
+/// [`load_document`] for a kind that keeps some secrets in files an author
+/// may leave out of git. A not-found `!include` below a profile of the
+/// top-level `soft_key` (`auth.<profile>`) does not fail the document: the
+/// profile's value becomes a `$missing_include` marker and the missing path
+/// is listed in [`Document::includes`], so creating the file reloads the
+/// document. Any other failure still fails.
+pub(crate) fn load_document_soft(path: &Path, root: &Path, soft_key: &str) -> Result<Document> {
+    load(path, root, Some(soft_key))
+}
+
+fn load(path: &Path, root: &Path, soft_key: Option<&str>) -> Result<Document> {
     let bytes = std::fs::read(path)
         .with_context(|| format!("failed to read inventory file {}", path.display()))?;
     let text = String::from_utf8(bytes)
         .with_context(|| format!("inventory file {} is not UTF-8", path.display()))?;
-    parse_document(&text, path, root).with_context(|| format!("in {}", path.display()))
+    parse(&text, path, root, soft_key).with_context(|| format!("in {}", path.display()))
 }
 
 /// [`load_document`] over text already in memory. `path` is where the text
 /// came from — includes resolve relative to its directory.
 pub fn parse_document(text: &str, path: &Path, root: &Path) -> Result<Document> {
+    parse(text, path, root, None)
+}
+
+fn parse(text: &str, path: &Path, root: &Path, soft_key: Option<&str>) -> Result<Document> {
     let raw: serde_yaml_ng::Value = serde_yaml_ng::from_str(text).context("yaml parsing error")?;
     let mut inc = Includer::new(root)?;
+    if let Some(key) = soft_key {
+        inc = inc.soft_below(key);
+    }
     inc.hash_bytes(text.as_bytes());
     let value = inc.expand(raw, path)?;
     Ok(inc.finish(value))

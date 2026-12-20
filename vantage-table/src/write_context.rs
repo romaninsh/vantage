@@ -105,6 +105,8 @@ pub struct RequestContext {
     /// Keys are stored lowercase, so [`RequestContext::header`] ignores case.
     pub headers: IndexMap<String, String>,
     pub cookies: IndexMap<String, String>,
+    country: Option<String>,
+    client_headers: Vec<String>,
 }
 
 impl fmt::Debug for RequestContext {
@@ -116,6 +118,7 @@ impl fmt::Debug for RequestContext {
         f.debug_struct("RequestContext")
             .field("transport", &self.transport)
             .field("ip", &self.ip)
+            .field("country", &self.country)
             .field("headers", &masked(&self.headers))
             .field("cookies", &masked(&self.cookies))
             .finish()
@@ -129,12 +132,59 @@ impl RequestContext {
             ip: None,
             headers: IndexMap::new(),
             cookies: IndexMap::new(),
+            country: None,
+            client_headers: Vec::new(),
         }
     }
 
-    pub fn with_ip(mut self, ip: IpAddr) -> Self {
-        self.ip = Some(ip);
+    /// Set by `Backend::inbound`.
+    ///
+    /// The header names, beyond [`REQUEST_HEADER_ALLOW_LIST`], the API this
+    /// request reached lets its scripts read (its `client_headers:`). Names are
+    /// trimmed and lower-cased. A script reads a header only if it is on that
+    /// list or this one, whatever [`RequestContext::headers`] holds.
+    #[doc(hidden)]
+    pub fn with_client_headers<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.client_headers = names
+            .into_iter()
+            .map(|name| name.as_ref().trim().to_ascii_lowercase())
+            .filter(|name| !name.is_empty())
+            .collect();
         self
+    }
+
+    /// Glue for `Backend::inbound`.
+    #[doc(hidden)]
+    pub fn client_headers(&self) -> &[String] {
+        &self.client_headers
+    }
+
+    /// Stored in canonical form: an IPv4-mapped IPv6 address becomes the IPv4
+    /// address it wraps, so one client has one text however a proxy wrote it.
+    pub fn with_ip(mut self, ip: IpAddr) -> Self {
+        self.ip = Some(ip.to_canonical());
+        self
+    }
+
+    /// Set by `Backend::inbound`.
+    ///
+    /// The country the host's trusted proxy reported for [`RequestContext::ip`],
+    /// trimmed and upper-cased; an empty one is no country.
+    #[doc(hidden)]
+    pub fn with_country(mut self, country: impl Into<String>) -> Self {
+        let country: String = country.into();
+        let country = country.trim().to_ascii_uppercase();
+        self.country = (!country.is_empty()).then_some(country);
+        self
+    }
+
+    /// The country as the host gave it; `None` when no trusted source did.
+    pub fn country(&self) -> Option<&str> {
+        self.country.as_deref()
     }
 
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {

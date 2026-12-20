@@ -12,7 +12,7 @@ use anyhow::{Result, bail};
 use crate::dyn_kind::DynKind;
 use crate::kind::{Kind, Location, Missing, Stage};
 use crate::leaf::{Failure, Leaf, Slot};
-use crate::{load_document, walk};
+use crate::{Document, load_document, load_document_soft, walk};
 
 mod reload;
 mod validate;
@@ -117,7 +117,8 @@ impl Inventory {
     }
 
     fn load_leaf(&mut self, at: usize, key: String, path: PathBuf) -> Option<Failure> {
-        let parsed = load_document(&path, &self.root)
+        let parsed = self
+            .load_doc(at, &path)
             .map_err(|e| (Stage::Load, e, None))
             .and_then(|doc| match self.kinds[at].parse_any(&key, &doc) {
                 Ok(value) => Ok((value, doc)),
@@ -136,6 +137,13 @@ impl Inventory {
         };
         self.leaves[at].insert(key, slot);
         failure
+    }
+
+    fn load_doc(&self, at: usize, path: &Path) -> Result<Document> {
+        match self.kinds[at].soft_include_key() {
+            Some(key) => load_document_soft(path, &self.root, key),
+            None => load_document(path, &self.root),
+        }
     }
 
     fn failure(

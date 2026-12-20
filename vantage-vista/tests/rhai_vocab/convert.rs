@@ -3,7 +3,7 @@ use std::sync::Arc;
 use ciborium::Value as CborValue;
 use vantage_memory::{MemoryStore, MemoryVistaFactory};
 use vantage_rhai::rhai::{Array, Blob, Dynamic, Map as RhaiMap};
-use vantage_rhai::{Dates, Host, Limits};
+use vantage_rhai::{Dates, Host, Ip, Limits};
 use vantage_types::Record;
 use vantage_vista::rhai::{
     cbor_to_dynamic, dynamic_to_cbor, map_to_record, record_to_dynamic, record_to_map,
@@ -14,6 +14,20 @@ use super::support::{host_with, read_write_terminals, rec, run};
 
 fn text(s: &str) -> CborValue {
     CborValue::Text(s.into())
+}
+
+#[test]
+fn an_address_crosses_to_cbor_as_its_canonical_text() {
+    let ip = Ip::new("::ffff:203.0.113.7".parse().unwrap(), Some("gb".into()));
+    assert_eq!(
+        dynamic_to_cbor(Dynamic::from(ip)).unwrap(),
+        text("203.0.113.7")
+    );
+    let v6 = Ip::new("2001:DB8:0:0:0:0:0:1".parse().unwrap(), None);
+    assert_eq!(
+        dynamic_to_cbor(Dynamic::from(v6)).unwrap(),
+        text("2001:db8::1")
+    );
 }
 
 #[test]
