@@ -491,8 +491,18 @@ fn a_missing_include_anywhere_else_still_fails_the_document() {
     );
     write(tmp.path(), "api/whole.yaml", "auth: !include gone.yaml\n");
     write(tmp.path(), "api/seq.yaml", "auth: [ !include gone.yaml ]\n");
+    write(
+        tmp.path(),
+        "common/profiles.yaml",
+        "prod: !include gone.yaml\n",
+    );
+    write(
+        tmp.path(),
+        "api/twice.yaml",
+        "auth: !include ../common/profiles.yaml\nroutes: !include ../common/profiles.yaml\n",
+    );
 
-    for file in ["routes", "nested", "param", "whole", "seq"] {
+    for file in ["routes", "nested", "param", "whole", "seq", "twice"] {
         let err = soft_error_of(tmp.path(), file);
         assert!(
             err.contains("gone.yaml") && err.contains("not found"),

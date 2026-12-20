@@ -42,7 +42,9 @@ pub struct Document {
 
 pub(crate) struct Includer {
     root: PathBuf,
-    cache: HashMap<PathBuf, Value>,
+    /// Keyed by [`Includer::soft_depth`] too: the same file expands to a
+    /// marker under a profile and to an error anywhere else.
+    cache: HashMap<(PathBuf, Option<usize>), Value>,
     includes: Vec<PathBuf>,
     /// Canonical paths being expanded, outermost first; a repeat is a cycle.
     stack: Vec<PathBuf>,
@@ -245,6 +247,17 @@ impl Includer {
         matches!((&self.soft_key, keys), (Some(soft), [first, _, ..]) if soft == first)
     }
 
+    /// How deep `keys` sit in the soft key's subtree (0, 1, or 2 for anything
+    /// below a profile), `None` outside it. An include's expansion depends on
+    /// nothing else.
+    fn soft_depth(&self, keys: &[String]) -> Option<usize> {
+        let soft = self.soft_key.as_ref()?;
+        match keys.first() {
+            Some(first) if first != soft => None,
+            _ => Some(keys.len().min(2)),
+        }
+    }
+
     fn missing(&mut self, rel: &str, from: &Path, joined: &Path) -> anyhow::Error {
         let looked_at = settle(joined);
         if !looked_at.starts_with(&self.root) {
@@ -304,7 +317,8 @@ impl Includer {
                 .collect();
             bail!("{}: include cycle: {}", from.display(), chain.join(" -> "));
         }
-        if let Some(cached) = self.cache.get(&path) {
+        let cache_key = (path.clone(), self.soft_depth(keys));
+        if let Some(cached) = self.cache.get(&cache_key) {
             return Ok(cached.clone());
         }
 
@@ -312,7 +326,9 @@ impl Includer {
             format!("{}: cannot read include {}", from.display(), path.display())
         })?;
         self.hash_bytes(&bytes);
-        self.includes.push(path.clone());
+        if !self.includes.contains(&path) {
+            self.includes.push(path.clone());
+        }
 
         let value = if is_data_file(&path) {
             let text = String::from_utf8(bytes).with_context(|| {
@@ -338,7 +354,7 @@ impl Includer {
                 )
             })?)
         };
-        self.cache.insert(path, value.clone());
+        self.cache.insert(cache_key, value.clone());
         Ok(value)
     }
 }
