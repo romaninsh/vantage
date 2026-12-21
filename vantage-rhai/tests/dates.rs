@@ -91,6 +91,7 @@ fn getters_read_the_utc_calendar_and_clock() {
         .collect();
     assert_eq!(parts, [2026, 12, 10, 4, 8, 30, 15]);
     assert_eq!(eval::<i64>(r#"date("2026-12-14").weekday"#), 1);
+    assert_eq!(eval::<i64>(r#"date("1970-01-02T00:00:01Z").unix"#), 86_401);
 }
 
 #[test]
