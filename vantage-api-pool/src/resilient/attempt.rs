@@ -45,6 +45,28 @@ enum Decision {
     Replay,
 }
 
+/// `error` and each cause under it, joined by `: `, without the request URL.
+/// `reqwest` prints only its own line; the reason (a DNS failure, a refused
+/// connection, an untrusted certificate) is in the causes.
+fn with_causes(error: &reqwest::Error) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(cause) = next {
+        let mut line = cause.to_string();
+        // `reqwest` ends its text with the URL. A cause can be a `reqwest` error
+        // too, or repeat one's text under its own type (`io::Error`, `anyhow`),
+        // so this goes by the text, not the type.
+        if let Some(at) = line.find(" for url (") {
+            line.truncate(at);
+        }
+        if lines.last() != Some(&line) {
+            lines.push(line);
+        }
+        next = cause.source();
+    }
+    lines.join(": ")
+}
+
 pub(super) struct AttemptLoop<'a, F> {
     client: &'a ResilientClient,
     policy: &'a CallPolicy,
@@ -157,7 +179,10 @@ where
             Ok(http) => http,
             Err(e) => {
                 return Ok(Outcome::Failed {
-                    kind: ErrorKind::Build(format!("building the HTTP client failed: {e}")),
+                    kind: ErrorKind::Build(format!(
+                        "building the HTTP client failed: {}",
+                        with_causes(&e)
+                    )),
                     body: None,
                     hint: None,
                     ms: 0,
@@ -205,9 +230,9 @@ where
                 // The URL can carry a credential (query auth); callers add a
                 // redacted one to their own errors.
                 kind: if policy::is_transient_reqwest_error(&e) {
-                    ErrorKind::Transport(e.without_url().to_string())
+                    ErrorKind::Transport(with_causes(&e))
                 } else {
-                    ErrorKind::Build(e.without_url().to_string())
+                    ErrorKind::Build(with_causes(&e))
                 },
                 body: None,
                 hint: None,

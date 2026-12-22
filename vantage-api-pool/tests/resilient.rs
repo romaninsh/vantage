@@ -6,6 +6,7 @@ mod support;
 use std::time::Duration;
 
 use support::{fast_retry, local_client, mount, mount_delayed, mount_status, requests};
+use vantage_api_pool::ResilientClient;
 use vantage_api_pool::resilient::{ClientError, ErrorKind};
 use wiremock::{MockServer, ResponseTemplate};
 
@@ -20,6 +21,41 @@ async fn exhausted_retries_report_the_last_status_and_the_attempt_count() {
     assert_eq!(err.attempts, 3, "1 try + 2 retries");
     assert_eq!(err.to_string(), "HTTP 503 after 3 attempts");
     assert_eq!(requests(&server).await, 3);
+}
+
+/// The key in the query must not reach the text: neither from the send
+/// error's own URL nor from a cause that wraps another `reqwest` error.
+#[tokio::test]
+async fn a_transport_error_says_why_without_the_url() {
+    let client = local_client().retry(fast_retry(0)).build();
+
+    // Nothing listens on the discard port.
+    let url = "http://127.0.0.1:9/?api_key=s3cret";
+    let refused = client.execute(|h| h.get(url)).await.unwrap_err();
+    assert!(matches!(refused.kind, ErrorKind::Transport(_)));
+    let refused = refused.to_string();
+    assert!(refused.contains("refused"), "{refused}");
+    assert!(!refused.contains("s3cret"), "{refused}");
+
+    let server = MockServer::start().await;
+    let url = format!("{}/?api_key=s3cret", server.uri());
+    let to_itself = ResponseTemplate::new(302).insert_header("location", url.as_str());
+    mount(&server, to_itself).await;
+    let plain = reqwest::Client::builder().no_proxy().build().unwrap();
+    let policy = reqwest::redirect::Policy::custom(move |attempt| {
+        let nested = plain.get("not a url").build().unwrap_err();
+        let nested = nested.with_url(attempt.url().clone());
+        attempt.error(std::io::Error::other(nested))
+    });
+    let http = reqwest::Client::builder().no_proxy().redirect(policy);
+    let client = ResilientClient::builder()
+        .http_client(http.build().unwrap())
+        .retry(fast_retry(0))
+        .build();
+    let wrapped = client.execute(|h| h.get(&url)).await.unwrap_err();
+    let wrapped = wrapped.to_string();
+    assert!(wrapped.contains("redirect: builder error"), "{wrapped}");
+    assert!(!wrapped.contains("s3cret"), "{wrapped}");
 }
 
 #[tokio::test]

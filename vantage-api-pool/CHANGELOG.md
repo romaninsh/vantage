@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.2 — 2026-12-22
+
+- Fix: a transport error's text gives the reason a request failed, such as a refused connection, a
+  host name that doesn't resolve or an untrusted certificate. It used to read only
+  "error sending request". The request URL still stays out of it. A request or HTTP client that
+  can't be built gives its reason too.
+
 ## 1.4.1 — 2026-11-22
 
 - The back-off schedule comes from `vantage_core::Backoff`; no behaviour or API change.

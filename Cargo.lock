@@ -5826,7 +5826,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-api-pool"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "anyhow",
  "futures-util",
