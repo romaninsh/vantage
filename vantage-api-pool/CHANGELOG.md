@@ -4,7 +4,8 @@
 
 - Fix: a transport error's text gives the reason a request failed, such as a refused connection, a
   host name that doesn't resolve or an untrusted certificate. It used to read only
-  "error sending request". The request URL still stays out of it.
+  "error sending request". The request URL still stays out of it. A request or HTTP client that
+  can't be built gives its reason too.
 
 ## 1.4.1 — 2026-11-22
 

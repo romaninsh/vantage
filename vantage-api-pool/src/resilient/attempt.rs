@@ -53,9 +53,11 @@ fn with_causes(error: &reqwest::Error) -> String {
     let mut next: Option<&(dyn std::error::Error + 'static)> = Some(error);
     while let Some(cause) = next {
         let mut line = cause.to_string();
-        // A cause can be a `reqwest` error with a URL of its own.
-        if let Some(url) = cause.downcast_ref().and_then(reqwest::Error::url) {
-            line = line.replace(&format!(" for url ({url})"), "");
+        // `reqwest` ends its text with the URL. A cause can be a `reqwest` error
+        // too, or repeat one's text under its own type (`io::Error`, `anyhow`),
+        // so this goes by the text, not the type.
+        if let Some(at) = line.find(" for url (") {
+            line.truncate(at);
         }
         if lines.last() != Some(&line) {
             lines.push(line);
@@ -177,7 +179,10 @@ where
             Ok(http) => http,
             Err(e) => {
                 return Ok(Outcome::Failed {
-                    kind: ErrorKind::Build(format!("building the HTTP client failed: {e}")),
+                    kind: ErrorKind::Build(format!(
+                        "building the HTTP client failed: {}",
+                        with_causes(&e)
+                    )),
                     body: None,
                     hint: None,
                     ms: 0,
