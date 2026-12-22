@@ -92,6 +92,7 @@ impl Dates {
         engine.register_get("hour", |dt: &mut Instant| i64::from(dt.hour()));
         engine.register_get("minute", |dt: &mut Instant| i64::from(dt.minute()));
         engine.register_get("second", |dt: &mut Instant| i64::from(dt.second()));
+        engine.register_get("unix", |dt: &mut Instant| dt.timestamp());
 
         engine.register_fn("to_date_string", |dt: &mut Instant| {
             dt.format("%Y-%m-%d").to_string()

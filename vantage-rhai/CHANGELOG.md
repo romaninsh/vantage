@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.0 — 2026-12-21
+
+- A date has `unix`: its seconds since 1970-01-01 UTC, for token expiry (`exp`, `iat`) and other wire formats that count in seconds. `now().unix + 300` is five minutes from now.
+
 ## 1.7.0 — 2026-12-19
 
 - New `Ip` type for scripts, a client address. It prints in canonical form: dotted IPv4, RFC 5952 IPv6, and an IPv4-mapped address as the IPv4 one. It carries an optional country and has `country`, `is_v4`, `is_v6` and `network(n)`, which is an error outside the address length. `==` and `!=` compare the address alone. They also accept text, read as an address, so `ip == "203.0.113.7"` and `ip in [..]` keep working. `+` joins an `Ip` and text, on either side, and `to_json` writes it as its canonical text. Every `Host::builder` engine and `Dates::register_with` register the type.
