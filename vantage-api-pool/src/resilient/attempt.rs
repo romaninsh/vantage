@@ -45,6 +45,26 @@ enum Decision {
     Replay,
 }
 
+/// `error` and each cause under it, joined by `: `, without the request URL.
+/// `reqwest` prints only its own line; the reason (a DNS failure, a refused
+/// connection, an untrusted certificate) is in the causes.
+fn with_causes(error: &reqwest::Error) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(cause) = next {
+        let mut line = cause.to_string();
+        // A cause can be a `reqwest` error with a URL of its own.
+        if let Some(url) = cause.downcast_ref().and_then(reqwest::Error::url) {
+            line = line.replace(&format!(" for url ({url})"), "");
+        }
+        if lines.last() != Some(&line) {
+            lines.push(line);
+        }
+        next = cause.source();
+    }
+    lines.join(": ")
+}
+
 pub(super) struct AttemptLoop<'a, F> {
     client: &'a ResilientClient,
     policy: &'a CallPolicy,
@@ -205,9 +225,9 @@ where
                 // The URL can carry a credential (query auth); callers add a
                 // redacted one to their own errors.
                 kind: if policy::is_transient_reqwest_error(&e) {
-                    ErrorKind::Transport(e.without_url().to_string())
+                    ErrorKind::Transport(with_causes(&e))
                 } else {
-                    ErrorKind::Build(e.without_url().to_string())
+                    ErrorKind::Build(with_causes(&e))
                 },
                 body: None,
                 hint: None,
