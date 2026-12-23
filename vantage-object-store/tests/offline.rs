@@ -242,7 +242,7 @@ async fn presigned_base(url: &str, key: &str) -> String {
     })
     .unwrap();
     let link = store
-        .presign_put(key, "image/jpeg", 1, Duration::from_secs(60))
+        .presign_put(key, "image/jpeg", 1, Duration::from_secs(60), None)
         .await
         .unwrap();
     link.url.split('?').next().unwrap().to_string()
@@ -418,7 +418,7 @@ async fn debug_hides_secrets() {
     assert!(!shown.contains(SECRET), "{shown}");
 
     let link = store
-        .presign_put("a/b.jpg", "image/jpeg", 10, Duration::from_secs(600))
+        .presign_put("a/b.jpg", "image/jpeg", 10, Duration::from_secs(600), None)
         .await
         .unwrap();
     let signature = link

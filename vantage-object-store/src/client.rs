@@ -307,12 +307,18 @@ impl ObjectStore {
     /// valid for `expires`. With a Google identity it is a resumable-upload
     /// session started with the length and type declared; GCS keeps a
     /// session for a week, so `expires` is not honoured there.
+    ///
+    /// `origin` is the site whose page will send the PUT (its `Origin`
+    /// header), `None` when no browser does. GCS answers a session's PUT
+    /// with CORS headers only if the session was started with it. A link
+    /// signed with keys ignores it: the bucket's CORS rule decides there.
     pub async fn presign_put(
         &self,
         key: &str,
         content_type: &str,
         size: u64,
         expires: Duration,
+        origin: Option<&str>,
     ) -> Result<UploadLink> {
         check_key(key)?;
         let Auth::Keys {
@@ -320,7 +326,7 @@ impl ObjectStore {
             secret_key,
         } = &self.inner.auth
         else {
-            return self.start_resumable(key, content_type, size).await;
+            return self.start_resumable(key, content_type, size, origin).await;
         };
         let headers = vec![
             ("Content-Type".to_string(), content_type.to_string()),
@@ -352,6 +358,7 @@ impl ObjectStore {
         key: &str,
         content_type: &str,
         size: u64,
+        origin: Option<&str>,
     ) -> Result<UploadLink> {
         let url = format!(
             "{GCS_UPLOAD_URL}/{}/o?uploadType=resumable&name={}",
@@ -359,22 +366,24 @@ impl ObjectStore {
             uri_encode(key)
         );
         let metadata = serde_json::json!({ "contentType": content_type }).to_string();
+        let mut headers = vec![
+            (
+                "content-type".to_string(),
+                "application/json; charset=UTF-8".to_string(),
+            ),
+            (
+                "x-upload-content-type".to_string(),
+                content_type.to_string(),
+            ),
+            ("x-upload-content-length".to_string(), size.to_string()),
+        ];
+        headers.extend(origin.map(|origin| ("origin".to_string(), origin.to_string())));
         let resp = self
             .send(
                 Method::POST,
                 &url,
                 key,
-                vec![
-                    (
-                        "content-type".to_string(),
-                        "application/json; charset=UTF-8".to_string(),
-                    ),
-                    (
-                        "x-upload-content-type".to_string(),
-                        content_type.to_string(),
-                    ),
-                    ("x-upload-content-length".to_string(), size.to_string()),
-                ],
+                headers,
                 EMPTY_SHA256,
                 Some(reqwest::Body::from(metadata)),
             )

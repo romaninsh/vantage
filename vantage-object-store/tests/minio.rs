@@ -118,7 +118,7 @@ async fn presigned_put_works_and_is_exact() {
     let body = pattern(100);
     let link = env
         .store
-        .presign_put(&key, "image/png", 100, Duration::from_secs(600))
+        .presign_put(&key, "image/png", 100, Duration::from_secs(600), None)
         .await
         .unwrap();
     assert_eq!(link.method, "PUT");
