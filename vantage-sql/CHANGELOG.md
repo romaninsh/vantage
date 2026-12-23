@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.6 — 2026-12-22
+
+- `Vista::lock()` on a table over a query (`rhai:` or `base:`) is refused, `lock() can't lock the rows of a table over a query; lock the table the query reads`. This holds for all three databases. MySQL doesn't lock the rows behind the query and gives no error, so the lock protected nothing.
+
 ## 0.21.5 — 2026-12-17
 
 - Fix: on PostgreSQL, a patch of a row that holds a timestamp, in a table with a rule checked on write, failed with "incorrect binary data format in bind parameter" once the same rule had checked an insert. The rule check now binds a stored value with its column's type, as it does a written one.

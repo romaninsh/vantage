@@ -6106,7 +6106,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-memory"
-version = "5.5.0"
+version = "5.6.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -6219,7 +6219,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-sql"
-version = "0.21.5"
+version = "0.21.6"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -6249,7 +6249,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-surrealdb"
-version = "3.6.0"
+version = "3.7.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -6348,7 +6348,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-vista"
-version = "3.5.2"
+version = "3.6.0"
 dependencies = [
  "async-stream",
  "async-trait",

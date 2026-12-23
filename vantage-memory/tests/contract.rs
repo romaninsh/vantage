@@ -164,6 +164,9 @@ async fn memory_transactions_hold_the_contract() {
 #[cfg(feature = "rhai")]
 #[tokio::test]
 async fn memory_atomic_holds_the_contract() {
+    // Without this the contract would skip its `lock()` claims.
+    let a = StoreTx.fresh().await.a;
+    assert!(Transaction::new().wrap(&a).lock().is_ok());
     contract::check_atomic_rhai(&StoreTx).await
 }
 

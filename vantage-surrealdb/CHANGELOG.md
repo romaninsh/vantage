@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.7.0 — 2026-12-22
+
+- `Vista::lock()` is accepted inside a transaction, so a script with `lock()` runs on SurrealDB as on SQL. Reads don't change: SurrealDB already fails the second of two transactions that write one record. A record that is read locked but not written isn't protected. Outside a transaction it fails with `lock() needs a transaction`.
+
 ## 3.6.0 — 2026-12-17
 
 - A relation expression read from a sub-select (a has_one's field over `keys:`, an ordered or limited aggregate, a list) narrows by every key of its relation (vantage-table 6.1.0). Before, a relation with several keys was refused.

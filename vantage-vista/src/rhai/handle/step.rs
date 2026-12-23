@@ -23,6 +23,7 @@ pub(crate) enum Step {
     Limit(usize),
     Offset(usize),
     Ref(String),
+    Lock,
 }
 
 /// The rows of a set a read takes by position: `offset` rows skipped, then
@@ -71,7 +72,8 @@ impl Step {
     /// Apply this step to `vista`; `ref_window` is the window of rows a
     /// `ref` step follows. `limit(n)` and `offset(n)` change no Vista:
     /// terminals read the [`Handle::row_window`](super::Handle::row_window)
-    /// through `fetch_window`.
+    /// through `fetch_window`. Nor does `lock()`: the handle locks the Vista
+    /// its last step ends on.
     ///
     /// The first `sort` on a Vista replaces its order; with `sorted` (an
     /// earlier `sort` already applied to this Vista) it breaks that order's
@@ -87,7 +89,7 @@ impl Step {
             Step::Sort { col, dir } if sorted => vista.add_order(col, *dir)?,
             Step::Sort { col, dir } => vista.set_order(Some((col, *dir)))?,
             Step::Search(text) => vista.set_search(Some(text))?,
-            Step::Limit(_) | Step::Offset(_) => {}
+            Step::Limit(_) | Step::Offset(_) | Step::Lock => {}
             Step::Ref(rel) => return traverse(&vista, rel, ref_window),
         }
         Ok(vista)

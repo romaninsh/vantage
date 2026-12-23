@@ -1,5 +1,5 @@
 //! Narrowing verbs on the `Table` handle: `table`, `where`, `sort`, `search`,
-//! `limit`, `offset`, `ref`. Each returns a new handle and never touches a backend.
+//! `limit`, `offset`, `ref`, `lock`. Each returns a new handle and never touches a backend.
 
 use std::sync::Arc;
 
@@ -83,6 +83,8 @@ pub(crate) fn register_narrowing(engine: &mut Engine, resolver: Option<Arc<dyn V
     engine.register_fn("ref", |h: &mut Handle, rel: &str| {
         h.push(Step::Ref(rel.into()))
     });
+
+    engine.register_fn("lock", |h: &mut Handle| h.push(Step::Lock));
 
     // `where(|t| t.ref("tags").where("tag_id", 5).exists())`: the closure
     // gets the backend's table and returns a boolean query expression, which

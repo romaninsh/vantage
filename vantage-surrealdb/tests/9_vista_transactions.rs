@@ -169,7 +169,10 @@ async fn surreal_transactions_hold_the_contract() {
 #[cfg(feature = "rhai")]
 #[tokio::test]
 async fn surreal_atomic_holds_the_contract() {
-    contract::check_atomic_rhai(&SurrealTx::new().await).await
+    let fx = SurrealTx::new().await;
+    // Without this the contract would skip its `lock()` claims.
+    assert!(Transaction::new().wrap(&fx.fresh().await.a).lock().is_ok());
+    contract::check_atomic_rhai(&fx).await
 }
 
 /// A client that can't open a connection of its own writes directly, and

@@ -350,4 +350,13 @@ impl TableShell for MemoryTableShell {
             ..self.clone()
         }))
     }
+
+    /// Nothing to add: a transaction claims the whole store at its first
+    /// read or write.
+    fn set_lock(&mut self) -> Result<()> {
+        if self.table.data_source().transaction().is_none() {
+            return Err(error!("lock() needs a transaction"));
+        }
+        Ok(())
+    }
 }

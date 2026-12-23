@@ -4,24 +4,26 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use vantage_core::{Result, error};
+use vantage_dataset::traits::WritableValueSet;
 use vantage_rhai::rhai::{Dynamic, EvalAltResult, Map, Scope};
 use vantage_rhai::{Host, Limits};
 
 use super::transactions::{
-    FAILED_STATEMENT, PROBE_DEADLINE, Runner, TxFixture, TxTables, absent, ensure, present, run,
-    writable,
+    COLLIDE_DEADLINE, FAILED_STATEMENT, LOCK_NEEDS_TX, PROBE_DEADLINE, Runner, TxFixture, TxTables,
+    absent, ensure, present, rec, run, writable,
 };
 use crate::rhai::{
     ATOMIC_ARM_TIMEOUT, ATOMIC_BLOCK_TIMEOUT, AtomicScope, AtomicVocab, DataVocab, ResolverCell,
     Stop, Terminals, Writes,
 };
-use crate::{Vista, VistaResolver};
+use crate::{Transaction, Vista, VistaResolver};
 
 const NESTED: &str = "atomic can't be nested";
 /// Ends a hung block inside its probe's deadline, so it fails the probe
 /// rather than the whole test.
 const BLOCK_LIMIT: Duration = Duration::from_secs(1);
 const ARM_BUDGET: Duration = Duration::from_millis(200);
+const CLAIM_PAUSE: Duration = Duration::from_millis(50);
 
 /// Runs every `atomic` probe on fresh tables, one after another, under the
 /// same budget and deadlines as [`check_transactions`](super::check_transactions),
@@ -129,6 +131,15 @@ pub async fn check_atomic_rhai(fx: &impl TxFixture) {
         committed_is_empty_when_nothing_landed(fx),
     )
     .await;
+    if Transaction::new().wrap(&fx.fresh().await.a).lock().is_ok() {
+        run(
+            &mut runner,
+            "a_locked_check_lets_one_claim_through",
+            COLLIDE_DEADLINE,
+            a_locked_check_lets_one_claim_through(fx),
+        )
+        .await;
+    }
     runner.finish();
 }
 
@@ -411,6 +422,46 @@ async fn committed_is_empty_when_nothing_landed(fx: &impl TxFixture) -> Result<(
     )
 }
 
+/// Four scripts read `x` locked, check that nobody has claimed it, and claim
+/// it, with a pause before the claim so that they overlap. Outside a block,
+/// `lock()` refuses.
+async fn a_locked_check_lets_one_claim_through(fx: &impl TxFixture) -> Result<()> {
+    const CLAIM: &str = r#"atomic {
+        if table("a").lock().get("x").n != 1 { throw "claimed"; }
+        pause();
+        table("a").patch("x", #{ n: 2 });
+    }"#;
+    let t = fx.fresh().await;
+    t.a.insert_value("x", &rec(1)).await?;
+    let (a, b, c, d) = tokio::join!(
+        eval(&t, CLAIM),
+        eval(&t, CLAIM),
+        eval(&t, CLAIM),
+        eval(&t, CLAIM)
+    );
+    let outs = [a?.out, b?.out, c?.out, d?.out];
+    let winners = outs.iter().filter(|out| out.is_ok()).count();
+    ensure(
+        winners == 1,
+        format!("{winners} of 4 claims of one row succeeded: {outs:?}"),
+    )?;
+
+    let counted = eval(&t, r#"atomic { table("a").lock().count() }"#)
+        .await?
+        .out;
+    ensure(
+        counted.is_err(),
+        "lock().count() is accepted, though it locks no rows".to_string(),
+    )?;
+    let outside = eval(&t, r#"table("a").lock().get("x")"#).await?.out;
+    match outside {
+        Err(e) if e.contains(LOCK_NEEDS_TX) => Ok(()),
+        other => Err(error!(format!(
+            "lock() outside atomic gives {other:?}, not `{LOCK_NEEDS_TX}`"
+        ))),
+    }
+}
+
 /// What a script returned or threw, its `seen` variable as it left it, and
 /// the tables each block reported written directly.
 struct Ran {
@@ -476,6 +527,7 @@ fn host(tables: Vec<(&'static str, Vista)>, unprotected: Arc<Mutex<Vec<Vec<Strin
         .vocab(DataVocab::new(terminals).with_resolver(Arc::new(cell)))
         .vocab(AtomicVocab::new(scope))
         .vocab_fn(move |engine| {
+            engine.register_fn("pause", || std::thread::sleep(CLAIM_PAUSE));
             engine.on_progress(move |_| {
                 clock.should_stop(false).map(|stop| {
                     Dynamic::from(match stop {

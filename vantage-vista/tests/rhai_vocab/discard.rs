@@ -24,6 +24,7 @@ fn a_dropped_narrowing_is_refused_on_any_receiver() {
         r#"limit(2)"#,
         r#"offset(2)"#,
         r#"ref("orders")"#,
+        r#"lock()"#,
         r#"with_condition("a", 1)"#,
     ] {
         refused(&format!("let open = table(); open.{verb}; 1"), false);
@@ -31,6 +32,27 @@ fn a_dropped_narrowing_is_refused_on_any_receiver() {
         refused(&format!("self.{verb}; 1"), false);
         refused(&format!("table(\"t\").where(\"a\", 1).{verb}; 1"), false);
     }
+}
+
+#[test]
+fn an_atomic_block_and_its_arm_are_checked() {
+    let check = |script: &str| {
+        let mut engine = Engine::new();
+        vantage_rhai::register_atomic_syntax(&mut engine, |_, _| Ok(().into()));
+        let ast = engine.compile(script).unwrap();
+        reject_dropped_narrowing(&ast, "test script", false).is_ok()
+    };
+    assert!(!check(
+        r#"atomic { let t = table("t"); t.lock(); t.get(1); }"#
+    ));
+    assert!(!check(r#"let won = atomic { table("t").lock(); true };"#));
+    assert!(!check(
+        r#"atomic { 1; } rollback (e) { table("t").lock(); 1 }"#
+    ));
+    assert!(!check(
+        r#"let x = atomic { 1 } rollback (e) { table("t").lock() };"#
+    ));
+    assert!(check(r#"let t = atomic { table("t").lock() };"#));
 }
 
 #[test]
