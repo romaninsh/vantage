@@ -38,11 +38,14 @@ control character.
 ## Browser uploads
 
 ```rust
-let link = store.presign_put("drafts/a.jpg", "image/jpeg", size, Duration::from_secs(600)).await?;
+let page = Some("https://app.example.com"); // the page's `Origin`; `None` without a browser
+let link = store.presign_put("drafts/a.jpg", "image/jpeg", size, Duration::from_secs(600), page).await?;
 ```
 
 The browser PUTs the file to `link.url` with `link.headers`. The link takes exactly `size`
-bytes of that content type. Under `Auth::Identity` it is a GCS resumable-upload session.
+bytes of that content type. Under `Auth::Identity` it is a GCS resumable-upload session, and
+in a browser it works only on pages of the site given. Anything else that holds the link can use
+it too. With keys, the bucket needs a CORS rule instead.
 
 ## Objects as a table
 

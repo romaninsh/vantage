@@ -92,7 +92,7 @@ async fn gcs_presigned_put_works_and_is_exact() {
     let http = reqwest::Client::new();
     let link = |_: ()| {
         env.store
-            .presign_put(&key, "image/png", 100, Duration::from_secs(600))
+            .presign_put(&key, "image/png", 100, Duration::from_secs(600), None)
     };
 
     // One byte longer, on a session of its own.
@@ -144,6 +144,34 @@ async fn gcs_presigned_put_works_and_is_exact() {
     assert_eq!(head.size, 100);
     assert_eq!(head.content_type.as_deref(), Some("image/png"));
 
+    env.store.delete(&key).await.unwrap();
+}
+
+/// A page may send the PUT only if GCS answers it with CORS headers.
+#[tokio::test]
+async fn gcs_presigned_put_answers_the_page_it_was_made_for() {
+    let Some(env) = env("gcs_presigned_put_answers_the_page_it_was_made_for") else {
+        return;
+    };
+    let key = format!("{}page.png", prefix("gcs_presigned_put_answers_the_page"));
+    let page = "https://app.example.com";
+    let expires = Duration::from_secs(600);
+    let link = env
+        .store
+        .presign_put(&key, "image/png", 100, expires, Some(page))
+        .await
+        .unwrap();
+    let put = reqwest::Client::new()
+        .put(&link.url)
+        .header("Origin", page)
+        .header("Content-Type", "image/png")
+        .body(pattern(100))
+        .send()
+        .await
+        .unwrap();
+    assert!(put.status().is_success(), "{}", put.status());
+    let allowed = put.headers().get("access-control-allow-origin");
+    assert_eq!(allowed.and_then(|v| v.to_str().ok()), Some(page));
     env.store.delete(&key).await.unwrap();
 }
 
