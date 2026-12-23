@@ -25,7 +25,7 @@ use crate::mysql::table_source::IS_TEMPLATES;
 use crate::mysql::types::AnyMysqlType;
 use crate::mysql::vista::factory::MysqlVistaFactory;
 use crate::primitives::identifier::ident;
-use crate::sql_vista::{Shell, SqlShellDialect, SqlTableShell};
+use crate::sql_vista::{Shell, SqlShellDialect, SqlTableShell, is_query_sourced};
 
 #[cfg(feature = "rhai")]
 pub(crate) use scripted::register_extensions;
@@ -57,6 +57,10 @@ impl SqlShellDialect for MysqlDB {
 
     fn cbor(value: AnyMysqlType) -> CborValue {
         value.into_value()
+    }
+
+    fn reads_a_query<E: Entity<Self::Value>>(table: &Table<Self, E>) -> bool {
+        is_query_sourced(table.source())
     }
 
     fn in_transaction(&self, tx: &Transaction) -> Result<Self> {

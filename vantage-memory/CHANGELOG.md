@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.6.0 — 2026-12-22
+
+- `Vista::lock()` is accepted inside a transaction, so a script with `lock()` runs over a memory store. It adds no locking, because a transaction already claims the whole store; a write outside any transaction doesn't wait for it. Outside a transaction `lock()` fails with `lock() needs a transaction`.
+
 ## 5.5.0 — 2026-12-17
 
 - `MemoryRollup::with_key(child, parent)`: the roll-up counts only the child rows whose `child` column holds the parent row's `parent` cell, besides `foreign_key` holding its id. With `foreign_key` empty, the join doesn't use the id. Child rows are grouped by the values of all their key columns, with the target read once per fill. A NULL or missing key matches nothing. An integer and its text, and a binary uuid (`Tag(37)`) and its hyphenated text, plain or tagged, match. A roll-up without `with_key` works as before.

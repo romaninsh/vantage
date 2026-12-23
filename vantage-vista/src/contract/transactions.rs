@@ -17,7 +17,7 @@ use crate::{Capability, CborValue, FilterOp, Transaction, Vista};
 type Rec = Record<CborValue>;
 
 pub(super) const PROBE_DEADLINE: Duration = Duration::from_secs(2);
-const COLLIDE_DEADLINE: Duration = Duration::from_secs(3);
+pub(super) const COLLIDE_DEADLINE: Duration = Duration::from_secs(3);
 /// The whole check's time, so its one panic lands before nextest's 5 s kill.
 const CHECK_BUDGET: Duration = Duration::from_millis(4500);
 /// How long `writers_collide` gives the second writer to (wrongly) get through.
@@ -25,7 +25,7 @@ const WRITER_WAIT: Duration = Duration::from_millis(100);
 /// How long `lock_makes_a_reader_wait` gives the second reader to (wrongly) get through.
 const READER_WAIT: Duration = Duration::from_millis(200);
 pub(super) const FAILED_STATEMENT: &str = "a statement failed inside the transaction; rolled back";
-const LOCK_NEEDS_TX: &str = "lock() needs a transaction";
+pub(super) const LOCK_NEEDS_TX: &str = "lock() needs a transaction";
 
 /// Two empty tables on one datasource:
 ///   a(id text pk, n int NOT NULL CHECK (n >= 0))
@@ -777,7 +777,7 @@ fn int(n: i64) -> CborValue {
     CborValue::Integer(n.into())
 }
 
-fn rec(n: i64) -> Rec {
+pub(super) fn rec(n: i64) -> Rec {
     [("n".to_string(), int(n))].into_iter().collect()
 }
 

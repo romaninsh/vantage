@@ -63,6 +63,12 @@ pub(crate) fn register_reads(
 
     let r = resolver.clone();
     engine.register_fn("count", move |h: &mut Handle| -> RhaiResult<i64> {
+        if h.is_locked() {
+            return Err(
+                "count() locks no rows; lock the parent row first, then count without lock()"
+                    .into(),
+            );
+        }
         let vista = h.resolve(r.as_deref()).map_err(rhai_err)?;
         // `offset(n)` and `limit(n)` pick the rows `list` would return;
         // count agrees.

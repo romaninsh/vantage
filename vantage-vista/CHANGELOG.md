@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.6.0 — 2026-12-22
+
+- Rhai: `table("code").lock().get(id)` inside `atomic` locks the row until the block ends, so of several runs that read it, check it and write it, one gets through. Without `lock()`, two runs on PostgreSQL or MySQL can both pass the check. `lock()` works before `get`, `list`, `first` and `ids`, and after a `ref` it locks the related rows. Outside `atomic` such a read fails with `lock() needs a transaction`, and `lock().count()` is refused.
+- `reject_dropped_narrowing` also looks inside `atomic { }` and its `rollback` arm, and treats a dropped `lock()` like any other dropped handle. A host that runs it can refuse an existing script that builds a handle in one of those blocks and doesn't use it: chain the calls or assign the handle.
+- `contract::check_atomic_rhai` also runs four claims of one row at once on a backend that accepts `lock()`, and requires one winner.
+
 ## 3.5.2 — 2026-12-19
 
 - A script value of type `Ip` written to a row crosses to CBOR as its canonical text, so an address stores as `203.0.113.7` or `2001:db8::1` on every backend.

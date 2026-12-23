@@ -110,7 +110,21 @@ impl Handle {
             ref_window = step.ref_window_after(ref_window);
             sorted = step.sorted_after(sorted);
         }
+        self.locked(vista)
+    }
+
+    /// `vista` with its rows locked as they are read, when a script called
+    /// `lock()`. It is the Vista the steps end on, so in
+    /// `lock().ref("lines")` the lines are locked.
+    fn locked(&self, mut vista: Vista) -> Result<Vista> {
+        if self.is_locked() {
+            vista.lock()?;
+        }
         Ok(vista)
+    }
+
+    pub(crate) fn is_locked(&self) -> bool {
+        self.steps.iter().any(|step| matches!(step, Step::Lock))
     }
 
     /// The Vista writes go to: the whole narrowed handle — `where`, `search`
@@ -134,7 +148,7 @@ impl Handle {
                 .apply(vista, RowWindow::default(), false)
                 .with_context(|| error!("Step can't be applied", step = step))?;
         }
-        Ok(vista)
+        self.locked(vista)
     }
 
     /// The `limit` and `offset` steps after the last `ref` step, folded into

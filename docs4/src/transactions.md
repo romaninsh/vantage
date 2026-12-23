@@ -180,7 +180,12 @@ tx.commit().await?;
   transaction ends, then sees its write.
 - SQLite does nothing more: its transactions begin with `BEGIN IMMEDIATE`, which already holds
   the database's write lock.
-- A SQL Vista that isn't wrapped refuses with `lock() needs a transaction`.
+- SurrealDB reads as usual. It fails the second of two transactions that write one record, so of
+  several that read a record locked and write it back, one commits. A record that is only read
+  isn't protected: another transaction can still change it.
+- An in-memory store does nothing more: a transaction claims the whole store. A write outside any
+  transaction doesn't wait for it.
+- A SQL, SurrealDB or memory Vista that isn't wrapped refuses with `lock() needs a transaction`.
 - Other backends refuse with `this shell can't lock rows`.
 
 There is no isolation setting. Each database runs at its own default: read committed on Postgres,
@@ -322,6 +327,31 @@ waits until it ends. `e` is what was thrown, or the error's text. `committed` is
 tables that landed before a later database failed, `[]` otherwise. The arm may call actions; if it
 throws, the block's original error is the one re-thrown. An action marked
 `atomic: true` (`kind: script` only) runs its whole body as one block.
+
+To check a row and then write it, read it with `lock()`:
+
+```rhai
+atomic {
+    let code = table("code").lock().get(id);
+    if code.used { throw "this code was already used"; }
+    table("code").patch(id, #{ used: true });
+}
+```
+
+Without it, two runs on Postgres or MySQL can both read the code as unused, and both go on. `lock()`
+returns a new handle, whose `get`, `list`, `first` and `ids` [lock the rows](#locking-reads) they
+return until the block ends. After a `ref`, those are the related rows. Outside a block, a read
+through that handle fails with `lock() needs a transaction`; `lock().count()`, and a read with
+`lock()` on a SQL table over a query, are refused.
+
+- **Use the handle it returns.** `t.lock(); t.get(id)` reads without a lock. Action bodies aren't
+  checked for such a dropped handle.
+- **Lock first.** On MySQL, once a block has read something, its later reads without `lock()` keep
+  showing the rows as they were then.
+- **Check the row's own stored columns.** A roll-up or another computed column can still be the
+  value from before the wait on Postgres. To check a count, lock the parent row by its id first,
+  then count in a second statement. On SurrealDB, also change the parent row in the block, a
+  counter for example: a row that is only read isn't protected.
 
 Inside a block, `actions.x()`, a nested `atomic`, contained relations and Dio-only tables are
 refused. SQL lock waits and `secrets.get()` consent prompts aren't cut off by the 30-second limit, so

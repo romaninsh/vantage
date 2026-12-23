@@ -21,7 +21,7 @@ use vantage_rhai::rhai::{AST, Expr, FnPtr, Stmt};
 
 /// The verbs that return a narrowed copy of the handle they are called on,
 /// the backend extension `with_condition` included.
-const NARROWING_VERBS: [&str; 8] = [
+const NARROWING_VERBS: [&str; 9] = [
     "where",
     "where_expr",
     "sort",
@@ -29,12 +29,13 @@ const NARROWING_VERBS: [&str; 8] = [
     "limit",
     "offset",
     "ref",
+    "lock",
     "with_condition",
 ];
 
 /// Refuse `ast` when a statement outside value position ends on a narrowing
-/// verb (`where`, `where_expr`, `sort`, `search`, `limit`, `offset`, `ref`, `with_condition`) and so
-/// drops the handle it returns, as in `let open = table();
+/// verb (`where`, `where_expr`, `sort`, `search`, `limit`, `offset`, `ref`,
+/// `lock`, `with_condition`) and so drops the handle it returns, as in `let open = table();
 /// open.where("status", "open");`. `has_value` says whether the script's
 /// value is used: when it is, the statement giving the script its value may
 /// end on a narrowing verb.
@@ -47,7 +48,7 @@ const NARROWING_VERBS: [&str; 8] = [
 /// pass the closure inline.
 ///
 /// The check covers the script's top-level statements and the bodies of
-/// `if`/`else`, `try`/`catch`, blocks and loops. It doesn't descend into
+/// `if`/`else`, `try`/`catch`, `atomic`/`rollback`, blocks and loops. It doesn't descend into
 /// `fn` definitions or `switch` arms. `what` names the script in the error.
 pub fn reject_dropped_narrowing(ast: &AST, what: &'static str, has_value: bool) -> Result<()> {
     check_block(ast.statements(), has_value, what)
@@ -65,6 +66,7 @@ fn check_statement(statement: &Stmt, in_value_position: bool, what: &'static str
     match statement {
         Stmt::Expr(expr) => match expr.as_ref() {
             Expr::Stmt(block) => check_block(block.statements(), in_value_position, what),
+            Expr::Custom(..) => check_custom(expr, in_value_position, what),
             expr if !in_value_position && ends_on_narrowing(expr) => Err(error!(
                 "this statement's table handle is discarded; chain the calls or assign it",
                 script = what,
@@ -73,6 +75,8 @@ fn check_statement(statement: &Stmt, in_value_position: bool, what: &'static str
             .mark_incorrect_usage()),
             _ => Ok(()),
         },
+        Stmt::Var(var, ..) => check_custom(&var.1, true, what),
+        Stmt::Return(Some(expr), ..) => check_custom(expr, true, what),
         Stmt::Block(block) => check_block(block.statements(), in_value_position, what),
         Stmt::If(flow, _) => {
             check_block(flow.body.statements(), in_value_position, what)?;
@@ -91,6 +95,22 @@ fn check_statement(statement: &Stmt, in_value_position: bool, what: &'static str
         Stmt::For(parts, _) => check_block(parts.2.body.statements(), false, what),
         _ => Ok(()),
     }
+}
+
+/// The blocks of custom syntax, `atomic { .. } rollback (e) { .. }`. The body's
+/// last statement gives the syntax its value; the arm's value is dropped.
+fn check_custom(expr: &Expr, in_value_position: bool, what: &'static str) -> Result<()> {
+    let Expr::Custom(custom, _) = expr else {
+        return Ok(());
+    };
+    let blocks = custom.inputs.iter().filter_map(|input| match input {
+        Expr::Stmt(block) => Some(block),
+        _ => None,
+    });
+    for (i, block) in blocks.enumerate() {
+        check_block(block.statements(), in_value_position && i == 0, what)?;
+    }
+    Ok(())
 }
 
 /// A `.`-chain whose last call is a narrowing verb.

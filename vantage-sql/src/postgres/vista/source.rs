@@ -30,7 +30,7 @@ use crate::postgres::types::AnyPostgresType;
 use crate::postgres::vista::factory::PostgresVistaFactory;
 use crate::primitives::identifier::ident;
 use crate::primitives::json_extract::json_extract;
-use crate::sql_vista::{Shell, SqlShellDialect, SqlTableShell};
+use crate::sql_vista::{Shell, SqlShellDialect, SqlTableShell, is_query_sourced};
 
 pub type PostgresTableShell<E = EmptyEntity> = SqlTableShell<PostgresDB, E, PostgresChannels>;
 
@@ -75,6 +75,10 @@ impl SqlShellDialect for PostgresDB {
 
     fn cbor(value: AnyPostgresType) -> CborValue {
         value.into_value()
+    }
+
+    fn reads_a_query<E: Entity<Self::Value>>(table: &Table<Self, E>) -> bool {
+        is_query_sourced(table.source())
     }
 
     fn in_transaction(&self, tx: &Transaction) -> Result<Self> {

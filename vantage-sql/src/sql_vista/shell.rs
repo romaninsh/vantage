@@ -272,10 +272,17 @@ where
     }
 
     /// Postgres and MySQL then read `FOR UPDATE`. SQLite renders nothing:
-    /// its `BEGIN IMMEDIATE` already holds the write lock.
+    /// its `BEGIN IMMEDIATE` already holds the write lock. A table over a
+    /// query is refused: MySQL would lock none of the rows behind it.
     fn set_lock(&mut self) -> Result<()> {
         if self.table.data_source().transaction().is_none() {
             return Err(error!("lock() needs a transaction"));
+        }
+        if T::reads_a_query(&self.table) {
+            return Err(error!(
+                "lock() can't lock the rows of a table over a query; lock the table the query reads",
+                table = self.table.table_name()
+            ));
         }
         self.table.set_lock();
         Ok(())

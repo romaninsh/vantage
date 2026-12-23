@@ -10,7 +10,7 @@ use ciborium::Value as CborValue;
 use indexmap::IndexMap;
 use vantage_dataset::prelude::*;
 use vantage_types::Record;
-use vantage_vista::{Capability, NativeCondition, VistaFactory};
+use vantage_vista::{Capability, NativeCondition, Transaction, VistaFactory};
 
 use fixture::{Fixture, order, sorted_ids, spec, stored_orders};
 
@@ -57,6 +57,9 @@ async fn modify_script_composes_with_rhai_source() -> TestResult {
         !orders.capabilities().has(Capability::Insert),
         "query-sourced vista is read-only"
     );
+    // MySQL would lock none of the rows the query reads.
+    let refused = Transaction::new().wrap(&orders).lock().unwrap_err();
+    assert!(refused.to_string().contains("table over a query"));
     assert_eq!(sorted_ids(&orders.list_values().await?), vec!["o1", "o2"]);
 
     f.drop_tables().await;

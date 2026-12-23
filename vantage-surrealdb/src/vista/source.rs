@@ -22,6 +22,7 @@ use vantage_table::conditions::ConditionHandle;
 use vantage_table::pagination::Pagination;
 use vantage_table::table::Table;
 use vantage_table::traits::column_like::ColumnLike;
+use vantage_table::traits::table_source::TableSource;
 use vantage_types::{EmptyEntity, Entity, Record, rfc3339_to_tag12, temporal};
 use vantage_vista::{
     ColumnFamily, Condition, NativeCondition, Page, Preview, SortDirection, TableShell,
@@ -448,6 +449,16 @@ where
             table: self.table.with_data_source(source),
             ..self.clone()
         }))
+    }
+
+    /// Reads don't change: SurrealDB fails the second of two transactions
+    /// that write one record, so of several that read a record and write it
+    /// back, one commits.
+    fn set_lock(&mut self) -> Result<()> {
+        if self.table.data_source().transaction().is_none() {
+            return Err(error!("lock() needs a transaction"));
+        }
+        Ok(())
     }
 
     /// SurrealDB's expression vocabulary under `surreal::` (with the

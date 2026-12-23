@@ -22,7 +22,7 @@ use crate::sqlite::vista::rhai_source::register_sqlite_onto;
 
 use crate::condition::{SqliteCondition, build_sql_binary, null_safe};
 use crate::primitives::identifier::ident;
-use crate::sql_vista::{Shell, SqlShellDialect, SqlTableShell};
+use crate::sql_vista::{Shell, SqlShellDialect, SqlTableShell, is_query_sourced};
 use crate::sqlite::SqliteDB;
 use crate::sqlite::impls::table_source::IS_TEMPLATES;
 use crate::sqlite::operation::SqliteOperation;
@@ -42,6 +42,10 @@ impl SqlShellDialect for SqliteDB {
 
     fn cbor(value: AnySqliteType) -> CborValue {
         value.into_value()
+    }
+
+    fn reads_a_query<E: Entity<Self::Value>>(table: &Table<Self, E>) -> bool {
+        is_query_sourced(table.source())
     }
 
     fn in_transaction(&self, tx: &Transaction) -> Result<Self> {
