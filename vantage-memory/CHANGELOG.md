@@ -2,7 +2,7 @@
 
 ## 5.6.0 — 2026-12-22
 
-- `Vista::lock()` is accepted inside a transaction, so a script with `lock()` runs over a memory store too. Nothing else changes: a transaction already claims the whole store. Outside a transaction it fails with `lock() needs a transaction`.
+- `Vista::lock()` is accepted inside a transaction, so a script with `lock()` runs over a memory store. It adds no locking, because a transaction already claims the whole store; a write outside any transaction doesn't wait for it. Outside a transaction `lock()` fails with `lock() needs a transaction`.
 
 ## 5.5.0 — 2026-12-17
 

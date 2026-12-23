@@ -2,7 +2,7 @@
 
 ## 0.21.6 — 2026-12-22
 
-- `Vista::lock()` on a table over a query (`rhai:` or `base:`) is refused, `lock() can't lock the rows of a table over a query; lock the table the query reads`. This holds for all three databases. MySQL doesn't lock the rows behind the query and gives no error, so the lock protected nothing.
+- `Vista::lock()` on a table over a query (`rhai:` or `base:`) is refused on SQLite, PostgreSQL and MySQL, with `lock() can't lock the rows of a table over a query; lock the table the query reads`. Lock the table the query reads instead. MySQL locked none of the rows behind the query and gave no error.
 
 ## 0.21.5 — 2026-12-17
 

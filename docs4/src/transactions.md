@@ -340,9 +340,9 @@ atomic {
 
 Without it, two runs on Postgres or MySQL can both read the code as unused, and both go on. `lock()`
 returns a new handle, whose `get`, `list`, `first` and `ids` [lock the rows](#locking-reads) they
-return until the block ends. After a `ref`, those are the related rows. Outside a block, `lock()`
-fails with `lock() needs a transaction`; before `count()`, and on a SQL table over a query, it is
-refused.
+return until the block ends. After a `ref`, those are the related rows. Outside a block, a read
+through that handle fails with `lock() needs a transaction`; `lock().count()`, and a read with
+`lock()` on a SQL table over a query, are refused.
 
 - **Use the handle it returns.** `t.lock(); t.get(id)` reads without a lock. Action bodies aren't
   checked for such a dropped handle.

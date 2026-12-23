@@ -2,7 +2,7 @@
 
 ## 3.7.0 — 2026-12-22
 
-- `Vista::lock()` is accepted inside a transaction, so a script with `lock()` runs on SurrealDB as on SQL. Reads don't change: SurrealDB already fails the second of two transactions that write one record. A record that is read locked but not written isn't protected. Outside a transaction it fails with `lock() needs a transaction`.
+- `Vista::lock()` is accepted inside a transaction, so a script with `lock()` runs on SurrealDB. Reads don't change: SurrealDB already fails the second of two transactions that write one record. A record that is read with `lock()` but not written isn't protected. Outside a transaction it fails with `lock() needs a transaction`.
 
 ## 3.6.0 — 2026-12-17
 
