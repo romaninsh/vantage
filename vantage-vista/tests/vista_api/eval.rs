@@ -209,34 +209,6 @@ fn a_time_tag_orders_against_text_and_time() {
 }
 
 #[test]
-fn a_duration_tag_orders_by_length() {
-    let dur = |s: &str| CborValue::Tag(13, Box::new(t(s)));
-    // Each is longer than the one before it; as text, most would sort wrong.
-    let rising = [
-        "0ns", "9ns", "1µs", "2ms", "1s500ms", "45m", "1h", "10h", "1d", "1w", "1y",
-    ];
-    for pair in rising.windows(2) {
-        let (short, long) = (dur(pair[0]), dur(pair[1]));
-        assert_eq!(cbor_cmp(&short, &long), Ordering::Less, "{pair:?}");
-        assert_eq!(cbor_cmp(&long, &short), Ordering::Greater, "{pair:?}");
-    }
-    let meta = VistaMetadata::new();
-    let row = rec(&[("took", dur("2h45m"))]);
-    assert!(cond("took", FilterOp::Eq, dur("9900s")).matches(&row, &meta));
-    assert!(!cond("took", FilterOp::Ne, dur("9900s")).matches(&row, &meta));
-    assert!(cond("took", FilterOp::Lt, dur("10h")).matches(&row, &meta));
-
-    // Mixed with plain text and with a tag that holds no duration, it is
-    // still one order: every pair agrees with the sorted position.
-    let sorted = [dur("2h"), dur("10h"), dur("1x"), t("10h"), t("2h")];
-    for (i, a) in sorted.iter().enumerate() {
-        for (j, b) in sorted.iter().enumerate() {
-            assert_eq!(cbor_cmp(a, b), i.cmp(&j), "{a:?} vs {b:?}");
-        }
-    }
-}
-
-#[test]
 fn mixed_types_compare_deterministically() {
     let pairs = [
         (t("a"), i(1)),

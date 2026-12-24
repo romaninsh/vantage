@@ -140,7 +140,7 @@ impl SurrealTypeVariants {
 mod bool;
 mod datetime;
 mod decimal;
-pub(crate) mod duration;
+mod duration;
 mod generic;
 mod numbers;
 mod string;

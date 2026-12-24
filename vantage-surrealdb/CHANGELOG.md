@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.8.1 — 2026-12-24
+
+- A vista reads a duration as SurrealDB's compact `Tag(14, [seconds, nanos])` again, as it did up to 3.7.0, so a grid shows a list such as `[9900]` again. The text form of 3.8.0, `Tag(13, "2h45m")`, is withdrawn: one duration form for every driver is being designed, and callers would have had to change twice. A write still takes either form, and clearing a `duration` or `decimal` field still saves no value.
+
 ## 3.8.0 — 2026-12-24
 
 - A vista reads a duration as its text, `Tag(13, "2h45m")`, in SurrealDB's own notation (`1w2d`, `1s500ms`, `0ns` for none). It used to pass SurrealDB's compact form through, `Tag(14, [seconds, nanos])` with zeros left out, which read above the driver as a list: `[9900]` in a grid, `[]` for none, and a Rhai script that copied one `duration` column to another was refused with "`[]` doesn't fit type `duration`". The text writes back to a `duration` column as it is. Durations nested in objects and arrays read the same way. Code that decodes `Tag(14, …)` from a vista read has to take the text instead.
