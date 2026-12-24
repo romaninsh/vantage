@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.8.0 — 2026-12-24
+
+- A vista reads a duration as its text, `Tag(13, "2h45m")`, in SurrealDB's own notation (`1w2d`, `1s500ms`, `0ns` for none). It used to pass SurrealDB's compact form through, `Tag(14, [seconds, nanos])` with zeros left out, which read above the driver as a list: `[9900]` in a grid, `[]` for none, and a Rhai script that copied one `duration` column to another was refused with "`[]` doesn't fit type `duration`". The text writes back to a `duration` column as it is. Durations nested in objects and arrays read the same way. Code that decodes `Tag(14, …)` from a vista read has to take the text instead.
+- Clearing a `duration` or `decimal` field in a form saves no value. The form sends an empty text inside the type's tag, which used to be refused. As a condition's value it compares like `""`.
+
 ## 3.7.0 — 2026-12-22
 
 - `Vista::lock()` is accepted inside a transaction, so a script with `lock()` runs on SurrealDB. Reads don't change: SurrealDB already fails the second of two transactions that write one record. A record that is read with `lock()` but not written isn't protected. Outside a transaction it fails with `lock() needs a transaction`.

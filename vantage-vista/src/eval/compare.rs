@@ -22,6 +22,8 @@ use ciborium::Value as CborValue;
 ///   against another datetime, and its text otherwise.
 /// - A CBOR time of day (`Tag(101, Text)`, `HH:MM:SS[.fraction]`) is taken
 ///   as its text, so it orders against another time and against text.
+/// - Two SurrealDB durations (`Tag(13, Text)`, `2h45m`) compare by length;
+///   one whose text doesn't read as a duration sorts after those that do.
 /// - A CBOR standard datetime against anything else is taken as its text,
 ///   so it orders against, and equals, dates a source stores as text.
 ///   RFC 3339 strings with the same offset sort lexically.
@@ -33,7 +35,7 @@ use ciborium::Value as CborValue;
 ///
 /// [`VistaQuery::sort_rows`]: crate::VistaQuery::sort_rows
 pub fn cbor_cmp(a: &CborValue, b: &CborValue) -> Ordering {
-    if let Some(order) = instant_cmp(a, b) {
+    if let Some(order) = temporal_cmp(a, b) {
         return order;
     }
     let (a, b) = (datetime_as_text(a), datetime_as_text(b));
@@ -48,10 +50,54 @@ pub fn cbor_cmp(a: &CborValue, b: &CborValue) -> Ordering {
     }
 }
 
-/// The order of two datetime values by the moment each stands for; `None`
-/// unless both are datetimes [`cbor_cmp`] reads as instants.
-pub(super) fn instant_cmp(a: &CborValue, b: &CborValue) -> Option<Ordering> {
-    Some(instant(a)?.cmp(&instant(b)?))
+/// The order of two datetimes by the moment each stands for, or of two
+/// durations by length; `None` for any other pair.
+pub(super) fn temporal_cmp(a: &CborValue, b: &CborValue) -> Option<Ordering> {
+    if let (Some(a), Some(b)) = (instant(a), instant(b)) {
+        return Some(a.cmp(&b));
+    }
+    let (CborValue::Tag(13, a), CborValue::Tag(13, b)) = (a, b) else {
+        return None;
+    };
+    let nanos = |value: &CborValue| value.as_text().and_then(duration_nanos);
+    match (nanos(a), nanos(b)) {
+        (Some(a), Some(b)) => Some(a.cmp(&b)),
+        (Some(_), None) => Some(Ordering::Less),
+        (None, Some(_)) => Some(Ordering::Greater),
+        (None, None) => None,
+    }
+}
+
+/// SurrealDB duration text (`2h45m`, `1s500ms`) in nanoseconds; a year is
+/// 365 days.
+fn duration_nanos(text: &str) -> Option<u128> {
+    let mut rest = text.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let mut total: u128 = 0;
+    while !rest.is_empty() {
+        let (amount, tail) = rest.split_at(rest.find(|c: char| !c.is_ascii_digit())?);
+        let (unit, tail) = tail.split_at(
+            tail.find(|c: char| c.is_ascii_digit())
+                .unwrap_or(tail.len()),
+        );
+        let nanos: u128 = match unit {
+            "ns" => 1,
+            "us" | "µs" => 1_000,
+            "ms" => 1_000_000,
+            "s" => 1_000_000_000,
+            "m" => 60 * 1_000_000_000,
+            "h" => 3_600 * 1_000_000_000,
+            "d" => 86_400 * 1_000_000_000,
+            "w" => 604_800 * 1_000_000_000,
+            "y" => 31_536_000 * 1_000_000_000,
+            _ => return None,
+        };
+        total = total.checked_add(amount.parse::<u128>().ok()?.checked_mul(nanos)?)?;
+        rest = tail;
+    }
+    Some(total)
 }
 
 /// The text inside a CBOR standard datetime (`Tag(0, Text)`), date

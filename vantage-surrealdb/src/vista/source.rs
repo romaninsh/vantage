@@ -10,6 +10,7 @@ mod scripted;
 mod watch;
 
 use std::borrow::Cow;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use ciborium::Value as CborValue;
@@ -32,7 +33,8 @@ use vantage_vista::{
 use crate::surrealdb::SurrealDB;
 use crate::surrealdb::declared::declared_name;
 use crate::thing::Thing;
-use crate::types::AnySurrealType;
+use crate::types::duration::format_duration;
+use crate::types::{AnySurrealType, SurrealType};
 use crate::vista::factory::SurrealVistaFactory;
 
 #[cfg(feature = "rhai")]
@@ -188,7 +190,10 @@ fn temporal_cell(kind: Option<&str>, value: &CborValue) -> Option<CborValue> {
     }
 }
 
-/// Every datetime in `value`, nested ones too, as a carrier instant.
+/// Every datetime in `value`, nested ones too, as a carrier instant, and
+/// every duration as its text (`Tag(13, "2h45m")`): SurrealDB's compact
+/// `Tag(14, [seconds, nanos])` reads as a list everywhere above the driver.
+/// A write takes the text back.
 fn instants(value: CborValue) -> CborValue {
     match value {
         CborValue::Array(items) => CborValue::Array(items.into_iter().map(instants).collect()),
@@ -200,6 +205,15 @@ fn instants(value: CborValue) -> CborValue {
             temporal::as_instant(&tag12)
                 .map(|at| temporal::instant(&at))
                 .unwrap_or(tag12)
+        }
+        CborValue::Tag(14, inner) => {
+            let tag14 = CborValue::Tag(14, inner);
+            match Duration::from_cbor(tag14.clone()) {
+                Some(duration) => {
+                    CborValue::Tag(13, Box::new(CborValue::Text(format_duration(duration))))
+                }
+                None => tag14,
+            }
         }
         other => other,
     }

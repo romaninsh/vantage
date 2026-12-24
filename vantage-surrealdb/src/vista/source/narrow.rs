@@ -95,6 +95,10 @@ where
             }
             CborValue::Null | CborValue::Tag(6, _) => value.clone(),
             CborValue::Text(text) if text.is_empty() => value.clone(),
+            // A tagged empty duration or decimal, which SurrealDB can't parse.
+            CborValue::Tag(10 | 13, inner) if matches!(&**inner, CborValue::Text(s) if s.is_empty()) => {
+                CborValue::Text(String::new())
+            }
             _ => {
                 let value = match super::declared_kind(&self.table, field) {
                     Some("date") => instant_as_date(value),
