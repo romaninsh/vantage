@@ -82,7 +82,7 @@ pub(super) async fn run_chunk_callback(
     let visible = if visible.is_empty()
         && (force_load || !state.settled.load(std::sync::atomic::Ordering::SeqCst))
     {
-        0..state.page_size.max(1)
+        0..state.page_size().max(1)
     } else {
         visible
     };
@@ -90,7 +90,7 @@ pub(super) async fn run_chunk_callback(
     // grid re-declares only the rows it shows, and a page says whether the
     // set ends inside it (short) or is counted (full).
     let visible = if state.counter.fresh_set() && visible.start == 0 {
-        0..visible.end.max(state.page_size.max(1))
+        0..visible.end.max(state.page_size().max(1))
     } else {
         visible
     };
@@ -216,7 +216,7 @@ pub(super) async fn run_chunk_callback(
         let page = if total_known {
             start..effective_range.end
         } else {
-            start..(start + state.page_size.max(1)).min(effective_range.end)
+            start..(start + state.page_size().max(1)).min(effective_range.end)
         };
         let before = state.load_push_count();
         result = priority

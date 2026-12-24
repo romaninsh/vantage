@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use tokio::sync::{Notify, mpsc};
@@ -73,9 +73,14 @@ pub(crate) struct SharedRows {
     /// as one of them holds them.
     pub(crate) views: Mutex<HashMap<ViewId, ViewHook>>,
 
-    /// The page size of the view that built these rows: one list page, the
-    /// on-open fetch, and how far a fetch grows past a viewport.
-    pub(crate) page_size: usize,
+    /// The largest page size of the views that have read these rows: one list
+    /// page, the on-open fetch, and how far a fetch grows past a viewport.
+    /// It grows as views join and stays when they leave.
+    page_size: AtomicUsize,
+    /// The page size of the view that built these rows: how many rows a load
+    /// from the top needs for a full answer to send the count. Fixed, because
+    /// a larger view can join while that load is queued or running.
+    pub(crate) first_page: usize,
 
     pub(crate) reload_notify: Arc<Notify>,
     pub(crate) viewport_tx: mpsc::UnboundedSender<ViewportRequest>,
@@ -233,13 +238,23 @@ impl SharedRows {
     /// whose last view left are closed for good — their work was aborted —
     /// so the hook comes back and the caller builds fresh rows. Checked and
     /// inserted under the `views` lock that [`detach`](Self::detach) takes.
-    pub(crate) fn try_attach(&self, view: ViewId, hook: ViewHook) -> Result<(), ViewHook> {
+    pub(crate) fn try_attach(
+        &self,
+        view: ViewId,
+        hook: ViewHook,
+        page_size: usize,
+    ) -> Result<(), ViewHook> {
         let mut views = self.views.lock().unwrap_or_else(|e| e.into_inner());
         if views.is_empty() {
             return Err(hook);
         }
+        self.page_size.fetch_max(page_size, Ordering::SeqCst);
         views.insert(view, hook);
         Ok(())
+    }
+
+    pub(crate) fn page_size(&self) -> usize {
+        self.page_size.load(Ordering::SeqCst)
     }
 
     /// Detach `view` and hand back its hook. When it was the last view, the

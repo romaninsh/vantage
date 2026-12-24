@@ -157,7 +157,7 @@ pub(super) async fn finish_chunk_load(state: &Arc<SharedRows>, pending: PendingC
             // down, it is counted unless it ended the set.
             let full = effective_len > 0 && pushed >= effective_len;
             let full_first_page =
-                effective_range.start == 0 && effective_len >= state.page_size.max(1) && full;
+                effective_range.start == 0 && effective_len >= state.first_page.max(1) && full;
             let re_read = state.counter.note_load();
             let fresh_set_far = state.counter.take_fresh_set() && effective_range.start > 0 && full;
             let ever_asked = state.counter.ever_asked();

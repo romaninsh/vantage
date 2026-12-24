@@ -119,7 +119,7 @@ impl SharedRows {
                     .collect();
                 if requests.is_empty() {
                     requests.push(ViewportRequest {
-                        range: 0..self.page_size,
+                        range: 0..self.page_size(),
                         force_load: true,
                         priority: Priority::Essential,
                         view: None,

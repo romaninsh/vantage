@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.3 — 2026-12-24
+
+- Fix: a paged view no longer loads one row per query because a view with a smaller page opened first. Views of one query share their rows, and the shared rows kept the page size of the view that built them. Beside a one-row view, a ten-row view over a source that states no total read its page row by row, on open and on every refresh. The rows now page by the largest page size of the views that have joined them.
+
 ## 2.3.2 — 2026-12-20
 
 - Fix: a record view opened by id with `load_on_miss` no longer stays blank when its row reaches the cache while it opens. A page load writes rows without an event, so a row that landed between the open's two cache checks left the view `NotFound` for good. The open now reads that row and shows it. A cached row outside the Dio's conditions still opens `NotFound`.
