@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.6.2 — 2026-12-24
+
+- `vantage_vista::eval` no longer compares `Tag(13, "2h45m")` durations by length, which 3.6.1 added. Only `vantage-surrealdb` 3.8.0 read durations in that form, and 3.8.1 withdraws it.
+
 ## 3.6.1 — 2026-12-24
 
 - `vantage_vista::eval` compares two durations (`Tag(13, "2h45m")`) by length, in conditions and sorts: `45m` sorts before `1h`, and `9900s` equals `2h45m`. It used to compare their text.

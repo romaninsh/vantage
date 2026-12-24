@@ -9,9 +9,8 @@
 //!   key, or a dotted path into nested maps;
 //! - values compare by [`cbor_cmp`]: integers and floats numerically, two
 //!   datetimes (`Tag(0, Text)`, `Tag(12)`, or a `Tag(100, Text)` date as
-//!   midnight UTC) by instant, a datetime against text as its text, two
-//!   durations (`Tag(13, Text)`) by length, and `3 == 3.0`; equality and set
-//!   membership follow the same rules;
+//!   midnight UTC) by instant, a datetime against text as its text, and
+//!   `3 == 3.0`; equality and set membership follow the same rules;
 //! - a sort goes by the order column, then each tie-breaker column, puts
 //!   absent and null cells last in either direction, and breaks remaining
 //!   ties on id;
@@ -40,7 +39,7 @@ mod compare;
 mod path;
 mod search;
 
-use compare::{datetime_as_text, temporal_cmp};
+use compare::{datetime_as_text, instant_cmp};
 use path::blocked_at;
 use search::matches_search;
 
@@ -186,9 +185,9 @@ impl VistaQuery {
 
 /// Equal values, an integer and a float of the same number, two datetimes
 /// at the same instant (a date being midnight UTC, as [`cbor_cmp`] orders
-/// it), a datetime and the same text, or two durations of the same length.
+/// it), or a datetime and the same text.
 fn same(a: &CborValue, b: &CborValue) -> bool {
-    if let Some(order) = temporal_cmp(a, b) {
+    if let Some(order) = instant_cmp(a, b) {
         return order == Ordering::Equal;
     }
     let (a, b) = (datetime_as_text(a), datetime_as_text(b));

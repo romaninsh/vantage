@@ -173,8 +173,8 @@ fn binary(column: &str, _expected: &str, value: AnySurrealType) -> Result<AnySur
 /// A value already of `T`'s kind passes as it is, so a stored value written
 /// back is unchanged; anything else goes through `T`'s lenient decode.
 /// SurrealDB refuses tag 0 datetimes, so those are always re-encoded. So is a
-/// tag 13 duration, the form a vista reads: one duration has many texts, and
-/// a condition holds the compact form a write is checked against.
+/// tag 13 duration: one duration has many texts, and a condition holds the
+/// compact form a write is checked against.
 fn typed<T: SurrealType>(
     column: &str,
     expected: &str,
