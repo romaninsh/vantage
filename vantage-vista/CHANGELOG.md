@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.6.1 — 2026-12-24
+
+- `vantage_vista::eval` compares two durations (`Tag(13, "2h45m")`) by length, in conditions and sorts: `45m` sorts before `1h`, and `9900s` equals `2h45m`. It used to compare their text.
+
 ## 3.6.0 — 2026-12-22
 
 - Rhai: `table("code").lock().get(id)` inside `atomic` locks the row until the block ends, so of several runs that read it, check it and write it, one gets through. Without `lock()`, two runs on PostgreSQL or MySQL can both pass the check. `lock()` works before `get`, `list`, `first` and `ids`, and after a `ref` it locks the related rows. Outside `atomic` such a read fails with `lock() needs a transaction`, and `lock().count()` is refused.

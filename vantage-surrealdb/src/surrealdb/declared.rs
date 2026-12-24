@@ -119,6 +119,8 @@ fn is_absent(value: &CborValue) -> bool {
     match value {
         CborValue::Null | CborValue::Tag(6, _) => true,
         CborValue::Text(s) => s.is_empty(),
+        // A cleared duration or decimal field: the tag stays, its text is gone.
+        CborValue::Tag(10 | 13, inner) => matches!(&**inner, CborValue::Text(s) if s.is_empty()),
         _ => false,
     }
 }
@@ -170,7 +172,9 @@ fn binary(column: &str, _expected: &str, value: AnySurrealType) -> Result<AnySur
 
 /// A value already of `T`'s kind passes as it is, so a stored value written
 /// back is unchanged; anything else goes through `T`'s lenient decode.
-/// SurrealDB refuses tag 0 datetimes, so those are always re-encoded.
+/// SurrealDB refuses tag 0 datetimes, so those are always re-encoded. So is a
+/// tag 13 duration, the form a vista reads: one duration has many texts, and
+/// a condition holds the compact form a write is checked against.
 fn typed<T: SurrealType>(
     column: &str,
     expected: &str,
@@ -181,7 +185,7 @@ fn typed<T: SurrealType>(
         return Ok(AnySurrealType::new(None::<T>));
     }
     if value.type_variant() == Some(T::Target::TYPE_ENUM)
-        && !matches!(raw, CborValue::Tag(0, _))
+        && !matches!(raw, CborValue::Tag(0 | 13, _))
         && T::from_cbor(raw.clone()).is_some()
     {
         return Ok(value);

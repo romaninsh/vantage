@@ -6249,7 +6249,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-surrealdb"
-version = "3.7.0"
+version = "3.8.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -6348,7 +6348,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-vista"
-version = "3.6.0"
+version = "3.6.1"
 dependencies = [
  "async-stream",
  "async-trait",

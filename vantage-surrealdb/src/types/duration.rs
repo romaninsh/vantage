@@ -55,6 +55,39 @@ impl SurrealType for Duration {
     }
 }
 
+/// `duration` as SurrealDB writes it: `2h45m`, `1w2d`, `1s500ms`, and `0ns`
+/// for none. [`parse_duration`] reads it back to the same duration.
+pub(crate) fn format_duration(duration: Duration) -> String {
+    const UNITS: [(u64, &str); 6] = [
+        (31_536_000, "y"),
+        (604_800, "w"),
+        (86_400, "d"),
+        (3_600, "h"),
+        (60, "m"),
+        (1, "s"),
+    ];
+    const FRACTIONS: [(u32, &str); 3] = [(1_000_000, "ms"), (1_000, "µs"), (1, "ns")];
+    let mut out = String::new();
+    let mut secs = duration.as_secs();
+    for (size, unit) in UNITS {
+        if secs >= size {
+            out.push_str(&format!("{}{unit}", secs / size));
+            secs %= size;
+        }
+    }
+    let mut nanos = duration.subsec_nanos();
+    for (size, unit) in FRACTIONS {
+        if nanos >= size {
+            out.push_str(&format!("{}{unit}", nanos / size));
+            nanos %= size;
+        }
+    }
+    if out.is_empty() {
+        out.push_str("0ns");
+    }
+    out
+}
+
 /// SurrealDB duration text: one or more `<integer><unit>`, units `y w d h m
 /// s ms us µs ns` (a year is 365 days).
 fn parse_duration(text: &str) -> Option<Duration> {
