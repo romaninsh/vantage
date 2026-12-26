@@ -212,7 +212,11 @@ impl Batch {
         // set, so several gets cost more than reading the set once.
         let windowed = inner.master.capabilities().has(Capability::Window);
         if reread || (rechecks.len() > 1 && !windowed) {
-            return dio.refresh().await;
+            let mark = inner.pending_flashes.mark();
+            dio.refresh().await?;
+            // The refresh leaves alone a row whose flash settled meanwhile,
+            // so the fact about it is still to be applied.
+            rechecks.retain(|id| inner.pending_flashes.guarded_since(&mark, id));
         }
         for id in rechecks {
             inner.recheck(&id).await?;
