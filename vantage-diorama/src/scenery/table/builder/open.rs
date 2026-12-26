@@ -89,7 +89,7 @@ impl TableSceneryBuilder {
             None
         } else {
             dio.shared_rows(&key)
-                .filter(|rows| rows.try_attach(id, hook()).is_ok())
+                .filter(|rows| rows.try_attach(id, hook(), page_size).is_ok())
         };
         // Rows another view loaded may hold rows the master dropped with no
         // change to say so; this view's first viewport re-pulls them.
@@ -174,7 +174,7 @@ fn register(
 ) -> Arc<SharedRows> {
     loop {
         let winner = dio.register_shared_rows(key.clone(), rows.clone());
-        if Arc::ptr_eq(&winner, &rows) || winner.try_attach(id, hook()).is_ok() {
+        if Arc::ptr_eq(&winner, &rows) || winner.try_attach(id, hook(), rows.page_size()).is_ok() {
             return winner;
         }
     }
@@ -207,8 +207,8 @@ async fn fetch_on_open(rows: &SharedRows, dio: &Arc<DioInner>, view: ViewId) {
     }
     let seeded_end = rows.rows.read().unwrap().keys().next_back().map(|i| i + 1);
     let range = match seeded_end {
-        Some(end) => 0..end.clamp(rows.page_size, rows.page_size * WARM_REPULL_PAGES),
-        None => 0..rows.page_size,
+        Some(end) => 0..end.clamp(rows.page_size(), rows.page_size() * WARM_REPULL_PAGES),
+        None => 0..rows.page_size(),
     };
     // `force_load` means this fetch runs even when the cache already covers
     // the range — i.e. opening ALWAYS goes to the master. That is the other
@@ -239,7 +239,7 @@ async fn fetch_on_open(rows: &SharedRows, dio: &Arc<DioInner>, view: ViewId) {
                 vantage_core::Priority::Background
             },
             view: if seeded_end.is_some() {
-                rows.record_viewport(view, 0..rows.page_size);
+                rows.record_viewport(view, 0..rows.page_size());
                 None
             } else {
                 Some(view)

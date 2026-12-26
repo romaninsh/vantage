@@ -21,7 +21,7 @@ pub(crate) fn resume_hydration(state: &Arc<SharedRows>) {
     if !sweeps_whole_index(state, &dio_inner) {
         return;
     }
-    let range = 0..state.page_size;
+    let range = 0..state.page_size();
     let sweep = run_detail_for_range(state.clone(), range, state.sweep_ticket.clone());
     state.tasks.hold(dio_inner.lens.runtime.spawn(sweep));
 }

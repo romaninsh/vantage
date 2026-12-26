@@ -60,7 +60,7 @@ pub(super) fn choose_window(
         // means the inference was right and the hole clamp keeps it.
         match compute_fetch_range(state, visible, None) {
             Some(r) => r,
-            None => advertised_end..advertised_end + state.page_size,
+            None => advertised_end..advertised_end + state.page_size(),
         }
     } else {
         match compute_fetch_range(state, visible, total) {
@@ -120,7 +120,7 @@ pub(super) fn compute_fetch_range(
         return None;
     }
     let rows = state.rows.read().unwrap();
-    let page_size = state.page_size;
+    let page_size = state.page_size();
 
     let mut first_uncached: Option<usize> = None;
     let mut last_uncached: Option<usize> = None;

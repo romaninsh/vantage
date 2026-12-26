@@ -12,7 +12,7 @@ use vantage_core::Result;
 use vantage_diorama::{LoadState, Loader};
 use vantage_vista::{Condition, FilterOp, SortDirection, Vista};
 
-use support::views::{ids, paged, rest_loader, serve, shell};
+use support::views::{ids, paged, rest_loader, serve, serve_window, shell};
 use support::{eager_dio, eventually};
 
 /// Holds every load until released; re-armed, it holds the next ones.
@@ -52,6 +52,13 @@ fn gated_loader(gate: Arc<Gate>) -> Loader {
             gate.pass().await;
             serve(cx, range, query, sink).await
         }
+    })
+}
+
+/// [`rest_loader`] over a source that never states a total.
+fn totalless_loader() -> Loader {
+    Loader::paged(|cx, range, query, sink| async move {
+        serve_window(cx, range, query, sink, false).await
     })
 }
 
@@ -126,6 +133,66 @@ async fn a_repointed_view_joins_a_live_view_of_its_new_query() -> Result<()> {
         (calls.fetch_window, calls.count),
         (2, 2),
         "the re-pointed view joined the live beta rows: {calls:?}"
+    );
+    Ok(())
+}
+
+/// A source that states no total is read a page at a time. The page is the
+/// larger view's, whichever view built the rows: a web page's count keeps a
+/// one-row view open beside its list.
+#[tokio::test]
+async fn a_view_joining_a_smaller_views_rows_reads_its_own_page_at_once() -> Result<()> {
+    let shell = shell();
+    let probe = shell.clone();
+    let dio = paged(shell, totalless_loader()).await?;
+    let settle = || tokio::time::sleep(Duration::from_millis(200)); // past the viewport debounce
+    let known = || Condition::new("name", FilterOp::Ne, "delta");
+
+    let one = dio.table_scenery().page_size(1).open().await?;
+    let one_known = dio
+        .table_scenery()
+        .page_size(1)
+        .filter(known())
+        .open()
+        .await?;
+    for view in [&one, &one_known] {
+        view.set_viewport(0..1, 0..0);
+        assert!(eventually(Duration::from_secs(5), || view.row(0).is_some()).await);
+    }
+    settle().await;
+
+    let before = probe.calls().fetch_window;
+    let list = dio.table_scenery().page_size(10).open().await?;
+    list.set_viewport(0..10, 0..0);
+    assert!(eventually(Duration::from_secs(5), || ids(&list).len() == 3).await);
+    settle().await;
+    let opened = probe.calls().fetch_window;
+    assert_eq!(opened - before, 1, "opened onto the one-row view's rows");
+
+    list.set_filters(vec![known()]);
+    assert!(eventually(Duration::from_secs(5), || ids(&list).len() == 3).await);
+    settle().await;
+    let repointed = probe.calls().fetch_window;
+    assert_eq!(repointed - opened, 1, "moved onto the one-row view's rows");
+    Ok(())
+}
+
+/// The one-row view's first load is still a full page once a larger view has
+/// joined its rows, so the set is counted.
+#[tokio::test]
+async fn a_larger_view_joining_before_the_first_load_still_gets_the_total() -> Result<()> {
+    let dio = paged(shell(), totalless_loader()).await?;
+    let one = dio.table_scenery().page_size(1).open().await?;
+    let list = dio.table_scenery().page_size(2).open().await?;
+    one.set_viewport(0..1, 0..0);
+    list.set_viewport(0..2, 0..0);
+    assert!(
+        eventually(Duration::from_secs(2), || {
+            list.view_stats().total == Some(3) && one.view_stats().total == Some(3)
+        })
+        .await,
+        "the set was never counted: {:?}",
+        list.view_stats()
     );
     Ok(())
 }

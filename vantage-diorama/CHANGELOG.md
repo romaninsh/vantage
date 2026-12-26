@@ -6,6 +6,7 @@
 - Fix: a Dio re-reading a row another Dio reported no longer undoes an edit saved through it while the read was running.
 - Fix: refreshing an augmented Dio no longer undoes an edit saved while the refresh was listing the master.
 - Several rows to re-read at once over a source without `Window` cost one re-read of the set instead of a `get` each, which on many of these sources lists the whole set.
+- Fix: a paged view no longer loads one row per query because a view with a smaller page opened first. Views of one query share their rows, and the shared rows kept the page size of the view that built them. Beside a one-row view, a ten-row view over a source that states no total read its page row by row, on open and on every refresh. The rows now page by the largest page size of the views that have joined them.
 
 ## 2.3.2 — 2026-12-20
 
