@@ -150,7 +150,7 @@ impl SharedRows {
         if matches!(load, LoadState::Loading | LoadState::Failed(_)) {
             return 0;
         }
-        let page = self.page_size.max(1);
+        let page = self.page_size().max(1);
         if let Some(index) = self.index() {
             let listed = if self.local_refine() {
                 loaded

@@ -139,6 +139,9 @@ pub(crate) struct DioInner {
     /// Re-read every hub fact through the master instead of judging it. See
     /// [`DioBuilder::recheck_facts`](crate::DioBuilder::recheck_facts).
     pub(crate) recheck_facts: bool,
+    /// The definition this Dio's rows are read by, stamped on what it
+    /// publishes. See [`DioBuilder::row_shape`](crate::DioBuilder::row_shape).
+    pub(crate) row_shape: Option<String>,
     /// The live Dio whose subscription this one relies on instead of making
     /// its own: its changes reach this Dio through the hub. Held strongly,
     /// so the feed lives while a Dio relies on it.

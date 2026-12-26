@@ -249,6 +249,6 @@ pub(super) fn page_limit(state: &SharedRows, dio_inner: &DioInner) -> usize {
     if !windows && state.local_refine() {
         usize::MAX
     } else {
-        state.page_size.max(1)
+        state.page_size().max(1)
     }
 }

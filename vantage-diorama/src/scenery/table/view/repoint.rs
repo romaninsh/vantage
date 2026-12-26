@@ -155,7 +155,7 @@ impl TableView {
     /// had is asked of them, which costs nothing when they hold it already.
     fn attach(&self, rows: &SharedRows, hook: ViewHook) -> Result<(), ViewHook> {
         let viewport = hook.viewport.clone();
-        rows.try_attach(self.id, hook)?;
+        rows.try_attach(self.id, hook, self.page_size)?;
         if let Some(range) = viewport {
             loader::enqueue_viewport(
                 rows,

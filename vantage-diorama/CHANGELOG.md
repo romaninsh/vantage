@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.4.0 — 2026-12-26
+
+- `DioBuilder::row_shape(key)` names the definition a Dio's rows are read by. Give each its own when several definitions of one stored table (different columns, computed values or narrowing) share a hub. A row or a delete reported by a Dio of another shape is re-read through this Dio's own master. Before, the reported row was stored as it came, so a list lost its own computed columns or showed rows outside its definition, and a row that left one definition was removed from the others. Each shape has its own live subscription. Dios that set no shape exchange rows as before.
+- Fix: a Dio re-reading a row another Dio reported no longer undoes an edit saved through it while the read was running.
+- Fix: refreshing an augmented Dio no longer undoes an edit saved while the refresh was listing the master.
+- Several rows to re-read at once over a source without `Window` cost one re-read of the set instead of a `get` each, which on many of these sources lists the whole set.
+- Fix: a paged view no longer loads one row per query because a view with a smaller page opened first. Views of one query share their rows, and the shared rows kept the page size of the view that built them. Beside a one-row view, a ten-row view over a source that states no total read its page row by row, on open and on every refresh. The rows now page by the largest page size of the views that have joined them.
+
 ## 2.3.2 — 2026-12-20
 
 - Fix: a record view opened by id with `load_on_miss` no longer stays blank when its row reaches the cache while it opens. A page load writes rows without an event, so a row that landed between the open's two cache checks left the view `NotFound` for good. The open now reads that row and shows it. A cached row outside the Dio's conditions still opens `NotFound`.

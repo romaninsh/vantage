@@ -62,6 +62,8 @@ pub(crate) async fn refresh(dio: &Dio, kind: RefreshKind) -> Result<()> {
     let diffs = publishes && dio.inner.holds_whole_copy().await;
     let mut written = Vec::new();
     let mut dropped = Vec::new();
+    let pending = &dio.inner.pending_flashes;
+    let mark = pending.mark();
     let fresh = dio.master().list_values().await?;
     let cache = &dio.inner.cache;
     let existing = cache.list_values_with_status().await?;
@@ -80,9 +82,10 @@ pub(crate) async fn refresh(dio: &Dio, kind: RefreshKind) -> Result<()> {
     }
 
     for (id, list_row) in &fresh {
-        // A row with a flash in flight keeps its staged value — this
-        // snapshot may predate the write. The next refresh reconciles it.
-        if dio.inner.pending_flashes.contains(id) {
+        // A row with a flash in flight, or settled since the listing began,
+        // keeps its value: this snapshot may predate the write. The next
+        // refresh reconciles it.
+        if pending.guarded_since(&mark, id) {
             continue;
         }
         let gap = has_augment_gap(list_row, augmented);
@@ -131,7 +134,7 @@ pub(crate) async fn refresh(dio: &Dio, kind: RefreshKind) -> Result<()> {
         }
     }
     for id in existing.keys() {
-        if !fresh.contains_key(id) && !dio.inner.pending_flashes.contains(id) {
+        if !fresh.contains_key(id) && !pending.guarded_since(&mark, id) {
             cache.delete_value(id).await?;
             dropped.push(id.clone());
         }

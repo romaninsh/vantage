@@ -6,7 +6,7 @@ use std::sync::Arc;
 use vantage_core::{Result, error};
 use vantage_vista::{Vista, VistaMetadata, VistaQuery};
 
-use super::Dio;
+use super::{Dio, DioInner};
 use crate::augment::Augmentation;
 use crate::lens::Lens;
 use crate::lens::registry::DioKey;
@@ -26,6 +26,7 @@ pub struct DioBuilder {
     residual: VistaQuery,
     hub: Option<String>,
     recheck_facts: bool,
+    row_shape: Option<String>,
 }
 
 /// What [`DioBuilder::build`] resolved, handed to the Lens to spawn the Dio.
@@ -45,6 +46,7 @@ pub(crate) struct DioParts {
     /// The key given to [`DioBuilder::hub`], which a derived Dio inherits.
     pub(crate) explicit_hub: Option<String>,
     pub(crate) recheck_facts: bool,
+    pub(crate) row_shape: Option<String>,
 }
 
 impl DioBuilder {
@@ -58,6 +60,7 @@ impl DioBuilder {
             residual: VistaQuery::new(),
             hub: None,
             recheck_facts: false,
+            row_shape: None,
         }
     }
 
@@ -97,6 +100,29 @@ impl DioBuilder {
         self
     }
 
+    /// Name the definition this Dio's rows are read by, when the Dios in its
+    /// [`hub`](Self::hub) don't all read the stored table the same way: two
+    /// table files over one table, each with its own columns, computed
+    /// values or narrowing.
+    ///
+    /// Dios of one shape exchange rows as they are. What a Dio of another
+    /// shape reports about a row, a delete included, only says that the row
+    /// may have changed: this Dio re-reads it through its own master, so its
+    /// cache never takes a row read by another definition. A Dio with no
+    /// shape differs from every Dio with one. A Dio derived from this one
+    /// keeps the shape.
+    ///
+    /// The cost is one read per changed row in every open Dio of another
+    /// shape, or one re-read of the set when several rows change at once
+    /// over a source without [`Window`](vantage_vista::Capability::Window).
+    ///
+    /// Vistas of different shapes need different names: two with the same
+    /// name, recorded query and hub key share a cache table.
+    pub fn row_shape(mut self, key: impl Into<String>) -> Self {
+        self.row_shape = Some(key.into());
+        self
+    }
+
     /// Enrich each row from a second Vista, one row at a time: a cheap list
     /// pass over the master, then a detail pass per row that fetches and
     /// merges each augmentation's columns. Table sceneries on the Dio become
@@ -120,9 +146,10 @@ impl DioBuilder {
     /// Each change the master pushes also reaches every other Dio over the
     /// table on this Lens, live or not, judged against its own query. The
     /// first live Dio over the whole table (unnarrowed, nothing in its
-    /// residual) becomes the table's feed: a narrowed live Dio built while
-    /// it is up makes no subscription of its own and follows the feed's
-    /// changes instead, keeping the feed alive while it does.
+    /// residual) becomes the table's feed, one per
+    /// [`row_shape`](Self::row_shape): a narrowed live Dio of that shape
+    /// built while it is up makes no subscription of its own and follows the
+    /// feed's changes instead, keeping the feed alive while it does.
     pub fn live(mut self) -> Self {
         self.live = true;
         self
@@ -152,11 +179,12 @@ impl DioBuilder {
         self
     }
 
-    /// The parent's hub key and recheck setting, for a Dio narrowed from it:
-    /// it is still a Dio over the parent's table.
-    pub(crate) fn same_table_as(mut self, hub: Option<String>, recheck_facts: bool) -> Self {
-        self.hub = hub;
-        self.recheck_facts = recheck_facts;
+    /// The hub key, recheck setting and row shape of `parent`, for a Dio
+    /// narrowed from it: it is still a Dio over the parent's table.
+    pub(crate) fn same_table_as(mut self, parent: &DioInner) -> Self {
+        self.hub = parent.explicit_hub.clone();
+        self.recheck_facts = parent.recheck_facts;
+        self.row_shape = parent.row_shape.clone();
         self
     }
 
@@ -165,11 +193,11 @@ impl DioBuilder {
     /// [`live`](Self::live), its live follow.
     ///
     /// While a Dio with the same cache identity, the same augmentations (the
-    /// same `Arc`, as a derivation passes on), the same `live` setting, hub
-    /// and [`recheck_facts`](Self::recheck_facts) setting is held anywhere,
-    /// this returns that Dio instead, after checking its cache
-    /// against the refresher's `max_age`. Once every holder has dropped it,
-    /// the next build makes a new one.
+    /// same `Arc`, as a derivation passes on), the same `live` setting, hub,
+    /// [`recheck_facts`](Self::recheck_facts) setting and
+    /// [`row_shape`](Self::row_shape) is held anywhere, this returns that Dio
+    /// instead, after checking its cache against the refresher's `max_age`.
+    /// Once every holder has dropped it, the next build makes a new one.
     ///
     /// Fails when the master declares no id column, since every cached row
     /// is keyed by it; when the cache table can't be opened; when a blocking
@@ -185,6 +213,7 @@ impl DioBuilder {
             residual,
             hub,
             recheck_facts,
+            row_shape,
         } = self;
         let id_column = master
             .id_column()
@@ -204,6 +233,7 @@ impl DioBuilder {
             live,
             hub_key.as_deref(),
             recheck_facts,
+            row_shape.as_deref(),
         );
         if let Some(dio) = lens.dios.live(&key) {
             // The shared Dio may be serving a cache older than `max_age`; a
@@ -233,6 +263,7 @@ impl DioBuilder {
                 hub_key,
                 explicit_hub: hub,
                 recheck_facts,
+                row_shape,
             },
         )
         .await

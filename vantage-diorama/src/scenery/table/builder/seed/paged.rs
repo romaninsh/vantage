@@ -85,7 +85,7 @@ fn seat_only_the_repull(state: &SharedRows, dio: &DioInner) {
     if !dio.lens.tuning().refresh_on_open {
         return;
     }
-    let reach = state.page_size.max(1) * WARM_REPULL_PAGES;
+    let reach = state.page_size().max(1) * WARM_REPULL_PAGES;
     let dropped = state.rows.write().unwrap().truncate(reach);
     if !dropped.is_empty() {
         state.write_id_to_idx(|id_to_idx| id_to_idx.retain(|_, idx| *idx < reach));
@@ -130,7 +130,7 @@ pub(super) fn announce(state: &SharedRows) {
             format!(" · cannot {}", cannot.join(", "))
         },
         if state.paged {
-            format!("pages lazily, {} rows at a time", state.page_size)
+            format!("pages lazily, {} rows at a time", state.page_size())
         } else {
             "copied whole into the cache".to_string()
         },

@@ -19,7 +19,7 @@ use indexmap::IndexSet;
 use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 use vantage_core::Result;
 use vantage_types::Record;
-use vantage_vista::VistaQuery;
+use vantage_vista::{Capability, VistaQuery};
 
 use super::watch::admit::Admit;
 use super::watch::until_dio_drops;
@@ -136,7 +136,13 @@ impl Batch {
         // later fact for the same id loses nothing.
         let mut rechecks = IndexSet::new();
         let mut reread = false;
-        for HubFact { store, change, .. } in self.facts {
+        for fact in self.facts {
+            let HubFact {
+                store,
+                shape,
+                change,
+                ..
+            } = fact;
             if store == inner.cache_table_name {
                 // The publisher shares this Dio's cache table and query: the
                 // bytes are already here, only the event is missing. A Dio
@@ -159,9 +165,10 @@ impl Batch {
             }
             match change {
                 TableChange::Invalidated => reread = true,
-                // This Dio's master is the only judge of its set.
+                // This Dio's master is the only judge of its set, or the
+                // only one that reads the row by this Dio's definition.
                 TableChange::Upserted { id, .. } | TableChange::Deleted { id }
-                    if inner.recheck_facts =>
+                    if inner.recheck_facts || shape != inner.row_shape =>
                 {
                     rechecks.insert(id);
                 }
@@ -199,8 +206,20 @@ impl Batch {
                 }
             }
         }
-        if reread {
-            return dio.refresh().await;
+        // A row with a flash in flight is noted, and re-read once it settles.
+        rechecks.retain(|id| !inner.defer_while_pending(id));
+        // A source without windows often answers a get by listing the whole
+        // set, so several gets cost more than reading the set once. Not for a
+        // Dio whose views page: its refresh reads only the windows on show.
+        let caps = inner.master.capabilities();
+        let reads_whole_set =
+            !caps.has(Capability::Window) && !inner.lens.callbacks.loader.pages(caps);
+        if reread || (rechecks.len() > 1 && reads_whole_set) {
+            let mark = inner.pending_flashes.mark();
+            dio.refresh().await?;
+            // The refresh leaves alone a row whose flash settled meanwhile,
+            // so the fact about it is still to be applied.
+            rechecks.retain(|id| inner.pending_flashes.guarded_since(&mark, id));
         }
         for id in rechecks {
             inner.recheck(&id).await?;
@@ -310,15 +329,24 @@ impl DioInner {
     /// when it announced anything. A row with a flash in flight is left to
     /// the flash and re-checked once it settles. Never publishes.
     pub(crate) async fn recheck(self: &Arc<Self>, id: &str) -> Result<bool> {
-        if self.defer_while_pending(id) {
-            return Ok(false);
-        }
         let dio = Dio {
             inner: self.clone(),
         };
-        match self.master_row(id).await? {
-            Some(row) => settle_row(&dio, id, row).await,
-            None => drop_row(&dio, id).await,
+        loop {
+            if self.defer_while_pending(id) {
+                return Ok(false);
+            }
+            let mark = self.pending_flashes.mark();
+            let row = self.master_row(id).await?;
+            // A flash that settled during the read may be newer than the row
+            // read: read again.
+            if self.pending_flashes.guarded_since(&mark, id) {
+                continue;
+            }
+            return match row {
+                Some(row) => settle_row(&dio, id, row).await,
+                None => drop_row(&dio, id).await,
+            };
         }
     }
 

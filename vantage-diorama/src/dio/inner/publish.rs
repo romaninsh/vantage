@@ -47,6 +47,7 @@ impl DioInner {
             hub.send(HubFact {
                 origin: self.serial,
                 store: self.cache_table_name.clone(),
+                shape: self.row_shape.clone(),
                 change,
             });
         }

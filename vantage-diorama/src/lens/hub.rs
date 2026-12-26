@@ -55,6 +55,10 @@ pub(crate) struct HubFact {
     /// The publisher's cache table. A receiver over the same table already
     /// holds the bytes, and only needs the event.
     pub(crate) store: String,
+    /// The publisher's row shape. To a receiver of another shape the fact
+    /// only names a row to re-read: the row holds the publisher's columns,
+    /// and a delete may only mean it left the publisher's definition.
+    pub(crate) shape: Option<String>,
     pub(crate) change: TableChange,
 }
 
@@ -62,17 +66,17 @@ pub(crate) struct HubFact {
 /// member, and by `Weak` in the Lens, so it drops with its last member.
 pub(crate) struct TableHub {
     tx: broadcast::Sender<HubFact>,
-    /// The live Dio whose subscription serves the whole table, when one is
-    /// up. Other live Dios over the table follow its facts instead of
-    /// subscribing themselves.
-    feed: Mutex<Option<WeakDio>>,
+    /// Per row shape, the live Dio whose subscription serves the whole
+    /// table, while one is up. Other live Dios of that shape follow its
+    /// facts instead of subscribing themselves.
+    feeds: Mutex<HashMap<Option<String>, WeakDio>>,
 }
 
 impl TableHub {
     fn new() -> Self {
         Self {
             tx: broadcast::channel(HUB_CAPACITY).0,
-            feed: Mutex::new(None),
+            feeds: Mutex::default(),
         }
     }
 
@@ -91,20 +95,22 @@ impl TableHub {
         self.tx.receiver_count()
     }
 
-    /// The table's live feed, while it is up.
-    pub(crate) fn feed(&self) -> Option<Dio> {
-        let feed = self.feed.lock().unwrap_or_else(|e| e.into_inner());
-        feed.as_ref().and_then(WeakDio::upgrade)
+    /// The table's live feed for Dios of row shape `shape`, while it is up.
+    pub(crate) fn feed(&self, shape: &Option<String>) -> Option<Dio> {
+        let feeds = self.feeds.lock().unwrap_or_else(|e| e.into_inner());
+        feeds.get(shape).and_then(WeakDio::upgrade)
     }
 
-    /// Make `dio` the table's live feed, unless a live one is already up.
-    /// `true` when `dio` took the place.
+    /// Make `dio` the table's live feed for its row shape, unless a live one
+    /// is already up. `true` when `dio` took the place.
     pub(crate) fn claim_feed(&self, dio: &Dio) -> bool {
-        let mut feed = self.feed.lock().unwrap_or_else(|e| e.into_inner());
-        if feed.as_ref().and_then(WeakDio::upgrade).is_some() {
+        let shape = &dio.inner.row_shape;
+        let mut feeds = self.feeds.lock().unwrap_or_else(|e| e.into_inner());
+        if feeds.get(shape).and_then(WeakDio::upgrade).is_some() {
             return false;
         }
-        *feed = Some(dio.downgrade());
+        feeds.retain(|_, feed| feed.upgrade().is_some());
+        feeds.insert(shape.clone(), dio.downgrade());
         true
     }
 }
