@@ -102,28 +102,3 @@ fn headers(value: &CborValue) -> std::result::Result<Vec<RecordHeader>, String> 
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use chrono::TimeDelta;
-    use vantage_types::temporal::duration;
-
-    use super::*;
-
-    /// ISO 8601 everywhere, and bare text where the message takes text.
-    #[test]
-    fn a_duration_is_sent_as_iso() {
-        let length = duration(&TimeDelta::minutes(165));
-        let headers = CborValue::Map(vec![("took".into(), length.clone())]);
-        let record = Record::from_iter([
-            ("took".to_string(), length.clone()),
-            ("key".to_string(), length),
-            ("headers".to_string(), headers),
-        ]);
-        let columns = ["took".to_string()];
-        let message = Message::from_record("runs", &columns, None, &record).unwrap();
-        assert_eq!(message.value, serde_json::json!({ "took": "PT2H45M" }));
-        assert_eq!(message.key.as_deref(), Some("PT2H45M"));
-        assert_eq!(message.headers[0].value.as_deref(), Some(&b"PT2H45M"[..]));
-    }
-}

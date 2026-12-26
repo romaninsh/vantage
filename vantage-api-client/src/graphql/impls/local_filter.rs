@@ -15,6 +15,7 @@ use vantage_types::json_to_cbor;
 use vantage_types::temporal::{as_duration, duration_cell};
 
 use crate::graphql::condition::{FieldCondition, GraphqlCondition, GraphqlOp};
+use crate::graphql::impls::lengths::with_iso_operands;
 use crate::graphql::impls::search::unescape_like;
 use crate::graphql::types::GraphqlType as _;
 
@@ -36,10 +37,15 @@ pub(crate) async fn retain_matching(
     conditions: &[GraphqlCondition],
     durations: &[String],
 ) -> Result<Vec<Value>> {
+    // What would not be sent is refused here too.
+    let conditions = conditions
+        .iter()
+        .map(|condition| with_iso_operands(condition, durations))
+        .collect::<Result<Vec<_>>>()?;
     // Resolved up front: a deferred value fetches the parent table, so
     // resolving per row would issue one round trip per row and could
     // compare different rows against different values.
-    let conditions = resolve_deferred(conditions).await?;
+    let conditions = resolve_deferred(&conditions).await?;
     let mut kept = Vec::with_capacity(rows.len());
     let all = GraphqlCondition::And(conditions);
     for row in rows {
@@ -135,7 +141,8 @@ fn matches_condition(
 }
 
 /// [`compare`] on a duration column: `120m` equals `PT2H`, and `10h` is more
-/// than `9h`. A cell or an operand that isn't a length is an error.
+/// than `9h`. A cell that isn't a length is an error; [`with_iso_operands`]
+/// has refused such an operand, and a null one.
 fn compare_lengths(row: &Value, condition: &FieldCondition) -> Result<bool> {
     let field = condition.field.as_str();
     let length = |value: &Value| {

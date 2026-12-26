@@ -1,7 +1,7 @@
 //! A table's `duration` columns, and the conditions on them as they are sent.
 
 use serde_json::Value;
-use vantage_core::{Result, VantageError};
+use vantage_core::{Result, VantageError, error};
 use vantage_expressions::DeferredFn;
 use vantage_expressions::traits::expressive::ExpressiveEnum;
 use vantage_table::table::Table;
@@ -21,6 +21,10 @@ pub(crate) fn duration_columns<E: Entity<AnyGraphqlType>>(
 
 /// `condition` with every operand of a column in `columns` as ISO 8601. A
 /// deferred operand is converted once it is known.
+///
+/// None is null, which some servers (Hasura v1) read as no filter at all.
+/// Equality with null becomes a null check; a null elsewhere, one a deferred
+/// operand resolves to and empty text are refused.
 pub(crate) fn with_iso_operands(
     condition: &GraphqlCondition,
     columns: &[String],
@@ -38,8 +42,12 @@ pub(crate) fn with_iso_operands(
     };
     Ok(match condition {
         GraphqlCondition::Field(fc) if takes_length(&fc.field, &fc.op) => {
-            let value = iso_operand(&fc.field, &fc.value)?;
-            FieldCondition::new(fc.field.clone(), fc.op.clone(), value).into()
+            let (op, value) = match (&fc.op, &fc.value) {
+                (GraphqlOp::Eq, Value::Null) => (GraphqlOp::IsNull, Value::Null),
+                (GraphqlOp::Ne, Value::Null) => (GraphqlOp::IsNotNull, Value::Null),
+                (op, value) => (op.clone(), iso_operand(&fc.field, value)?),
+            };
+            FieldCondition::new(fc.field.clone(), op, value).into()
         }
         GraphqlCondition::DeferredField {
             field,
@@ -69,14 +77,18 @@ pub(crate) fn with_iso_operands(
     })
 }
 
-/// One operand, or each of the list an `IN` takes.
+/// One operand, or each of the list an `IN` takes. One without a length is
+/// refused.
 fn iso_operand(column: &str, value: &Value) -> Result<Value> {
-    let iso = match value {
-        Value::Array(items) => items
-            .iter()
-            .map(|item| durations::iso(column, item))
-            .collect(),
-        single => durations::iso(column, single),
+    let iso = |value: &Value| match durations::iso(column, value)? {
+        Value::Null => Err(error!(format!(
+            "`{column}`: a GraphQL filter needs a length, not null or empty text"
+        ))),
+        length => Ok(length),
     };
-    iso.map_err(VantageError::mark_invalid_value)
+    match value {
+        Value::Array(items) => items.iter().map(iso).collect(),
+        single => iso(single),
+    }
+    .map_err(VantageError::mark_invalid_value)
 }

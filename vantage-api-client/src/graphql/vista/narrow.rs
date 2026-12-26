@@ -14,6 +14,7 @@ use vantage_vista::{
 };
 
 use crate::graphql::impls::get_by_id::{id_for_column, is_duration_column, is_integer_column};
+use crate::graphql::impls::lengths::{duration_columns, with_iso_operands};
 use crate::graphql::impls::search::contains_pattern;
 use crate::graphql::operation::GraphqlOperation;
 use crate::graphql::types::AnyGraphqlType;
@@ -68,6 +69,8 @@ impl GraphqlApiTableShell {
             FilterOp::Like => column.ilike(contains_pattern(&operand_text(&condition.value))),
             _ => return unsupported(Capability::FilterOps),
         };
+        // Refuses an operand without a length now rather than at the read.
+        let expression = with_iso_operands(&expression, &duration_columns(&self.table))?;
         self.table.add_condition(expression);
         Ok(())
     }
@@ -75,14 +78,17 @@ impl GraphqlApiTableShell {
     /// `value` as the scalar the server compares `field` with. Text on an
     /// integer-typed column is sent as an integer: rows and scripts carry
     /// ids as text, and the server rejects `_eq: "5"` against an `Int`.
-    /// A length goes to a duration column as ISO 8601.
+    /// A length goes to a duration column as ISO 8601; null and empty text stay
+    /// as they are, for [`with_iso_operands`] to rewrite or refuse.
     fn operand(&self, field: &str, value: &CborValue) -> Result<AnyGraphqlType> {
         let column = self.table.columns().get(field);
         match value {
             value if is_duration_column(column) => {
                 let cell = duration_cell(field, value).map_err(VantageError::mark_invalid_value)?;
-                let iso = as_duration(&cell).map(|d| format_duration_iso(&d));
-                Ok(AnyGraphqlType::untyped(iso.into()))
+                Ok(match as_duration(&cell) {
+                    Some(length) => AnyGraphqlType::untyped(format_duration_iso(&length).into()),
+                    None => AnyGraphqlType::from(value.clone()),
+                })
             }
             CborValue::Text(text) if is_integer_column(column) => {
                 Ok(AnyGraphqlType::untyped(id_for_column(column, text, field)?))
