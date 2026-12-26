@@ -209,9 +209,12 @@ impl Batch {
         // A row with a flash in flight is noted, and re-read once it settles.
         rechecks.retain(|id| !inner.defer_while_pending(id));
         // A source without windows often answers a get by listing the whole
-        // set, so several gets cost more than reading the set once.
-        let windowed = inner.master.capabilities().has(Capability::Window);
-        if reread || (rechecks.len() > 1 && !windowed) {
+        // set, so several gets cost more than reading the set once. Not for a
+        // Dio whose views page: its refresh reads only the windows on show.
+        let caps = inner.master.capabilities();
+        let reads_whole_set =
+            !caps.has(Capability::Window) && !inner.lens.callbacks.loader.pages(caps);
+        if reread || (rechecks.len() > 1 && reads_whole_set) {
             let mark = inner.pending_flashes.mark();
             dio.refresh().await?;
             // The refresh leaves alone a row whose flash settled meanwhile,

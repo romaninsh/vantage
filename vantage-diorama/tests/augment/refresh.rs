@@ -1,14 +1,25 @@
 //! Refresh against hydrated rows: an unchanged master keeps its augments and
 //! fetches nothing, and a changed row refetches only its own.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use ciborium::Value as CborValue;
+use indexmap::IndexMap;
 use tempfile::TempDir;
+use tokio::sync::Semaphore;
+use vantage_core::Result;
 use vantage_dataset::prelude::WritableValueSet;
-use vantage_vista::Vista;
+use vantage_diorama::ChangeFlash;
+use vantage_types::Record;
 use vantage_vista::mocks::MockShell;
+use vantage_vista::{TableShell, Vista, forward_table_shell};
 
-use crate::support::{self, augmented_dio, fixed_augmentation, meta, poll_until, record};
+use crate::support::flash::cached;
+use crate::support::{
+    self, augmented_dio, fixed_augmentation, meta, poll_until, record, size_detail, text,
+};
 use crate::{col_by_id, col_of, folder_size_dio, redb_lens};
 
 /// Staleness: when a base row's list fields move (its `modified` bumps), the
@@ -164,4 +175,63 @@ async fn refresh_with_unchanged_list_rows_keeps_augment_and_fetches_nothing() {
         "exactly the changed folder refetched; its sibling and the file stayed cold"
     );
     assert_eq!(by_id("tmp", "size")().as_deref(), Some("512"));
+}
+
+/// A master whose `list` reads its rows, then holds the answer at `gate`.
+#[derive(Clone)]
+struct SlowList {
+    inner: Box<dyn TableShell>,
+    listed: Arc<AtomicBool>,
+    gate: Arc<Semaphore>,
+}
+
+forward_table_shell!(SlowList, inner, {
+    async fn list(&self) -> Result<IndexMap<String, Record<CborValue>>> {
+        let rows = self.inner.list().await?;
+        self.listed.store(true, Ordering::SeqCst);
+        self.gate.acquire().await.expect("gate open").forget();
+        Ok(rows)
+    }
+});
+
+/// The refresh lists `r0` as it was before an edit that is saved while the
+/// listing is still on its way. The refresh must not put the old row back.
+#[tokio::test]
+async fn a_refresh_never_undoes_an_edit_saved_meanwhile() -> Result<()> {
+    let tmp = TempDir::new().unwrap();
+    let shell = MockShell::new()
+        .with_record("r0", record(&[("id", "r0"), ("modified", "t1")]))
+        .with_metadata(meta(&["id", "modified"]));
+    let listed = Arc::new(AtomicBool::new(false));
+    let gate = Arc::new(Semaphore::new(0));
+    let master = Vista::new("listing", shell).map_shell(|inner| SlowList {
+        inner,
+        listed: listed.clone(),
+        gate: gate.clone(),
+    });
+    let sizes = Vista::new("sizes", size_detail([("r0", "100")]));
+    let dio = augmented_dio(
+        &redb_lens(&tmp),
+        master,
+        vec![fixed_augmentation(sizes, &["size"])],
+    )
+    .await;
+    let _view = support::open_listed(&dio, 2).await;
+
+    let refresh = tokio::spawn({
+        let dio = dio.clone();
+        async move { dio.refresh().await }
+    });
+    poll_until("the refresh listed the old row", || {
+        listed.load(Ordering::SeqCst)
+    })
+    .await;
+    dio.flash(ChangeFlash::partial("r0", record(&[("modified", "t2")])))
+        .await?;
+    gate.add_permits(1);
+    refresh.await.expect("refresh task")?;
+
+    let row = cached(&dio, "r0").await?.expect("r0 is cached");
+    assert_eq!(row.get("modified"), Some(&text("t2")));
+    Ok(())
 }

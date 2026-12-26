@@ -13,6 +13,7 @@
 //! refill the visible window from the master.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ciborium::Value as CborValue;
 use tempfile::TempDir;
@@ -24,6 +25,8 @@ use vantage_vista::{Capability, Column, SortDirection, Vista, VistaCapabilities,
 
 mod support;
 use support::chunk::{Backend, col_at, redb_lens, settle};
+use support::flash::cached;
+use support::poll_until;
 
 fn rec(name: &str) -> Record<CborValue> {
     let mut r = Record::new();
@@ -206,7 +209,9 @@ async fn an_order_set_over_an_unconfirmed_warm_seed_drops_it() -> Result<()> {
     {
         let cold = dio.table_scenery().open().await?;
         cold.set_viewport(0..30, 0..0);
-        settle().await;
+        while cached(&dio, "id29").await?.is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     let warm = dio.table_scenery().open().await?;
@@ -214,8 +219,10 @@ async fn an_order_set_over_an_unconfirmed_warm_seed_drops_it() -> Result<()> {
     warm.set_order(Some(("name".to_string(), SortDirection::Descending)));
     assert_eq!(warm.row_count(), 0);
 
-    settle().await;
-    assert_eq!(col_at(&warm, 0, "name").as_deref(), Some("a29"));
+    poll_until("the new order lands", || {
+        col_at(&warm, 0, "name").as_deref() == Some("a29")
+    })
+    .await;
     Ok(())
 }
 

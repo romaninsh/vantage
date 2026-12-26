@@ -4,6 +4,7 @@
 
 - `DioBuilder::row_shape(key)` names the definition a Dio's rows are read by. Give each its own when several definitions of one stored table (different columns, computed values or narrowing) share a hub. A row or a delete reported by a Dio of another shape is re-read through this Dio's own master. Before, the reported row was stored as it came, so a list lost its own computed columns or showed rows outside its definition, and a row that left one definition was removed from the others. Each shape has its own live subscription. Dios that set no shape exchange rows as before.
 - Fix: a Dio re-reading a row another Dio reported no longer undoes an edit saved through it while the read was running.
+- Fix: refreshing an augmented Dio no longer undoes an edit saved while the refresh was listing the master.
 - Several rows to re-read at once over a source without `Window` cost one re-read of the set instead of a `get` each, which on many of these sources lists the whole set.
 
 ## 2.3.2 — 2026-12-20

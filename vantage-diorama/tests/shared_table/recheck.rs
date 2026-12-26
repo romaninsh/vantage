@@ -8,6 +8,7 @@ use ciborium::Value as CborValue;
 use indexmap::IndexMap;
 use tokio::sync::Semaphore;
 use vantage_core::Result;
+use vantage_dataset::prelude::ReadableValueSet;
 use vantage_diorama::{ChangeFlash, Dio};
 use vantage_types::Record;
 use vantage_vista::mocks::MockShell;
@@ -16,7 +17,7 @@ use vantage_vista::{Capability, Page, TableShell, Vista, forward_table_shell};
 use crate::fixtures::{
     cached_cell, client, holds, ids, invoice, invoice_master, patch, until, view_showing,
 };
-use crate::support::{copy_master, memory_lens, record, text};
+use crate::support::{copy_master, memory_lens, page_master, record, text};
 
 /// A master that returns only client 7's rows, by a rule its query never
 /// records (the way a table hook narrows one): every read filters, so
@@ -233,6 +234,38 @@ async fn rows_changed_together_cost_one_listing_without_windows() -> Result<()> 
     })
     .await;
     assert_eq!(hidden.gets(), before);
+    Ok(())
+}
+
+/// A Dio whose views page doesn't re-read its cached rows on a refresh, so
+/// rows that change together are each re-read.
+#[tokio::test]
+async fn rows_changed_together_reach_a_paged_dio_without_windows() -> Result<()> {
+    let shell = invoice_master();
+    let caps = shell.capabilities().without(Capability::Window);
+    let shell = shell.with_capabilities(caps);
+    let lens = memory_lens(page_master());
+    let a = lens
+        .dio(Vista::new("invoice", shell.clone()))
+        .hub("invoice")
+        .build()
+        .await?;
+    let b = lens
+        .dio(Vista::new("paged invoice", shell.clone()))
+        .hub("invoice")
+        .recheck_facts()
+        .build()
+        .await?;
+    a.reconcile(a.master().list_values().await?).await?;
+
+    shell.set_record("x", invoice("x", "7", "11"));
+    shell.set_record("y", invoice("y", "7", "1"));
+    a.reconcile(a.master().list_values().await?).await?;
+
+    until("B holds both changes", async || {
+        holds(&b, "x").await && holds(&b, "y").await
+    })
+    .await;
     Ok(())
 }
 
