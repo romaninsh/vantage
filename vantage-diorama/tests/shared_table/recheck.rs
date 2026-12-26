@@ -10,9 +10,12 @@ use tokio::sync::Semaphore;
 use vantage_core::Result;
 use vantage_diorama::{ChangeFlash, Dio};
 use vantage_types::Record;
-use vantage_vista::{Page, TableShell, Vista, forward_table_shell};
+use vantage_vista::mocks::MockShell;
+use vantage_vista::{Capability, Page, TableShell, Vista, forward_table_shell};
 
-use crate::fixtures::{cached_cell, holds, ids, invoice_master, patch, until, view_showing};
+use crate::fixtures::{
+    cached_cell, client, holds, ids, invoice, invoice_master, patch, until, view_showing,
+};
 use crate::support::{copy_master, memory_lens, record, text};
 
 /// A master that returns only client 7's rows, by a rule its query never
@@ -45,9 +48,10 @@ forward_table_shell!(HiddenRule, inner, {
         self.sevens().await
     }
     async fn get(&self, id: &str) -> Result<Option<Row>> {
+        let row = self.inner.get(id).await?;
         self.gets.fetch_add(1, Ordering::SeqCst);
         self.gate.acquire().await.expect("gate open").forget();
-        Ok(self.inner.get(id).await?.filter(in_seven))
+        Ok(row.filter(in_seven))
     }
     async fn count(&self) -> Result<i64> {
         Ok(self.sevens().await?.len() as i64)
@@ -77,8 +81,11 @@ impl Hidden {
 
     /// B's master answers `permits` gets, then holds the rest at the gate.
     async fn gated(permits: usize) -> Result<Self> {
+        Self::over(invoice_master(), permits).await
+    }
+
+    async fn over(shell: MockShell, permits: usize) -> Result<Self> {
         let lens = memory_lens(copy_master());
-        let shell = invoice_master();
         let gets = Arc::new(AtomicUsize::new(0));
         let gate = Arc::new(Semaphore::new(permits));
         let a = lens
@@ -103,6 +110,22 @@ impl Hidden {
     fn gets(&self) -> usize {
         self.gets.load(Ordering::SeqCst)
     }
+}
+
+/// Two table files over the invoice table: A lists all of it, and B only
+/// client 7's rows, by a rule its query doesn't show. Neither rechecks.
+async fn two_shapes() -> Result<(Dio, Dio, MockShell)> {
+    let lens = memory_lens(copy_master());
+    let shell = invoice_master();
+    let sevens = Vista::new("sevens", shell.clone()).map_shell(|inner| HiddenRule {
+        inner,
+        gets: Arc::default(),
+        gate: Arc::new(Semaphore::new(Semaphore::MAX_PERMITS)),
+    });
+    let open = |vista, shape: &str| lens.dio(vista).hub("invoice").row_shape(shape).build();
+    let a = open(Vista::new("invoice", shell.clone()), "invoice").await?;
+    let b = open(sevens, "sevens").await?;
+    Ok((a, b, shell))
 }
 
 fn insert(id: &str, client: &str) -> ChangeFlash {
@@ -151,6 +174,88 @@ async fn recheck_dio_never_admits_a_row_outside_its_hidden_rule() -> Result<()> 
     .await;
     assert!(!holds(&b, "w").await);
     assert!(!ids(&b_view).contains(&"w".to_string()));
+    Ok(())
+}
+
+/// The row A reports is outside B's definition, and only B's master knows.
+#[tokio::test]
+async fn a_row_of_another_shape_is_re_read_not_copied() -> Result<()> {
+    let (a, b, _) = two_shapes().await?;
+
+    a.flash(insert("w", "8")).await?;
+    a.flash(insert("y", "7")).await?;
+
+    until("B holds y", async || holds(&b, "y").await).await;
+    assert!(!holds(&b, "w").await);
+    Ok(())
+}
+
+/// B looks like a Dio over the whole table, so a row leaving its definition
+/// is reported as deleted. A, and a Dio derived from A, still hold it.
+#[tokio::test]
+async fn a_delete_reported_by_another_shape_keeps_a_row_still_in_the_table() -> Result<()> {
+    let (a, b, shell) = two_shapes().await?;
+    let derived = a.derive().with_condition(client("8")).build().await?;
+
+    shell.set_record("x", invoice("x", "8", "10"));
+    b.refresh().await?;
+
+    until("the derived Dio takes x in", async || {
+        holds(&derived, "x").await
+    })
+    .await;
+    until("A holds x as stored", async || {
+        cached_cell(&a, "x", "client_id").await.as_deref() == Some("8")
+    })
+    .await;
+    assert!(!holds(&b, "x").await);
+    Ok(())
+}
+
+/// A source without windows may list the whole set to answer one `get`, so
+/// rows that change together cost B one listing and no `get`.
+#[tokio::test]
+async fn rows_changed_together_cost_one_listing_without_windows() -> Result<()> {
+    let shell = invoice_master();
+    let caps = shell.capabilities().without(Capability::Window);
+    let shell = shell.with_capabilities(caps);
+    let hidden = Hidden::over(shell.clone(), Semaphore::MAX_PERMITS).await?;
+    let Hidden { a, b, .. } = &hidden;
+    until("B holds x", async || holds(b, "x").await).await;
+    let before = hidden.gets();
+
+    shell.set_record("x", invoice("x", "7", "11"));
+    shell.set_record("y", invoice("y", "7", "1"));
+    a.refresh().await?;
+
+    until("B holds both changes", async || {
+        holds(b, "y").await && cached_cell(b, "x", "amount").await.as_deref() == Some("11")
+    })
+    .await;
+    assert_eq!(hidden.gets(), before);
+    Ok(())
+}
+
+/// B's re-read of `x` holds A's row at the gate while B saves a newer one.
+/// The re-read must not put A's row back.
+#[tokio::test]
+async fn a_re_read_never_undoes_an_edit_saved_meanwhile() -> Result<()> {
+    let hidden = Hidden::gated(0).await?;
+    let Hidden { a, b, .. } = &hidden;
+    until("B holds x", async || holds(b, "x").await).await;
+    let before = hidden.gets();
+
+    a.flash(patch("x", &[("amount", "20")])).await?;
+    until("B's re-read of x waits at the gate", async || {
+        hidden.gets() == before + 1
+    })
+    .await;
+    b.flash(patch("x", &[("amount", "30")])).await?;
+    hidden.gate.add_permits(10);
+
+    a.flash(insert("y", "7")).await?;
+    until("B holds y", async || holds(b, "y").await).await;
+    assert_eq!(cached_cell(b, "x", "amount").await.as_deref(), Some("30"));
     Ok(())
 }
 

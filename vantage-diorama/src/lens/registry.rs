@@ -7,8 +7,8 @@ use crate::augment::Augmentation;
 use crate::dio::{Dio, DioInner};
 
 /// What makes two builds the same Dio: the cache identity, the very same
-/// augmentations `Arc`, the `live` setting, the hub it joins and whether it
-/// re-checks hub facts through its master.
+/// augmentations `Arc`, the `live` setting, the hub it joins, whether it
+/// re-checks hub facts through its master, and its row shape.
 ///
 /// The augmentations are compared by address. A live Dio holds its `Arc`, so
 /// while an entry can be upgraded no other allocation can take that address.
@@ -19,6 +19,7 @@ pub(crate) struct DioKey {
     live: bool,
     hub: Option<String>,
     recheck_facts: bool,
+    row_shape: Option<String>,
 }
 
 impl DioKey {
@@ -28,6 +29,7 @@ impl DioKey {
         live: bool,
         hub: Option<&str>,
         recheck_facts: bool,
+        row_shape: Option<&str>,
     ) -> Self {
         Self {
             identity: identity.to_string(),
@@ -35,6 +37,7 @@ impl DioKey {
             live,
             hub: hub.map(str::to_string),
             recheck_facts,
+            row_shape: row_shape.map(str::to_string),
         }
     }
 }

@@ -125,6 +125,26 @@ async fn without_a_feed_a_narrowed_live_dio_subscribes_itself() -> Result<()> {
     Ok(())
 }
 
+/// A driver may push only the rows inside a definition, so a Dio of another
+/// shape can't rely on the feed and subscribes itself.
+#[tokio::test]
+async fn a_live_dio_of_another_shape_subscribes_itself() -> Result<()> {
+    let lens = memory_lens(copy_master());
+    let (vista, feed) = live_master();
+    let open = |vista: Vista, shape: &str| {
+        let dio = lens.dio(vista.with_name(shape)).hub("invoice");
+        dio.live().row_shape(shape).build()
+    };
+    let all = open(vista.clone(), "invoice").await?;
+    let _derived = narrowed_live(&all, "7").await;
+    assert_eq!(feed.subscriptions(), 1, "a derived Dio keeps the shape");
+
+    let sevens = vista.with_condition("client_id", FilterOp::Eq, "7")?;
+    let _other = open(sevens, "sevens").await?;
+    assert_eq!(feed.subscriptions(), 2);
+    Ok(())
+}
+
 /// The feed's stream ends. It resubscribes and re-reads the set, and what
 /// changed during the gap reaches the Dios that follow it.
 #[tokio::test]

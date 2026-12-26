@@ -151,6 +151,11 @@ narrowed by a rule its `query()` doesn't record (a table hook's) is built with
 `DioBuilder::recheck_facts()`, which re-reads each reported row through that master rather than
 judging it in memory.
 
+Two definitions of one table, each with its own columns or narrowing, share a hub but not their rows.
+Name each with `DioBuilder::row_shape(key)`: a row or a delete reported by a Dio of another shape
+only makes this one re-read that row through its own master. Dios of one shape still exchange rows
+without a read.
+
 `recheck_facts` keeps nothing apart. Dios are told apart by vista name, recorded query and hub key
 only, so a hidden per-session rule needs its own vista name, a vista condition, or its own hub key.
 Without one, two sessions share a cache table and each can list the other's rows.

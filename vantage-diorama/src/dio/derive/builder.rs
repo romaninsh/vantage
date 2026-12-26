@@ -102,7 +102,7 @@ impl DeriveBuilder {
             .lens
             .dio(narrowed)
             .derived(inner.augmentations.clone(), inner.live, residual)
-            .same_table_as(inner.explicit_hub.clone(), inner.recheck_facts)
+            .same_table_as(inner)
             .build()
             .await
     }

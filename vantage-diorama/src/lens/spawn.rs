@@ -37,6 +37,7 @@ impl Lens {
             hub_key,
             explicit_hub,
             recheck_facts,
+            row_shape,
         } = parts;
         let cache = crate::dio::binary::binary_free(
             self.cache.open_table(&cache_table_name).await?,
@@ -91,6 +92,7 @@ impl Lens {
             serial: self.next_serial(),
             explicit_hub,
             recheck_facts,
+            row_shape,
             feed_source: std::sync::OnceLock::new(),
             deferred_rechecks: Default::default(),
             published: Default::default(),
@@ -160,6 +162,10 @@ impl Follows {
 /// subscription both deliver a change, the second one finds the row already
 /// equal and writes nothing.
 ///
+/// Each row shape has its own feed. A definition may narrow its table in a
+/// way the vista doesn't show, and a driver may push only the changes inside
+/// it, so a feed of another shape could leave out this Dio's rows.
+///
 /// With `retry`, a failed subscription doesn't fail the build: the follow
 /// starts in its resubscribe loop (a feed among them, so its followers
 /// recover with it).
@@ -179,7 +185,7 @@ async fn live_follow(dio: &Dio, retry: bool) -> Result<Option<Follower>> {
         return Ok(None);
     }
     let covers_the_table = !inner.covers_less_than_the_table();
-    if !covers_the_table && let Some(feed) = hub.feed() {
+    if !covers_the_table && let Some(feed) = hub.feed(&inner.row_shape) {
         let _ = inner.feed_source.set(feed);
         return Ok(None);
     }
