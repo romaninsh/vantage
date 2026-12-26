@@ -317,6 +317,66 @@ columns:
     Ok(())
 }
 
+/// Null on a text column is written as `NONE`, which `option<string>` takes
+/// and which removes the field; `""` is a text and stays one. A field the
+/// schema check found to take `NULL` but not `NONE` still gets `NULL`.
+#[tokio::test]
+async fn null_on_a_text_column_removes_the_field() -> TestResult {
+    let (db, _) = setup().await;
+    define(
+        &db,
+        "DEFINE TABLE tag SCHEMAFULL; \
+         DEFINE FIELD icon ON tag TYPE option<string>; \
+         DEFINE FIELD example ON tag TYPE option<string>; \
+         DEFINE FIELD hint ON tag TYPE string | null;",
+    )
+    .await?;
+    db.check_schema().await?;
+    // `example` has no `type:`, so it is a text column too.
+    let vista = db.vista_factory().from_yaml(
+        r#"
+name: tag
+columns:
+  id: { type: thing, flags: [id] }
+  icon: { type: string }
+  example: {}
+  hint: { type: string }
+"#,
+    )?;
+    let null = || CborValue::Null;
+    vista
+        .insert_value(
+            "a",
+            &record(vec![
+                ("icon", text("star")),
+                ("example", null()),
+                ("hint", text("x")),
+            ]),
+        )
+        .await?;
+    vista
+        .patch_value(
+            "a",
+            &record(vec![
+                ("icon", null()),
+                ("example", text("")),
+                ("hint", null()),
+            ]),
+        )
+        .await?;
+
+    let stored = db
+        .execute(&surreal_expr!(
+            "RETURN [tag:a.icon = NONE, tag:a.example = '', tag:a.hint = NULL]"
+        ))
+        .await?;
+    assert_eq!(
+        stored.into_value(),
+        CborValue::Array(vec![CborValue::Bool(true); 3])
+    );
+    Ok(())
+}
+
 /// Every type in the YAML vocabulary loads, and a row read and written back
 /// unchanged stays unchanged.
 #[tokio::test]

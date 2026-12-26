@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.9.0 — 2026-12-26
+
+- Null written to a text column (`type: string`, or no `type:`) is stored as `NONE`, as on every other column type, so a cleared text field can be saved into `option<string>`. SurrealDB used to refuse it: ``Expected `none | string` but found `NULL` ``. `""` is still stored as an empty text. A field typed `string | null`, which takes no `NONE`, still gets `NULL` once `check_schema` has run; without the check the write is refused, so call it after connecting or define the field as `option<string>`. A `string | null` field inside an object written as a contained record isn't recognised and gets `NONE`: define it as `option<string>`.
+- On a table without a schema, a text field written as null is now removed from the row instead of being stored as `NULL`; so is a stored `NULL` when its row is read and saved back. The `is` and `is_not` null conditions match both, but an `=` condition on null, and handwritten SurrealQL that tests `= NULL` or `IS NULL`, don't match a removed field (`= NONE` does).
+- Fix: an insert or a replace with null in a column the set fixes (`price = 7`) fills it with the set's value on typed columns too. It was refused with `value conflicts with the set it is written into`; only text columns were filled. `AnySurrealType::is_null` is now true for `NONE`, so `with_timestamps` and `with_generated_id` also fill a column given as `NONE`, and a patch that writes null to a column in a set narrowed by `= NONE` is refused, as it already was for `= NULL`.
+
 ## 3.8.1 — 2026-12-24
 
 - A vista reads a duration as SurrealDB's compact `Tag(14, [seconds, nanos])` again, as it did up to 3.7.0, so a grid shows a list such as `[9900]` again. The text form of 3.8.0, `Tag(13, "2h45m")`, is withdrawn: one duration form for every driver is being designed, and callers would have had to change twice. A write still takes either form, and clearing a `duration` or `decimal` field still saves no value.
