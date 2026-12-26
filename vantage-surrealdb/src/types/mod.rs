@@ -8,7 +8,9 @@ vantage_type_system! {
     type_trait: SurrealType,
     method_name: cbor,
     value_type: ciborium::Value,
-    null_when: ciborium::Value::Null,
+    // `NONE` (tag 6) too: a write types null as `NONE` before it is checked
+    // against the set's conditions.
+    null_when: ciborium::Value::Null | ciborium::Value::Tag(6, _),
     type_variants: [
         // Primitive types
         None,

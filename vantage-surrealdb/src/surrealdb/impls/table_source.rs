@@ -217,8 +217,8 @@ impl TableSource for SurrealDB {
 
     /// Typed by the column's declared type (see `surrealdb::declared`): date
     /// and timestamp text as datetimes, `table:key` text and bare keys on a
-    /// has-one key column as record links, no value on a typed column as
-    /// `NONE`.
+    /// has-one key column as record links, no value on a typed column and
+    /// null on a text column as `NONE`.
     fn coerce_column_value<E>(
         &self,
         table: &Table<Self, E>,

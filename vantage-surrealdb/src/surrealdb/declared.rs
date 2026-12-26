@@ -5,8 +5,9 @@
 //! A value is typed through the SurrealDB type system: the type's lenient
 //! decode (`coerce_cbor`), then `AnySurrealType::new`. No value (null,
 //! `NONE`, or `""`) on a typed column is `NONE`, the absent value an
-//! `option<…>` field takes. `String` columns keep what they're given: a
-//! column without `type:` is a `String` column too.
+//! `option<…>` field takes. `String` columns keep what they're given, `""`
+//! included, and only null is `NONE`: a column without `type:` is a `String`
+//! column too. A field known to take `NULL` but not `NONE` keeps its null.
 
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use ciborium::Value as CborValue;
@@ -68,7 +69,7 @@ declared_types! {
     ["int", "integer", "i64", "i32", "bytes"] => i64 as "int" by typed::<i64>,
     ["float", "double", "f64", "f32"] => f64 as "float" by typed::<f64>,
     ["bool", "boolean"] => bool as "bool" by typed::<bool>,
-    ["string", "text", "str"] => String as "string" by keep,
+    ["string", "text", "str"] => String as "string" by text,
     ["thing", "record", "record_id"] => Thing as "record" by record,
     ["timestamp", "datetime"] => DateTime<Utc> as "timestamp" by instant,
     ["date"] => NaiveDate as "date" by date,
@@ -94,6 +95,14 @@ pub(crate) fn coerce_column<E: Entity<AnySurrealType>>(
         let Some(declared) = table.columns().get(column) else {
             return Ok(value);
         };
+        if declared_name(declared.get_type()) == Some("string")
+            && value.value().is_null()
+            && table
+                .data_source()
+                .field_takes_only_null(table.table_name(), declared.alias().unwrap_or(column))
+        {
+            return Ok(value);
+        }
         match coerce_declared(declared.get_type(), column, value.clone()) {
             Some(typed) => typed,
             None => return Ok(value),
@@ -125,7 +134,12 @@ fn is_absent(value: &CborValue) -> bool {
     }
 }
 
-fn keep(_column: &str, _expected: &str, value: AnySurrealType) -> Result<AnySurrealType> {
+/// A text column: anything but null is kept. `""` is a text, not an absent
+/// value.
+fn text(_column: &str, _expected: &str, value: AnySurrealType) -> Result<AnySurrealType> {
+    if value.value().is_null() {
+        return Ok(AnySurrealType::new(None::<String>));
+    }
     Ok(value)
 }
 

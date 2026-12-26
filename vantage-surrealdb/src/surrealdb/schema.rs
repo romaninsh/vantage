@@ -1,7 +1,8 @@
 //! Declared column types against the schema's `DEFINE FIELD` types, as read
-//! by [`SurrealDB::check_schema`]. A diagnostic only: the YAML type decides
-//! what is written, and this names the columns where SurrealDB will refuse
-//! it, so whoever edits the YAML can fix one side.
+//! by [`SurrealDB::check_schema`]. The YAML type decides what is written, and
+//! this names the columns where SurrealDB will refuse it, so whoever edits the
+//! YAML can fix one side. The one thing the schema decides is how a text
+//! column writes null: as `NULL` where the field takes no `NONE`.
 
 use std::collections::HashMap;
 
@@ -61,6 +62,20 @@ impl SurrealDB {
                 ))
             })
             .collect()
+    }
+
+    /// Whether the schema check found `field` of `table` to take `NULL` but
+    /// not `NONE` (`string | null`). False before the check ran.
+    pub(crate) fn field_takes_only_null(&self, table: &str, field: &str) -> bool {
+        let schema = self.references.lock().unwrap();
+        schema
+            .field_types
+            .as_ref()
+            .and_then(|types| types.get(&(table.to_string(), field.to_string())))
+            .is_some_and(|stored| {
+                let kinds = alternatives(stored);
+                kinds.contains(&"null") && !kinds.contains(&"none") && !kinds.contains(&"any")
+            })
     }
 
     /// `tracing::warn!` each of [`schema_mismatches`](Self::schema_mismatches),

@@ -2,7 +2,8 @@
 //! are declared `REFERENCE`, and each field's `TYPE`. Only `REFERENCE` links
 //! are visible to `<~` lookups, so a roll-up renders the fast `<~` form over
 //! them and the correlated `$parent` form over any other link. Field types
-//! only feed diagnostics (see `schema`): no write depends on them.
+//! feed diagnostics (see `schema`), and tell a write whether a text column's
+//! null has to stay `NULL`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -34,9 +35,10 @@ impl SurrealDB {
     /// Roll-up columns queried before the check, or over a link without
     /// `REFERENCE`, use the slower correlated `$parent` form: a roll-up is
     /// rendered each time a query includes it, so one added before the
-    /// check renders `<~` once the check has run. Field types
-    /// feed [`schema_mismatches`](Self::schema_mismatches) only; what a
-    /// write stores never depends on them.
+    /// check renders `<~` once the check has run. Field types feed
+    /// [`schema_mismatches`](Self::schema_mismatches), and a null written to
+    /// a text column stays `NULL` where the field takes `NULL` but not
+    /// `NONE` (`string | null`); unchecked, it is written as `NONE`.
     pub async fn check_schema(&self) -> Result<()> {
         let db: JsonValue = self.execute(&surreal_expr!("INFO FOR DB")).await?.into();
         let tables = db

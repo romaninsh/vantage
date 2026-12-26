@@ -87,6 +87,24 @@ surreal_check!(patch_is_confined, contract::check_patch);
 surreal_check!(replace_is_confined, contract::check_replace);
 surreal_check!(delete_all_is_confined, contract::check_delete_all);
 
+/// Null in a column the set fixes is no value, so an insert and a replace fill
+/// it with the set's own, on a text and on a typed column.
+#[tokio::test]
+async fn null_in_a_fixed_column_is_filled_from_the_set() {
+    let (all, set) = fixture().await;
+    let set = set.with_condition(SurrealOperation::eq(&all["price"], 7i64));
+    let null = || AnySurrealType::from(ciborium::Value::Null);
+    let row = rec(&[("name", text("n")), ("parent", null()), ("price", null())]);
+    let id = Thing::new("item", "new");
+
+    set.insert_value(id.clone(), &row).await.unwrap();
+    set.replace_value(id.clone(), &row).await.unwrap();
+
+    let stored = all.get_value(id).await.unwrap().expect("stored");
+    assert_eq!(stored["parent"], text("p1"));
+    assert_eq!(stored["price"], AnySurrealType::from(7i64));
+}
+
 type Seen = Arc<
     Mutex<
         Vec<(
