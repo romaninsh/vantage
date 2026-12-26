@@ -18,6 +18,7 @@ use vantage_types::{EmptyEntity, Entity};
 use crate::identifier::Identifier;
 use crate::sum::Fx;
 use crate::surrealdb::SurrealDB;
+use crate::surrealdb::declared::is_duration;
 use crate::{AnySurrealType, Expr, surreal_expr};
 
 impl SurrealDB {
@@ -195,7 +196,8 @@ impl SurrealDB {
                 let op = other
                     .rollup_op()
                     .ok_or_else(|| error!(format!("SurrealDB can't render {other:?}")))?;
-                super::rollup::aggregate(op, rows)
+                let durations = other.column().filter(|name| is_duration(&child, name));
+                super::rollup::aggregate(op, rows, durations)
             }
         })
     }

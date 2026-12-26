@@ -11,6 +11,7 @@ use vantage_expressions::{DeferredFn, ExpressiveEnum};
 use crate::mongodb::MongoDB;
 use crate::operation::negate_doc;
 use crate::types::AnyMongoType;
+use crate::types::cbor::refuse_duration_operands;
 
 /// Reads the filter a [`MongoCondition::DeferredIn`] resolves to, through the
 /// `MongoDB` resolving the condition: inside a transaction, its session.
@@ -38,11 +39,15 @@ pub enum MongoCondition {
 
 impl MongoCondition {
     /// Resolve every deferred part and merge the result into one document;
-    /// `db` does the reads of a `DeferredIn`.
+    /// `db` does the reads of a `DeferredIn`. A comparison with a duration,
+    /// which MongoDB has no type for, is an error.
     pub fn resolve<'a>(&'a self, db: &'a MongoDB) -> BoxFuture<'a, Result<Document>> {
         Box::pin(async move {
             match self {
-                MongoCondition::Doc(doc) => Ok(doc.clone()),
+                MongoCondition::Doc(doc) => {
+                    refuse_duration_operands(doc)?;
+                    Ok(doc.clone())
+                }
                 MongoCondition::DeferredIn { read, .. } => read(db).await,
                 MongoCondition::Not(inner) => Ok(negate_doc(inner.resolve(db).await?)),
                 MongoCondition::Deferred(deferred) => {
@@ -56,7 +61,9 @@ impl MongoCondition {
                             ));
                         }
                     };
-                    bson_to_document(resolved.into_value())
+                    let doc = bson_to_document(resolved.into_value())?;
+                    refuse_duration_operands(&doc)?;
+                    Ok(doc)
                 }
                 MongoCondition::And(conditions) => {
                     let mut docs = Vec::with_capacity(conditions.len());

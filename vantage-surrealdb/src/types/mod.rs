@@ -1,7 +1,11 @@
 //! The SurrealDB type system: the `SurrealType` trait over CBOR values and
 //! the type-erased `AnySurrealType`.
 
+use std::time::Duration;
+
+use chrono::TimeDelta;
 use vantage_core::VantageError;
+use vantage_types::temporal::TAG_DURATION;
 use vantage_types::{Record, TerminalRender, vantage_type_system};
 
 vantage_type_system! {
@@ -76,6 +80,7 @@ impl SurrealTypeVariants {
             Tag(12, _) => Some(SurrealTypeVariants::DateTime), // Compact datetime
             Tag(13, _) => Some(SurrealTypeVariants::Duration), // Duration string
             Tag(14, _) => Some(SurrealTypeVariants::Duration), // Compact duration
+            Tag(TAG_DURATION, _) => Some(SurrealTypeVariants::Duration), // Carrier duration
             Tag(37, _) => Some(SurrealTypeVariants::Uuid),    // UUID binary
             Tag(49, _) => Some(SurrealTypeVariants::Range),   // Range
             Tag(88, _) => Some(SurrealTypeVariants::Point),   // Geometry Point
@@ -142,7 +147,7 @@ impl SurrealTypeVariants {
 mod bool;
 mod datetime;
 mod decimal;
-mod duration;
+pub(crate) mod duration;
 mod generic;
 mod numbers;
 mod string;
@@ -209,6 +214,12 @@ impl std::fmt::Display for AnySurrealType {
                     write!(f, "{:?}", inner)
                 }
             }
+            Value::Tag(tag @ (13 | 14 | TAG_DURATION), inner) => {
+                match duration::duration_text(&self.value) {
+                    Some(text) => write!(f, "{text}"),
+                    None => write!(f, "{tag}({})", AnySurrealType::from((**inner).clone())),
+                }
+            }
             Value::Tag(_, inner) => {
                 if let Some(any) = AnySurrealType::from_cbor(inner) {
                     write!(f, "{}", any)
@@ -255,7 +266,7 @@ macro_rules! impl_try_from_surreal {
     };
 }
 
-impl_try_from_surreal!(i64, f64, bool, String, usize);
+impl_try_from_surreal!(i64, f64, bool, String, usize, TimeDelta, Duration);
 
 impl TryFrom<AnySurrealType> for Vec<AnySurrealType> {
     type Error = VantageError;

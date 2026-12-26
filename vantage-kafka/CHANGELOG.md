@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0 — 2026-12-26
+- A column can be a `duration`. Consumed text in any accepted form (`2h45m`, `PT2H45M`, `02:45:00`) arrives as a duration, and conditions compare by length. A number, or text that can't be read, is an error naming the column.
+- A duration used as a message key or header is sent as plain ISO text, `PT2H45M`.
+
 ## 0.1.0 — 2026-12-07
 - Kafka 4 topics as Vista tables over kafkit-client (pure Rust, pinned to 0.1.9). `Kafka::new(url, group)` takes `kafka://host:port` (several brokers comma-separated) and connects on first use. `KafkaVistaFactory` builds a table from a spec with a `kafka: { topic }` block; it has `Insert` and `Subscribe` and nothing else, and refuses relations and `expr`, `lazy` or `nested_path` columns.
 - Insert produces one message: the declared columns as a JSON object, with `key` (or the insert's id) and `headers` as the message's own. A record missing a declared column, naming one that isn't declared, or setting `partition`, `offset`, `timestamp` or `payload` is refused before anything is sent. The id is `<topic>/<partition>/<offset>`.

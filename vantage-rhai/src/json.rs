@@ -1,8 +1,9 @@
 //! `Dynamic` ⇄ `serde_json::Value`.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use rhai::{Array, Dynamic, Map};
 use serde_json::{Map as JsonMap, Number, Value};
+use vantage_types::temporal::format_duration_iso;
 
 use crate::ip::Ip;
 
@@ -46,6 +47,9 @@ pub fn to_json(value: &Dynamic) -> Value {
     }
     if let Some(dt) = value.clone().try_cast::<DateTime<Utc>>() {
         return Value::String(dt.to_rfc3339());
+    }
+    if let Some(length) = value.clone().try_cast::<TimeDelta>() {
+        return Value::String(format_duration_iso(&length));
     }
     if let Some(ip) = value.clone().try_cast::<Ip>() {
         return Value::String(ip.to_string());

@@ -3,11 +3,17 @@
 
 mod support;
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
+use chrono::TimeDelta;
 use ciborium::Value as CborValue;
 use serde_json::{Value, json};
+use support::durations::{Tasks, filtered, length, sort};
 use vantage_api_client::{GraphqlApi, GraphqlApiVistaFactory};
-use vantage_vista::contract::{self, TxFixture, TxTables};
+use vantage_core::{Result, error};
+use vantage_vista::contract::{self, DurationFixture, Foreign, Stored, TxFixture, TxTables};
+use vantage_vista::{Capability, Vista};
 use wiremock::matchers::{body_string_contains, method};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -126,6 +132,173 @@ async fn graphql_contract_clone() {
     let server = serve().await;
     let orders = factory(&server).build("order").unwrap();
     contract::check_clone(&orders, "client_id", CborValue::Text("c1".into())).await;
+}
+
+/// Every `field: {_op: operand}` in a Hasura document.
+fn comparisons(query: &str) -> Vec<(&str, &str, Value)> {
+    query
+        .match_indices(": {_")
+        .filter_map(|(at, open)| {
+            let (op, rest) = query[at + open.len()..].split_once(": ")?;
+            let field = query[..at].rsplit(['{', ' ', '(']).next()?;
+            let operand = serde_json::from_str(rest.split('}').next()?).ok()?;
+            Some((field, op, operand))
+        })
+        .collect()
+}
+
+/// Whether a row passes `field op operand`, lengths compared as lengths.
+fn passes(
+    row: &Value,
+    field: &str,
+    op: &str,
+    operand: &Value,
+) -> std::result::Result<bool, String> {
+    if field != "len" {
+        return Ok(op == "eq" && row[field] == *operand);
+    }
+    let wanted = match operand {
+        Value::Array(items) => items.iter().collect(),
+        one => vec![one],
+    };
+    let wanted = wanted
+        .into_iter()
+        .map(|v| filtered(v.as_str().unwrap_or_default()))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let Some(held) = length(&row["len"]) else {
+        return Ok(false);
+    };
+    Ok(match op {
+        "eq" => held == wanted[0],
+        "gt" => held > wanted[0],
+        "gte" => held >= wanted[0],
+        "lt" => held < wanted[0],
+        "lte" => held <= wanted[0],
+        "in" => wanted.contains(&held),
+        other => return Err(format!("no operator _{other}")),
+    })
+}
+
+/// Tasks read from a Hasura endpoint that filters, sorts and pages by length, or, when
+/// `filters_here`, from a root field that takes no arguments.
+struct Durations {
+    server: MockServer,
+    tasks: Arc<Tasks>,
+    filters_here: bool,
+}
+
+impl Durations {
+    async fn new(filters_here: bool) -> Self {
+        let server = MockServer::start().await;
+        let tasks = Arc::new(Tasks::default());
+        let held = tasks.clone();
+        Mock::given(method("POST"))
+            .respond_with(move |request: &Request| {
+                let body: Value = request.body_json().expect("a JSON request body");
+                let query = body["query"].as_str().expect("a query");
+                let mut rows = held.rows();
+                for (field, op, operand) in comparisons(query) {
+                    let kept: std::result::Result<Vec<Value>, String> = rows
+                        .into_iter()
+                        .filter_map(|row| match passes(&row, field, op, &operand) {
+                            Ok(true) => Some(Ok(row)),
+                            Ok(false) => None,
+                            Err(e) => Some(Err(e)),
+                        })
+                        .collect();
+                    rows = match kept {
+                        Ok(kept) => kept,
+                        Err(e) => return ResponseTemplate::new(400).set_body_string(e),
+                    };
+                }
+                if query.contains("len: asc") {
+                    sort(&mut rows, false);
+                } else if query.contains("len: desc") {
+                    sort(&mut rows, true);
+                }
+                let variable = |name: &str| body["variables"][name].as_u64().map(|n| n as usize);
+                let rows: Vec<Value> = rows
+                    .into_iter()
+                    .skip(variable("offset").unwrap_or(0))
+                    .take(variable("limit").unwrap_or(usize::MAX))
+                    .collect();
+                reply("task", json!(rows))
+            })
+            .mount(&server)
+            .await;
+        Self {
+            server,
+            tasks,
+            filters_here,
+        }
+    }
+}
+
+#[async_trait]
+impl DurationFixture for Durations {
+    async fn fresh(&self) -> Vista {
+        self.tasks.clear();
+        let takes = match self.filters_here {
+            true => "{ filter: false }",
+            false => "{ dialect: hasura, paginate: true }",
+        };
+        let mut factory = GraphqlApi::builder(self.server.uri())
+            .http_client(support::test_client())
+            .build()
+            .vista_factory();
+        factory
+            .register_yaml(&format!(
+                "
+name: task
+columns:
+  id: {{ type: string, flags: [id] }}
+  len: {{ type: duration }}
+graphql: {takes}
+"
+            ))
+            .unwrap();
+        factory.build("task").unwrap()
+    }
+
+    fn smallest(&self) -> TimeDelta {
+        TimeDelta::nanoseconds(1)
+    }
+
+    fn largest(&self) -> TimeDelta {
+        TimeDelta::MAX
+    }
+
+    async fn stored(&self, _vista: &Vista, _id: &str) -> Result<Stored> {
+        Err(error!("the API takes no writes"))
+    }
+
+    async fn seed_foreign(&self, _vista: &Vista) -> Result<Vec<Foreign>> {
+        Ok(self.tasks.seed())
+    }
+
+    async fn seed_unreadable(&self, _vista: &Vista) -> Result<Option<String>> {
+        Ok(Some(self.tasks.seed_number()))
+    }
+
+    /// The driver refuses every aggregate as `Unsupported`.
+    async fn total(&self, _vista: &Vista, _op: &str) -> Result<Option<CborValue>> {
+        Ok(None)
+    }
+}
+
+#[tokio::test]
+async fn graphql_durations_contract() {
+    let api = Durations::new(false).await;
+    let vista = api.fresh().await;
+    for can in [Capability::Order, Capability::Window, Capability::FilterOps] {
+        assert!(vista.capabilities().has(can), "{can:?}");
+    }
+    contract::check_durations(&api).await;
+}
+
+#[tokio::test]
+async fn graphql_durations_contract_filtering_here() {
+    contract::check_durations(&Durations::new(true).await).await;
 }
 
 /// A GraphQL API has no transactions, and the backend takes no writes.

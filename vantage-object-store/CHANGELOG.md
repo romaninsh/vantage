@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.1 — 2026-12-26
+- Depends on vantage-aws 0.13.0.
+
 ## 0.2.0 — 2026-12-23
 - Breaking: `presign_put` takes a fifth argument, `origin: Option<&str>`: the site whose page will send the upload. Pass `None` when no browser does.
 - Fix: a browser couldn't upload to a link made under `Auth::Identity`: GCS answered without CORS headers. It adds them when `origin` is given. Links made with keys ignore it and depend on the bucket's CORS rule.

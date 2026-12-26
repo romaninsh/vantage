@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.10.0 — 2026-12-26
+
+- **Breaking:** a vista gives a duration as CBOR tag 1002, the form all drivers share, also inside lists, maps and ranges. It was SurrealDB's tag 14 with `[seconds, nanoseconds]`. Read it with `vantage_types::temporal::as_duration`, which takes both.
+- **Breaking:** a column declared `duration` has the type `chrono::TimeDelta`; it was `std::time::Duration`. Tables and entity structs in Rust can use either.
+- A `duration` column takes `2h45m`, `PT2H45M` or `02:45:00`. A bare number, and a negative length, which SurrealDB can't hold, are refused with the column's name. So is a filter value that isn't a duration; it used to match by SurrealDB's order of types. `>`, `>=`, `<` and `<=` against no value (null or `""`) select nothing.
+- `sum`, `avg`, `min` and `max` of a duration column are durations. A total too long to hold is an error naming the column.
+- In scripts, `surreal::time_now() - days(2)` works, and `surreal::expr` and the operators take a `Duration`. A rule's `where` on a duration column takes `"2h"`, and refuses empty text: match unset with `null()`.
+- `TimeDelta` and `std::time::Duration` convert to and from SurrealDB values, and can be used in expressions.
+- **Breaking:** a duration in JSON has no trailing zeros, `PT0.5S`; it had nine digits. As text for people it is `2h45m`.
+- Fix: a SurrealDB set can be written back as it was read.
+
 ## 3.9.0 — 2026-12-26
 
 - Null written to a text column (`type: string`, or no `type:`) is stored as `NONE`, as on every other column type, so a cleared text field can be saved into `option<string>`. SurrealDB used to refuse it: ``Expected `none | string` but found `NULL` ``. `""` is still stored as an empty text. A field typed `string | null`, which takes no `NONE`, still gets `NULL` once `check_schema` has run; without the check the write is refused, so call it after connecting or define the field as `option<string>`. A `string | null` field inside an object written as a contained record isn't recognised and gets `NONE`: define it as `option<string>`.

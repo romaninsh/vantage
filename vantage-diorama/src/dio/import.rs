@@ -21,6 +21,7 @@ use vantage_types::Record;
 
 use crate::dio::flash::confine::SetRule;
 use crate::dio::{Dio, DioEvent};
+use crate::duration::canonical_row;
 use crate::ops::ChangeFlash;
 
 /// What an import did — the numbers a caller reports to a person.
@@ -146,19 +147,23 @@ impl Dio {
     /// confinement doesn't cover: each gets the residual's equality values
     /// filled in, and one outside it refuses the whole import, as `Conflict`,
     /// before anything is written. The native path is all-or-nothing, so it
-    /// refuses rather than skips.
+    /// refuses rather than skips. Durations come out in the carrier form,
+    /// since the cache takes the records as given.
     fn confined_to_residual(
         &self,
         records: IndexMap<String, Record<CborValue>>,
     ) -> Result<IndexMap<String, Record<CborValue>>> {
         let inner = &self.inner;
-        let rule = SetRule::new(&inner.residual, inner);
-        if !rule.narrows() {
-            return Ok(records);
-        }
+        let rule = SetRule::new(&inner.residual, inner)?;
         records
             .into_iter()
-            .map(|(id, record)| Ok((id, rule.conform(&record)?)))
+            .map(|(id, record)| {
+                let mut record = canonical_row(&id, record, &inner.metadata)?;
+                if rule.narrows() {
+                    record = rule.conform(&record)?;
+                }
+                Ok((id, record))
+            })
             .collect()
     }
 }

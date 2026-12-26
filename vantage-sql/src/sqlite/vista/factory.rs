@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use vantage_core::Result;
+use vantage_core::{Result, error};
 use vantage_expressions::{Expression, Expressive as _};
 use vantage_table::column::core::Column as TableColumn;
 use vantage_table::table::{BuildEnv, Table, TableInjector};
@@ -151,7 +151,15 @@ impl SqlSpecDialect for SqliteDB {
             .as_ref()
             .and_then(|b| b.column.clone())
             .or_else(|| spec.nested_path.clone());
-        TableColumn::from_spec(name, spec, physical, column_for_type)
+        TableColumn::from_spec(name, spec, physical, |name, ty| match ty {
+            "duration" => Err(error!(
+                format!(
+                    "`{name}`: SQLite has no duration type; declare `int` and store its seconds"
+                ),
+                column = name
+            )),
+            ty => column_for_type(name, ty),
+        })
     }
 
     fn nested_read(host: &str, key: &str) -> Expression<AnySqliteType> {

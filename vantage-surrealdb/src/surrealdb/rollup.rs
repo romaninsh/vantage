@@ -9,6 +9,7 @@
 //! aggregate, so they give the same numbers. A `keys:` join on another parent
 //! column reads it instead: `doc<~line`, `WHERE doc = $parent.doc`.
 
+use chrono::TimeDelta;
 use vantage_core::{Result, error};
 use vantage_expressions::{Expression, Expressive, ExpressiveEnum};
 use vantage_table::source::SelectSource;
@@ -18,7 +19,9 @@ use vantage_vista::ReferenceKind;
 
 use crate::identifier::Identifier;
 use crate::sum::Fx;
+use crate::surreal_return::SurrealReturn;
 use crate::surrealdb::SurrealDB;
+use crate::surrealdb::declared::is_duration;
 use crate::{AnySurrealType, Expr, surreal_expr};
 
 impl SurrealDB {
@@ -69,6 +72,8 @@ impl SurrealDB {
                 Some(name)
             }
         };
+
+        let durations = value.filter(|name| is_duration(&child, name));
 
         // Rows without the value are skipped, as SQL's aggregates skip NULL;
         // `math::sum` would refuse a NONE.
@@ -123,7 +128,7 @@ impl SurrealDB {
                 .field(Identifier::new(value.unwrap_or("id")));
             surreal_expr!("({})", (select.expr()))
         };
-        Ok(aggregate(op, rows))
+        Ok(aggregate(op, rows, durations))
     }
 }
 
@@ -171,17 +176,95 @@ pub(crate) fn has_value(value: Expr) -> Expr {
 /// (`litres / { …; RETURN $set }` reads as the total).
 pub(crate) const SET_TOTAL: &str = "{ LET $set = {}; $set }";
 
+/// The sum of `$lengths`, as `math::sum` refuses durations: whole seconds and
+/// the nanoseconds left over, apart. A decimal past 7.9e28 doesn't fail the
+/// query, it panics and stops the server, and six long durations in
+/// nanoseconds get there; the seconds take over four billion of the longest.
+/// Decimals, because `math::sum` over ints wraps without an error.
+const ADD_UP: &str = "LET $secs = math::sum(array::map($lengths, \
+                      |$v| <decimal> duration::secs($v))); \
+                      LET $nanos = math::sum(array::map($lengths, \
+                      |$v| <decimal> duration::nanos($v) % 1000000000))";
+
+/// The sum over `$count` lengths as their mean, to a whole nanosecond. The
+/// remainder is taken out first, so the seconds divide without rounding.
+const DIVIDE: &str = "LET $over = $secs % $count; \
+                      LET $secs = ($secs - $over) / $count; \
+                      LET $nanos = math::round(($over * 1000000000 + $nanos) / $count)";
+
+/// `$secs` and `$nanos` as a duration. A total with more seconds than
+/// `TimeDelta::MAX` has is an error naming `column`.
+fn to_duration(column: &str) -> Expr {
+    let most = TimeDelta::MAX.num_seconds();
+    let too_long = format!("the total of `{column}` is too long for a duration");
+    surreal_expr!(
+        "LET $whole = $secs + math::floor($nanos / 1000000000); \
+         IF $whole > {} { THROW {} }; \
+         duration::from_secs(<int> $whole) + duration::from_nanos(<int> ($nanos % 1000000000))",
+        most,
+        too_long
+    )
+}
+
+/// `op` over the duration column `column` of `table`'s rows, those without a
+/// value skipped. `None` for a column that isn't declared a `duration`.
+pub(crate) fn duration_total<E: Entity<AnySurrealType>>(
+    table: &Table<SurrealDB, E>,
+    op: RollupOp,
+    column: &str,
+) -> Result<Option<Expr>> {
+    if !is_duration(table, column) {
+        return Ok(None);
+    }
+    let Some(value) = table.try_get_column_expr(column)? else {
+        return Ok(None);
+    };
+    let mut select = table.select_empty();
+    select.order_by.clear();
+    let rows = surreal_expr!(
+        "array::filter(({}), |$v| $v != NONE AND $v != NULL)",
+        (select.only(value).expr())
+    );
+    Ok(Some(
+        SurrealReturn::new(aggregate(op, rows, Some(column))).expr(),
+    ))
+}
+
 /// `op` over the array `rows`. Over no rows `count` and `math::sum` give 0 and
 /// `array::min` / `array::max` NONE; `math::mean` gives NaN, so the mean is
-/// taken only over a non-empty array.
-pub(crate) fn aggregate(op: RollupOp, rows: Expr) -> Expr {
+/// taken only over a non-empty array. `durations` names the column when the
+/// rows are durations. Those are cast first: a length stored as text sorts
+/// before every duration, so `array::min` would pick it. Empty text is no
+/// value, as a vista reads it.
+pub(crate) fn aggregate(op: RollupOp, rows: Expr, durations: Option<&str>) -> Expr {
+    let rows = match (op, durations) {
+        (RollupOp::Count, _) | (_, None) => rows,
+        _ => surreal_expr!(
+            "array::map(array::filter({}, |$v| $v != ''), |$v| <duration> $v)",
+            (rows)
+        ),
+    };
     let call = |name: &str| Fx::new(name, vec![rows.clone()]).expr();
-    match op {
-        RollupOp::Count => call("count"),
-        RollupOp::Sum => call("math::sum"),
-        RollupOp::Min => call("array::min"),
-        RollupOp::Max => call("array::max"),
-        RollupOp::Avg => Expression::new(
+    match (op, durations) {
+        (RollupOp::Sum, Some(column)) => surreal_expr!(
+            "{ LET $lengths = {}; {}; {} }",
+            (rows),
+            (surreal_expr!(ADD_UP)),
+            (to_duration(column))
+        ),
+        (RollupOp::Avg, Some(column)) => surreal_expr!(
+            "{ LET $lengths = {}; LET $count = array::len($lengths); \
+             IF $count > 0 { {}; {}; {} } ELSE { NONE } }",
+            (rows),
+            (surreal_expr!(ADD_UP)),
+            (surreal_expr!(DIVIDE)),
+            (to_duration(column))
+        ),
+        (RollupOp::Count, _) => call("count"),
+        (RollupOp::Sum, None) => call("math::sum"),
+        (RollupOp::Min, _) => call("array::min"),
+        (RollupOp::Max, _) => call("array::max"),
+        (RollupOp::Avg, None) => Expression::new(
             "{ LET $rollup = {}; IF array::len($rollup) > 0 { math::mean($rollup) } ELSE { NONE } }",
             vec![ExpressiveEnum::Nested(rows)],
         ),

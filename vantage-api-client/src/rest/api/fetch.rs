@@ -11,6 +11,7 @@ use vantage_types::Record;
 use super::request::join_query;
 use super::{Order, RestApi};
 use crate::redact::MASK;
+use crate::rest::{RowFields, with_carrier_operand};
 
 impl RestApi {
     /// Fetch data from the API endpoint and return parsed records.
@@ -29,7 +30,7 @@ impl RestApi {
         &self,
         table_name: &str,
         id_field: Option<&str>,
-        row_fields: &[String],
+        row_fields: &RowFields,
         pagination: Option<&Pagination>,
         order: Order<'_>,
         conditions: impl IntoIterator<Item = &'a Expression<CborValue>>,
@@ -53,7 +54,7 @@ impl RestApi {
         &self,
         table_name: &str,
         id_field: Option<&str>,
-        row_fields: &[String],
+        row_fields: &RowFields,
         (offset, limit): (i64, i64),
         order: Order<'_>,
         conditions: impl IntoIterator<Item = &'a Expression<CborValue>>,
@@ -77,13 +78,14 @@ impl RestApi {
     pub(crate) async fn fetch_total<'a>(
         &self,
         table_name: &str,
+        durations: &[String],
         conditions: impl IntoIterator<Item = &'a Expression<CborValue>>,
     ) -> Result<Option<i64>> {
         let Some(total_key) = self.total_key.clone() else {
             return Ok(None);
         };
         let (body, _client_filters) = self
-            .fetch_raw_body(table_name, Some((0, 1)), None, conditions)
+            .fetch_raw_body(table_name, durations, Some((0, 1)), None, conditions)
             .await?;
         let total = body
             .get(total_key.as_str())
@@ -104,9 +106,11 @@ impl RestApi {
     /// auth header if configured), and return the parsed JSON body together
     /// with any client-side filters that still need applying (under
     /// [`FilterStrategy::Client`](super::FilterStrategy::Client)).
+    /// Conditions on the columns in `durations` are sent as ISO 8601.
     pub(super) async fn fetch_raw_body<'a>(
         &self,
         table_name: &str,
+        durations: &[String],
         window: Option<(i64, i64)>,
         order: Order<'_>,
         conditions: impl IntoIterator<Item = &'a Expression<CborValue>>,
@@ -125,7 +129,8 @@ impl RestApi {
         let raw: Vec<&Expression<CborValue>> = conditions.into_iter().collect();
         let mut resolved: Vec<Expression<CborValue>> = Vec::with_capacity(raw.len());
         for cond in raw {
-            resolved.push(cond.resolve_deferred().await?);
+            let cond = cond.resolve_deferred().await?;
+            resolved.push(with_carrier_operand(&cond, durations)?);
         }
         let conds: Vec<&Expression<CborValue>> = resolved.iter().collect();
         let (endpoint, consumed) = self.endpoint_url(table_name, &conds)?;

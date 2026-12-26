@@ -14,6 +14,8 @@ use crate::{
     traits::table_source::TableSource,
 };
 
+use super::rollup::is_duration;
+
 thread_local! {
     /// Set while a dotted column's target is built only to look the column up.
     /// That build leaves out the target's own dotted columns: nothing traverses
@@ -198,7 +200,24 @@ where
         Type: ColumnType,
         T::Column<Type>: Expressive<T::Value>,
     {
-        expr_any!("({})", (self.select_empty().as_sum(column.expr())))
+        self.aggregate_of(column, |rows, value| rows.as_sum(value))
+    }
+
+    /// `aggregate` over `column` of this table's rows, in parentheses.
+    fn aggregate_of<Type>(
+        &self,
+        column: &T::Column<Type>,
+        aggregate: impl FnOnce(T::Select, Expression<T::Value>) -> Expression<T::Value>,
+    ) -> Expression<T::Value>
+    where
+        Type: ColumnType,
+        T::Column<Type>: Expressive<T::Value>,
+    {
+        let duration = is_duration(column.name(), column.get_type());
+        self.data_source
+            .typed_aggregate(duration, column.expr(), |value| {
+                expr_any!("({})", (aggregate(self.select_empty(), value)))
+            })
     }
 
     /// Create a min query expression for a column (does not execute), in
@@ -208,7 +227,7 @@ where
         Type: ColumnType,
         T::Column<Type>: Expressive<T::Value>,
     {
-        expr_any!("({})", (self.select_empty().as_min(column.expr())))
+        self.aggregate_of(column, |rows, value| rows.as_min(value))
     }
 
     /// Create a max query expression for a column (does not execute), in
@@ -218,7 +237,7 @@ where
         Type: ColumnType,
         T::Column<Type>: Expressive<T::Value>,
     {
-        expr_any!("({})", (self.select_empty().as_max(column.expr())))
+        self.aggregate_of(column, |rows, value| rows.as_max(value))
     }
 
     /// Create an average query expression for a column (does not execute), in
@@ -229,7 +248,7 @@ where
         T::Column<Type>: Expressive<T::Value>,
         T::Select: Expressive<T::Value>,
     {
-        expr_any!("({})", (self.select_empty().as_avg(column.expr())))
+        self.aggregate_of(column, |rows, value| rows.as_avg(value))
     }
 
     /// Create a subquery expression that selects a single column from this table.

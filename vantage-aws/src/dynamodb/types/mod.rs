@@ -11,6 +11,7 @@ use vantage_types::{Record, vantage_type_system};
 
 mod binary;
 mod bool;
+mod duration;
 mod numbers;
 mod string;
 mod value;
@@ -120,7 +121,7 @@ macro_rules! impl_try_from_dynamo {
     };
 }
 
-impl_try_from_dynamo!(i32, i64, f64, bool, String);
+impl_try_from_dynamo!(i32, i64, f64, bool, String, chrono::TimeDelta);
 
 impl TryFrom<AnyDynamoType> for Record<AnyDynamoType> {
     type Error = VantageError;
@@ -155,6 +156,8 @@ impl TryFrom<AnyDynamoType> for Record<AnyDynamoType> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeDelta;
+    use vantage_types::temporal::duration;
 
     #[test]
     fn test_string_round_trip() {
@@ -188,6 +191,26 @@ mod tests {
         let val = AnyDynamoType::untyped(AttributeValue::N("42".to_string()));
         assert_eq!(val.try_get::<i64>(), Some(42));
         assert_eq!(val.try_get::<f64>(), Some(42.0));
+    }
+
+    #[test]
+    fn a_cbor_duration_is_stored_as_iso_text() {
+        let val = AnyDynamoType::from(duration(&TimeDelta::minutes(165)));
+        assert_eq!(val.value(), &AttributeValue::S("PT2H45M".into()));
+    }
+
+    #[test]
+    fn a_duration_attribute_is_text() {
+        let length = TimeDelta::minutes(165);
+        let val = AnyDynamoType::new(length);
+        assert_eq!(val.value(), &AttributeValue::S("PT2H45M".into()));
+        for text in ["PT2H45M", "2h 45m", "02:45:00"] {
+            let val = AnyDynamoType::untyped(AttributeValue::S(text.into()));
+            assert_eq!(TimeDelta::try_from(val).unwrap(), length, "{text}");
+        }
+        let number = AnyDynamoType::untyped(AttributeValue::N("9900".into()));
+        let refused = TimeDelta::try_from(number).unwrap_err().to_string();
+        assert!(refused.contains("9900"), "{refused}");
     }
 
     #[test]

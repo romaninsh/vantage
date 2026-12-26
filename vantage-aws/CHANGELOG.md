@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.0 — 2026-12-26
+
+- A column declared `TimeDelta` reads text in a response as a length of time, and compares by length. A request sends it as plain ISO text, `PT2H45M`, also in query forms and REST paths.
+- DynamoDB tables can have `TimeDelta` fields, stored as ISO text in an `S` attribute. A number (`N`) isn't read as one. `eq` is done by DynamoDB on the stored text, so it finds only items stored in the form this crate writes.
+
 ## 0.12.0 — 2026-12-12
 
 - `vantage_aws::sign` is public. `presign_v4` returns a URL with the SigV4 query parameters, so a

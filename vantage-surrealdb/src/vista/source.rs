@@ -30,7 +30,7 @@ use vantage_vista::{
 };
 
 use crate::surrealdb::SurrealDB;
-use crate::surrealdb::declared::declared_name;
+use crate::surrealdb::declared::{declared_name, sendable};
 use crate::thing::Thing;
 use crate::types::AnySurrealType;
 use crate::vista::factory::SurrealVistaFactory;
@@ -108,10 +108,10 @@ where
     }
 }
 
-/// A row read from `table`, its dates, times and instants in the carrier
-/// forms of [`temporal`], each by its column's declared type. A `date`,
-/// `time` or `timestamp` column holding something that isn't one is an error
-/// naming the column and the value.
+/// A row read from `table`, its dates, times, instants and durations in the
+/// carrier forms of [`temporal`], each by its column's declared type. A
+/// `date`, `time`, `timestamp` or `duration` column holding something that
+/// isn't one is an error naming the column and the value.
 fn to_cbor_record<E: Entity<AnySurrealType>>(
     table: &Table<SurrealDB, E>,
     record: Record<AnySurrealType>,
@@ -128,11 +128,11 @@ fn to_cbor_record<E: Entity<AnySurrealType>>(
 
 /// `value` of `column` as a read returns it; see [`to_cbor_record`].
 fn read_cell(table: &str, column: &str, kind: Option<&str>, value: CborValue) -> Result<CborValue> {
-    if !is_temporal(kind) {
-        return Ok(instants(value));
-    }
-    temporal_cell(kind, &value).ok_or_else(|| {
-        let expected = kind.unwrap_or_default();
+    let (expected, read) = match kind {
+        Some(expected) if is_temporal(kind) => (expected, temporal_cell(kind, &value).ok_or(value)),
+        _ => ("duration", carriers(value)),
+    };
+    read.map_err(|value| {
         let held = match &value {
             CborValue::Tag(temporal::TAG_SURREAL_INSTANT, _) => temporal::as_instant(&value)
                 .map(|at| format!("d'{}'", temporal::format_instant(&at))),
@@ -161,12 +161,13 @@ fn declared_kind<E: Entity<AnySurrealType>>(
         .and_then(|c| declared_name(c.get_type()))
 }
 
-/// `value` of a `date`, `time` or `timestamp` column in its carrier form: a
-/// `date` column's midnight datetime or date text reads as a date, a
-/// `timestamp` column's datetime or instant text as an instant, a `time`
-/// column's text as a time. No value (null, `NONE`, `""`) is null. `None`
-/// when the value isn't of the column's kind (a date column's datetime at
-/// 10:00, text that doesn't parse), or `kind` isn't one of the three.
+/// `value` of a `date`, `time`, `timestamp` or `duration` column in its
+/// carrier form: a `date` column's midnight datetime or date text reads as a
+/// date, a `timestamp` column's datetime or instant text as an instant, a
+/// `time` column's text as a time, a `duration` column's duration or its text
+/// as a duration. No value (null, `NONE`, `""`) is null. `None` when the
+/// value isn't of the column's kind (a date column's datetime at 10:00, text
+/// that doesn't parse), or `kind` isn't one of the four.
 fn temporal_cell(kind: Option<&str>, value: &CborValue) -> Option<CborValue> {
     if !is_temporal(kind) {
         return None;
@@ -184,50 +185,67 @@ fn temporal_cell(kind: Option<&str>, value: &CborValue) -> Option<CborValue> {
             .map(|day| temporal::date(&day)),
         (Some("time"), v) => temporal::as_time(v).map(|t| temporal::time(&t)),
         (Some("timestamp"), v) => temporal::as_instant(v).map(|at| temporal::instant(&at)),
+        (Some("duration"), v) => temporal::as_duration(v).map(|d| temporal::duration(&d)),
         _ => None,
     }
 }
 
-/// Every datetime in `value`, nested ones too, as a carrier instant.
-fn instants(value: CborValue) -> CborValue {
-    match value {
-        CborValue::Array(items) => CborValue::Array(items.into_iter().map(instants).collect()),
-        CborValue::Map(entries) => {
-            CborValue::Map(entries.into_iter().map(|(k, v)| (k, instants(v))).collect())
-        }
-        CborValue::Tag(temporal::TAG_SURREAL_INSTANT, inner) => {
-            let tag12 = CborValue::Tag(temporal::TAG_SURREAL_INSTANT, inner);
-            temporal::as_instant(&tag12)
-                .map(|at| temporal::instant(&at))
-                .unwrap_or(tag12)
-        }
-        other => other,
+/// Every datetime and duration in `value`, nested ones too, as a carrier
+/// instant or duration. The error is a duration too long for one. A range or
+/// a set (`1h..2h`) keeps its datetimes in SurrealDB's form, and a record id
+/// all of its key.
+fn carriers(value: CborValue) -> std::result::Result<CborValue, CborValue> {
+    fn convert(value: CborValue, tagged: bool) -> std::result::Result<CborValue, CborValue> {
+        Ok(match value {
+            CborValue::Array(items) => CborValue::Array(
+                items
+                    .into_iter()
+                    .map(|v| convert(v, tagged))
+                    .collect::<std::result::Result<_, _>>()?,
+            ),
+            CborValue::Map(entries) => CborValue::Map(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| Ok((k, convert(v, tagged)?)))
+                    .collect::<std::result::Result<_, CborValue>>()?,
+            ),
+            CborValue::Tag(temporal::TAG_SURREAL_INSTANT, _) if !tagged => {
+                match temporal::as_instant(&value) {
+                    Some(at) => temporal::instant(&at),
+                    None => value,
+                }
+            }
+            CborValue::Tag(13 | 14, _) => match temporal::as_duration(&value) {
+                Some(length) => temporal::duration(&length),
+                None => return Err(value),
+            },
+            CborValue::Tag(8, _) => value,
+            CborValue::Tag(tag, inner) => CborValue::Tag(tag, Box::new(convert(*inner, true)?)),
+            other => other,
+        })
     }
+    convert(value, false)
 }
 
 /// A condition operand of a column declared `kind`, in the form its rows
 /// read in. An operand that doesn't fit the column stays as it is: it
 /// matches nothing.
 fn comparable(kind: Option<&str>, value: CborValue) -> CborValue {
-    if !is_temporal(kind) {
-        return instants(value);
-    }
-    temporal_cell(kind, &value).unwrap_or_else(|| instants(value))
+    temporal_cell(kind, &value)
+        .or_else(|| carriers(value.clone()).ok())
+        .unwrap_or(value)
 }
 
 fn is_temporal(kind: Option<&str>) -> bool {
-    matches!(kind, Some("date" | "time" | "timestamp"))
+    matches!(kind, Some("date" | "time" | "timestamp" | "duration"))
 }
 
-fn to_native_record(record: &Record<CborValue>) -> Record<AnySurrealType> {
+/// `record` as SurrealDB takes it. A duration it can't hold, a negative one,
+/// is refused naming its column.
+fn to_native_record(record: &Record<CborValue>) -> Result<Record<AnySurrealType>> {
     record
         .iter()
-        .map(|(k, v)| {
-            (
-                k.clone(),
-                AnySurrealType::from(datetimes_as_tag12(v.clone())),
-            )
-        })
+        .map(|(k, v)| Ok((k.clone(), sendable(k, datetimes_as_tag12(v.clone()))?)))
         .collect()
 }
 
@@ -382,7 +400,7 @@ where
         id: Option<&str>,
         record: &Record<CborValue>,
     ) -> Result<(String, Inserted<CborValue>)> {
-        let native = to_native_record(record);
+        let native = to_native_record(record)?;
         let Some(id) = id else {
             let thing = self.table.insert_return_id_value(&native).await?;
             let stored = self.read_back(&thing).await?;
@@ -400,7 +418,7 @@ where
     async fn replace(&self, id: &str, record: &Record<CborValue>) -> Result<Record<CborValue>> {
         let replaced = self
             .table
-            .replace_value(self.parse_id(id), &to_native_record(record))
+            .replace_value(self.parse_id(id), &to_native_record(record)?)
             .await?;
         to_cbor_record(&self.table, replaced)
     }
@@ -411,7 +429,7 @@ where
     async fn upsert(&self, id: &str, record: &Record<CborValue>) -> Result<Record<CborValue>> {
         let upserted = self
             .table
-            .upsert_value(self.parse_id(id), &to_native_record(record))
+            .upsert_value(self.parse_id(id), &to_native_record(record)?)
             .await?;
         to_cbor_record(&self.table, upserted)
     }
@@ -419,7 +437,7 @@ where
     async fn patch(&self, id: &str, partial: &Record<CborValue>) -> Result<Record<CborValue>> {
         let patched = self
             .table
-            .patch_value(self.parse_id(id), &to_native_record(partial))
+            .patch_value(self.parse_id(id), &to_native_record(partial)?)
             .await?;
         to_cbor_record(&self.table, patched)
     }

@@ -68,9 +68,22 @@ pub(crate) trait SqlDialect {
         value: &'q Self::Value,
     ) -> Result<SqlxQuery<'q, Self::Db>>;
 
+    /// The SQL around `value`'s placeholder, for a value the driver can't
+    /// bind with its type.
+    fn parameter_cast(_value: &Self::Value) -> (&'static str, &'static str) {
+        ("", "")
+    }
+
+    /// A statement as it is sent, its deferred parameters resolved: a dialect
+    /// that keeps a type in more than one unit makes them agree, or refuses.
+    fn settle(expr: Expression<Self::Value>) -> Result<Expression<Self::Value>> {
+        Ok(expr)
+    }
+
     fn rows_affected(result: &<Self::Db as Database>::QueryResult) -> u64;
 
-    fn row_to_record(row: &<Self::Db as Database>::Row) -> Record<Self::Value>;
+    /// Errors when a cell holds a value the dialect's types can't carry.
+    fn row_to_record(row: &<Self::Db as Database>::Row) -> Result<Record<Self::Value>>;
 
     fn into_cbor(value: Self::Value) -> CborValue;
 
@@ -97,7 +110,7 @@ where
 {
     // Deferred parameters may query this same datasource, so they resolve
     // before the transaction's connection is taken.
-    let (sql, params) = prepare(expr, D::PLACEHOLDER).await?;
+    let (sql, params) = prepare::<D>(expr).await?;
     match db.sql_tx() {
         None => fetch_prepared::<D, _>(db.sqlx_pool(), &sql, &params).await,
         Some(tx) => {
@@ -119,7 +132,7 @@ where
     X: Executor<'c, Database = D::Db>,
     <D::Db as Database>::Arguments: IntoArguments<D::Db>,
 {
-    let (sql, params) = prepare(expr, D::PLACEHOLDER).await?;
+    let (sql, params) = prepare::<D>(expr).await?;
     fetch_prepared::<D, _>(executor, &sql, &params).await
 }
 
@@ -142,14 +155,14 @@ where
     let rows = rows
         .iter()
         .map(|row| {
-            CborValue::Map(
-                D::row_to_record(row)
+            Ok(CborValue::Map(
+                D::row_to_record(row)?
                     .into_iter()
                     .map(|(k, v)| (CborValue::Text(k), D::into_cbor(v)))
                     .collect(),
-            )
+            ))
         })
-        .collect();
+        .collect::<Result<_>>()?;
     Ok(D::from_cbor_rows(CborValue::Array(rows)))
 }
 
@@ -161,7 +174,7 @@ where
     for<'c> &'c mut <D::Db as Database>::Connection: Executor<'c, Database = D::Db>,
     <D::Db as Database>::Arguments: IntoArguments<D::Db>,
 {
-    let (sql, params) = prepare(expr, D::PLACEHOLDER).await?;
+    let (sql, params) = prepare::<D>(expr).await?;
     match db.sql_tx() {
         None => execute_prepared::<D, _>(db.sqlx_pool(), &sql, &params).await,
         Some(tx) => {
@@ -184,7 +197,7 @@ where
     X: Executor<'c, Database = D::Db>,
     <D::Db as Database>::Arguments: IntoArguments<D::Db>,
 {
-    let (sql, params) = prepare(expr, D::PLACEHOLDER).await?;
+    let (sql, params) = prepare::<D>(expr).await?;
     execute_prepared::<D, _>(executor, &sql, &params).await
 }
 
@@ -263,12 +276,11 @@ pub(crate) fn mark_transport(mut err: VantageError, e: &sqlx::Error) -> VantageE
 
 /// Resolve deferred parameters (which may query other databases), then
 /// flatten and render placeholders.
-pub(crate) async fn prepare<V: Clone>(
-    expr: &Expression<V>,
-    placeholder: Placeholder,
-) -> Result<(String, Vec<V>)> {
+pub(crate) async fn prepare<D: SqlDialect>(
+    expr: &Expression<D::Value>,
+) -> Result<(String, Vec<D::Value>)> {
     let resolved = expr.resolve_deferred().await?;
-    prepare_typed_query(&resolved, placeholder)
+    prepare_typed_query::<D>(&D::settle(resolved)?)
 }
 
 /// Bind every parameter onto `sql`. A bind error names the parameter and
@@ -315,12 +327,11 @@ fn truncate_sql(sql: &str) -> String {
     }
 }
 
-/// Flatten an expression and render its `{}` placeholders in `placeholder`
+/// Flatten an expression and render its `{}` placeholders in the dialect's
 /// style. Expects deferred parameters to be resolved already.
-fn prepare_typed_query<V: Clone>(
-    expr: &Expression<V>,
-    placeholder: Placeholder,
-) -> Result<(String, Vec<V>)> {
+fn prepare_typed_query<D: SqlDialect>(
+    expr: &Expression<D::Value>,
+) -> Result<(String, Vec<D::Value>)> {
     let flattened = ExpressionFlattener::new().flatten(expr);
     let template_parts: Vec<&str> = flattened.template.split("{}").collect();
 
@@ -338,7 +349,10 @@ fn prepare_typed_query<V: Clone>(
         match param {
             ExpressiveEnum::Scalar(value) => {
                 params.push(value.clone());
-                placeholder.push(&mut sql, params.len());
+                let (before, after) = D::parameter_cast(value);
+                sql.push_str(before);
+                D::PLACEHOLDER.push(&mut sql, params.len());
+                sql.push_str(after);
             }
             ExpressiveEnum::Nested(_) => {
                 unreachable!(

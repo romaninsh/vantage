@@ -5,16 +5,17 @@
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use ciborium::Value as CborValue;
 use vantage_dataset::contract::check_round_trip;
 use vantage_dataset::prelude::*;
 use vantage_expressions::ExprDataSource;
-use vantage_surrealdb::surreal_expr;
+use vantage_surrealdb::operation::SurrealOperation;
 use vantage_surrealdb::surrealdb::SurrealDB;
 use vantage_surrealdb::vista::SurrealVistaSpec;
+use vantage_surrealdb::{AnySurrealType, surreal_expr};
 use vantage_table::table::{BuildKind, RollupOp, Table, TableInjector};
-use vantage_types::temporal::{TAG_DATE, TAG_INSTANT, TAG_TIME};
+use vantage_types::temporal::{self, TAG_DATE, TAG_INSTANT, TAG_TIME};
 use vantage_types::{EmptyEntity, Record};
 use vantage_vista::{FilterOp, SpecResolver, VistaFactory};
 
@@ -421,11 +422,8 @@ columns:
         patched.get("t"),
         Some(&CborValue::Tag(TAG_TIME, Box::new(text("09:15:00.000000"))))
     );
-    assert!(
-        matches!(patched.get("dur"), Some(CborValue::Tag(14, _))),
-        "{:?}",
-        patched.get("dur")
-    );
+    let millis = |n| temporal::duration(&TimeDelta::milliseconds(n));
+    assert_eq!(patched.get("dur"), Some(&millis(1500)));
 
     // A set narrowed by a duration takes back the row it returned, and the
     // same length written another way.
@@ -449,17 +447,227 @@ columns:
         )
         .await?;
     let row = vista.get_value("a").await?.expect("cleared");
-    for column in ["dur", "amount"] {
-        assert!(
-            matches!(row.get(column), None | Some(CborValue::Tag(6, _))),
-            "{column}: {:?}",
-            row.get(column)
-        );
-    }
+    assert_eq!(row["dur"], CborValue::Null);
+    assert!(
+        matches!(row.get("amount"), None | Some(CborValue::Tag(6, _))),
+        "{:?}",
+        row.get("amount")
+    );
     // As a condition it is an empty text, not "has no value".
     let mut empty = vista.clone();
     empty.add_condition("dur", FilterOp::Eq, cleared(13))?;
     assert_eq!(empty.count().await?, 0);
+    Ok(())
+}
+
+/// Durations inside a column of another type, or one without a type, are the
+/// same on both ways as in a `duration` column, and one SurrealDB can't hold
+/// is refused naming the column.
+#[tokio::test]
+async fn nested_and_undeclared_durations_travel_in_the_carrier_form() -> TestResult {
+    let (db, _) = setup().await;
+    define(
+        &db,
+        "CREATE task:a SET plain = 1h30m, meta = { steps: [45m, { took: 1y }] }; \
+         CREATE task:b SET plain = 400000000000y",
+    )
+    .await?;
+    let vista = db.vista_factory().from_yaml(
+        "name: task\ncolumns:\n  id: { type: thing, flags: [id] }\n  plain: {}\n  \
+         meta: { type: json }\n",
+    )?;
+    let minutes = |n| temporal::duration(&TimeDelta::minutes(n));
+    let meta = |first, second| {
+        CborValue::Map(vec![(
+            text("steps"),
+            CborValue::Array(vec![first, CborValue::Map(vec![(text("took"), second)])]),
+        )])
+    };
+    let read = vista.get_value("a").await?.expect("seeded");
+    assert_eq!(read["plain"], minutes(90));
+    assert_eq!(read["meta"], meta(minutes(45), minutes(365 * 1440)));
+
+    let changed = record(vec![
+        ("plain", minutes(5)),
+        ("meta", meta(minutes(1), minutes(2))),
+    ]);
+    let patched = vista.patch_value("a", &changed).await?;
+    assert_eq!(patched["meta"], changed["meta"]);
+    let native = db
+        .execute(&surreal_expr!(
+            "RETURN task:a.plain = 5m AND task:a.meta.steps = [1m, { took: 2m }]"
+        ))
+        .await?;
+    assert_eq!(native.into_value(), CborValue::Bool(true));
+
+    // A range (tags 49 to 51) and a set (56) hold them inside a tag.
+    let tag = |tag, inner| CborValue::Tag(tag, Box::new(inner));
+    let range = |from, to| {
+        let bounds = vec![tag(50, minutes(from)), tag(51, minutes(to))];
+        tag(49, CborValue::Array(bounds))
+    };
+    define(
+        &db,
+        "UPDATE task:a SET plain = 1h..2h, meta = <set<duration>> [1h, 2h]",
+    )
+    .await?;
+    let read = vista.get_value("a").await?.expect("seeded");
+    assert_eq!(read["plain"], range(60, 120));
+    assert_eq!(
+        read["meta"],
+        tag(56, CborValue::Array(vec![minutes(60), minutes(120)]))
+    );
+    let set = tag(56, CborValue::Array(vec![minutes(5), minutes(6)]));
+    for value in [range(5, 6), set] {
+        let changed = record(vec![("plain", value)]);
+        let patched = vista.patch_value("a", &changed).await?;
+        assert_eq!(patched["plain"], changed["plain"]);
+    }
+    let native = db
+        .execute(&surreal_expr!(
+            "RETURN task:a.plain = <set<duration>> [5m, 6m]"
+        ))
+        .await?;
+    assert_eq!(native.into_value(), CborValue::Bool(true));
+
+    let err = vista
+        .patch_value("a", &record(vec![("meta", meta(minutes(1), minutes(-5)))]))
+        .await
+        .expect_err("a negative duration");
+    assert!(err.is_invalid_value(), "{err:?}");
+    assert!(err.to_string().contains("`meta`: -5m is negative"), "{err}");
+    let err = vista.get_value("b").await.expect_err("too long");
+    assert!(
+        err.to_string()
+            .contains("`plain` of `task` holds 12614400000000000000s"),
+        "{err}"
+    );
+    Ok(())
+}
+
+/// A duration in a typed Rust condition, from a table declaring either Rust
+/// type, and in a native one. A negative one is refused before the query.
+#[tokio::test]
+async fn a_native_condition_binds_a_duration() -> TestResult {
+    let (db, _) = setup().await;
+    define(
+        &db,
+        "CREATE task:a SET len = 45m; CREATE task:b SET len = 2h; CREATE task:c SET len = 10h",
+    )
+    .await?;
+    let (short, two) = (TimeDelta::minutes(45), Duration::from_secs(7200));
+    let table = |column: &str| {
+        let table = Table::<SurrealDB, EmptyEntity>::new("task", db.clone()).with_id_column("id");
+        match column {
+            "std" => table.with_column_of::<Duration>("len"),
+            _ => table.with_column_of::<Option<TimeDelta>>("len"),
+        }
+    };
+    let carrier = AnySurrealType::from(temporal::duration(&short));
+    for conditions in [
+        [
+            table("chrono")["len"].gt(short),
+            table("std")["len"].lte(two),
+        ],
+        [
+            surreal_expr!("len > {}", carrier),
+            surreal_expr!("len <= {}", two),
+        ],
+    ] {
+        for column in ["chrono", "std"] {
+            let mut table = table(column);
+            for condition in &conditions {
+                table.add_condition(condition.clone());
+            }
+            let rows = table.list_values().await?;
+            let ids: Vec<String> = rows.keys().map(|id| id.to_string()).collect();
+            assert_eq!(ids, ["task:b"], "{column}");
+            let (_, row) = rows.first().expect("one row");
+            assert_eq!(row["len"].try_get::<Duration>(), Some(two));
+            assert_eq!(row["len"].try_get::<TimeDelta>(), Some(TimeDelta::hours(2)));
+        }
+    }
+
+    // The same column in a rule script.
+    #[cfg(feature = "rhai")]
+    let ruled = async |column: &str, script: &str| -> vantage_core::Result<Vec<String>> {
+        use vantage_rhai::{Env, Host, Limits, rhai::Dynamic};
+        use vantage_surrealdb::{thing::Thing, types::SurrealType};
+        use vantage_table::rule::{RuleCodec, TableRuleTarget};
+        use vantage_vista::rhai::{RuleHandle, eval_rule_script, register_rule_vocab};
+
+        let table = table(column)
+            .with_column_of::<TimeDelta>("twice")
+            .with_expression("twice", |_| surreal_expr!("len + len"));
+        let codec = RuleCodec {
+            to_cbor: AnySurrealType::into_value,
+            from_cbor: AnySurrealType::from,
+            id_cbor: Thing::to_cbor,
+        };
+        let target = TableRuleTarget::new(table, codec);
+        let host = Host::builder(Limits::background())
+            .vocab_fn(register_rule_vocab)
+            .vocab_fn(vantage_surrealdb::vista::register_rule_conditions)
+            .build();
+        let env = Env::new().var("two", Dynamic::from(TimeDelta::hours(2)));
+        let handle = RuleHandle::new(Box::new(target.clone()));
+        eval_rule_script(&host, script, env, &handle)
+            .map_err(|e| vantage_core::error!(format!("{e:?}")))?;
+        let rows = target.into_table().list_values().await?;
+        let mut ids: Vec<String> = rows.keys().map(|id| id.to_string()).collect();
+        ids.sort();
+        Ok(ids)
+    };
+    #[cfg(feature = "rhai")]
+    for column in ["chrono", "std"] {
+        for (script, wanted) in [
+            (r#"table.where("len", "120m")"#, vec!["task:b"]),
+            (r#"table.where("len", two)"#, vec!["task:b"]),
+            (
+                r#"table.where("len", "in", ["120m", "45m"])"#,
+                vec!["task:a", "task:b"],
+            ),
+            (
+                r#"table.where("len", "in", [two, "600m"])"#,
+                vec!["task:b", "task:c"],
+            ),
+            (r#"table.where("len", "is", "120m")"#, vec!["task:b"]),
+            (
+                r#"table.where("len", "is_not", two)"#,
+                vec!["task:a", "task:c"],
+            ),
+            (r#"table.where("twice", "240m")"#, vec!["task:b"]),
+            (r#"table.where("twice", two + two)"#, vec!["task:b"]),
+        ] {
+            assert_eq!(ruled(column, script).await?, wanted, "{column}: {script}");
+        }
+        for script in [
+            r#"table.where("len", 90)"#,
+            r#"table.where("len", "in", [two, 90])"#,
+        ] {
+            let err = ruled(column, script).await.expect_err(script).to_string();
+            assert!(
+                err.contains("`len`: `90` isn't a duration"),
+                "{column}: {script}: {err}"
+            );
+        }
+        for script in [
+            r#"table.where("len", "in", [two, ""])"#,
+            r#"table.where("len", "in", [#{}.nosuch])"#,
+        ] {
+            let err = ruled(column, script).await.expect_err(script).to_string();
+            assert!(
+                err.contains("where(len): the value is empty"),
+                "{column}: {script}: {err}"
+            );
+        }
+    }
+
+    let mut table = table("chrono");
+    table.add_condition(table["len"].gt(-short));
+    let err = table.list_values().await.expect_err("a negative duration");
+    assert!(err.is_invalid_value(), "{err:?}");
+    assert!(err.to_string().contains("-45m is negative"), "{err}");
     Ok(())
 }
 

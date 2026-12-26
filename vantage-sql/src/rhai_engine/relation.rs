@@ -26,6 +26,8 @@
 
 use std::fmt::{Debug, Display};
 
+use chrono::TimeDelta;
+use ciborium::Value as CborValue;
 use vantage_expressions::{
     Expression, Expressive, ExpressiveEnum, Selectable, SelectableDataSource, expr_any,
 };
@@ -36,6 +38,7 @@ use vantage_table::table::{Aggregate, RelationQuery, Table};
 use vantage_table::traits::column_like::ColumnLike as _;
 use vantage_table::traits::table_source::TableSource;
 use vantage_types::EmptyEntity;
+use vantage_types::temporal::duration;
 use vantage_vista::FilterOp;
 use vantage_vista::rhai::{Null, condition_arg, register_null};
 
@@ -125,12 +128,14 @@ impl<T: TableSource> Clone for RhaiRelation<T> {
 
 /// `t.ref(rel)` over a contained relation: the JSON column holding its
 /// records, whether that is an array of them or one, the columns a record
-/// declares, and the tests on its records so far.
+/// declares, those of them that are durations, and the tests on its records so
+/// far.
 #[derive(Clone)]
 struct ContainedQuery {
     host: String,
     many: bool,
     columns: Vec<String>,
+    durations: Vec<String>,
     tests: Vec<ElementTest>,
 }
 
@@ -246,6 +251,7 @@ impl ContainedSql for crate::postgres::PostgresDB {
 }
 
 type Rhai<R> = Result<R, Box<rhai::EvalAltResult>>;
+type ChildColumn<T> = (Table<T, EmptyEntity>, Expression<<T as TableSource>::Value>);
 
 /// `value` as `op`'s, by vista's rule: `()` (an unset `session.uid`) is
 /// refused, so it can't widen the set; `null()` asks for NULL and takes
@@ -257,10 +263,60 @@ fn condition_value(column: &str, op: FilterOp, value: Dynamic) -> Rhai<Dynamic> 
     Ok(value)
 }
 
+/// Whether `table` declares `column` a duration.
+fn holds_duration<T: TableSource>(table: &Table<T, EmptyEntity>, column: &str) -> bool {
+    table.duration_columns().any(|name| name == column)
+}
+
+/// `value`, the expression of `column`, saying so when `table` declares it a
+/// duration: MySQL has no other way to tell.
+fn declared_as<T: TableSource>(
+    table: &Table<T, EmptyEntity>,
+    column: &str,
+    value: Expression<T::Value>,
+) -> Expression<T::Value> {
+    #[cfg(feature = "mysql")]
+    if holds_duration(table, column) {
+        return crate::mysql::duration::length_any(value);
+    }
+    let _ = (table, column);
+    value
+}
+
+/// Refuses `""` as the value of duration column `column`. Read as null it
+/// would match the rows without a length.
+fn refuse_blank(column: &str, value: &Dynamic) -> Rhai<()> {
+    if value.as_immutable_string_ref().is_ok_and(|s| s.is_empty()) {
+        return Err(rhai_err(format!(
+            "where({column}): the value is empty; use null() to match NULL"
+        )));
+    }
+    Ok(())
+}
+
+/// `value` as `column` of `table` compares it. On a duration column that is
+/// the value a write would store, so `"2h"` compares as a length and a bare
+/// number is refused; every other column takes the value as given.
+fn cell<T>(table: &Table<T, EmptyEntity>, column: &str, value: &Dynamic) -> Rhai<T::Value>
+where
+    T: TableSource,
+    T::Value: From<i64> + From<f64> + From<bool> + From<String> + From<CborValue>,
+{
+    let typed = scalar::<T::Value>(value)?;
+    if !holds_duration(table, column) {
+        return Ok(typed);
+    }
+    refuse_blank(column, value)?;
+    table
+        .data_source()
+        .coerce_column_value(table, column, typed)
+        .map_err(|e| rhai_err(e.to_string()))
+}
+
 /// A Rhai value as a cell: a scalar binds as a parameter.
 fn scalar<V>(value: &Dynamic) -> Rhai<V>
 where
-    V: From<i64> + From<f64> + From<bool> + From<String>,
+    V: From<i64> + From<f64> + From<bool> + From<String> + From<CborValue>,
 {
     if let Some(v) = value.clone().try_cast::<i64>() {
         Ok(V::from(v))
@@ -272,6 +328,8 @@ where
         Ok(V::from(v.to_string()))
     } else if let Some(v) = value.clone().try_cast::<String>() {
         Ok(V::from(v))
+    } else if let Some(v) = value.clone().try_cast::<TimeDelta>() {
+        Ok(V::from(duration(&v)))
     } else {
         Err(rhai_err(format!(
             "where(column, value) takes a scalar or a query expression, got '{}'",
@@ -300,11 +358,12 @@ fn scalar_text(value: &Dynamic) -> Rhai<String> {
     }
 }
 
-/// The values of `where(column, "in", list)`: an array of scalars. `()`
-/// anywhere is refused, as for a single value.
-fn in_list<V>(column: &str, value: Dynamic) -> Rhai<Vec<V>>
+/// The values of `where(column, "in", list)` on `table`: an array of
+/// scalars. `()` anywhere is refused, as for a single value.
+fn in_list<T>(table: &Table<T, EmptyEntity>, column: &str, value: Dynamic) -> Rhai<Vec<T::Value>>
 where
-    V: From<i64> + From<f64> + From<bool> + From<String>,
+    T: TableSource,
+    T::Value: From<i64> + From<f64> + From<bool> + From<String> + From<CborValue>,
 {
     let value = condition_value(column, FilterOp::InSet, value)?;
     let list = value.try_cast::<rhai::Array>().ok_or_else(|| {
@@ -313,8 +372,13 @@ where
         ))
     })?;
     list.into_iter()
-        .map(|item| scalar::<V>(&condition_value(column, FilterOp::Eq, item)?))
+        .map(|item| cell(table, column, &condition_value(column, FilterOp::Eq, item)?))
         .collect()
+}
+
+/// `value` as a bound parameter.
+fn bound<V>(value: V) -> Expression<V> {
+    Expression::new("{}", vec![ExpressiveEnum::Scalar(value)])
 }
 
 /// `column IN (values)` on `source`, over `computed` when the column is an
@@ -332,10 +396,7 @@ where
     let condition = if values.is_empty() {
         source.expression_condition(Expression::new("FALSE", vec![]))
     } else if let Some(computed) = computed {
-        let items = values
-            .into_iter()
-            .map(|v| Expression::new("{}", vec![ExpressiveEnum::Scalar(v)]))
-            .collect();
+        let items = values.into_iter().map(bound).collect();
         source.expression_condition(Expression::new(
             "({}) IN ({})",
             vec![
@@ -429,7 +490,15 @@ macro_rules! register_group {
 impl<T> RhaiTable<T>
 where
     T: TableSource,
-    T::Value: From<String> + From<i64> + From<f64> + From<bool> + Clone + Send + Sync + 'static,
+    T::Value: From<String>
+        + From<i64>
+        + From<f64>
+        + From<bool>
+        + From<CborValue>
+        + Clone
+        + Send
+        + Sync
+        + 'static,
     T::Condition: Into<Expression<T::Value>>,
 {
     /// `t.where(column, op, value)` inside a closure: a condition on the
@@ -460,7 +529,7 @@ where
             )));
         }
         if filter == FilterOp::InSet {
-            let values = in_list::<T::Value>(column, value)?;
+            let values = in_list(table, column, value)?;
             return Ok(RhaiExpr(
                 in_condition(source, column, computed, values)?.into(),
             ));
@@ -468,10 +537,10 @@ where
         let value = condition_value(column, filter, value)?;
         let condition = match (filter, computed) {
             (FilterOp::Eq, Some(computed)) => {
-                let value = scalar::<T::Value>(&value)?;
-                source.expression_condition(expr_any!("({}) = {}", (computed), value))
+                let value = bound(cell(table, column, &value)?);
+                source.expression_condition(expr_any!("({}) = {}", (computed), (value)))
             }
-            (FilterOp::Eq, None) => source.eq_value_condition(column, scalar(&value)?),
+            (FilterOp::Eq, None) => source.eq_value_condition(column, cell(table, column, &value)?),
             (_, Some(_)) => {
                 return Err(rhai_err(format!(
                     "t.where({column}): \"is\" and \"is_not\" aren't supported on an \
@@ -482,7 +551,7 @@ where
                 let value = if value.is::<Null>() {
                     None
                 } else {
-                    Some(scalar::<T::Value>(&value)?)
+                    Some(cell(table, column, &value)?)
                 };
                 source.is_value_condition(column, value, filter == FilterOp::IsNot)
             }
@@ -504,18 +573,17 @@ where
     /// nested column's JSON read, an `expr:`), else the stored column by its
     /// stored name. `None` when the table has no such column.
     fn column_expr(&self, name: &str) -> Rhai<Option<Expression<T::Value>>> {
-        if let Some(expr) = self
+        let computed = self
             .0
             .try_expression_column(name)
-            .map_err(|e| rhai_err(e.to_string()))?
-        {
-            return Ok(Some(expr));
-        }
-        Ok(self
-            .0
-            .columns()
-            .get(name)
-            .map(|column| ident(column.alias().unwrap_or(name)).expr()))
+            .map_err(|e| rhai_err(e.to_string()))?;
+        let stored = || {
+            let column = self.0.columns().get(name)?;
+            Some(ident(column.alias().unwrap_or(name)).expr())
+        };
+        Ok(computed
+            .or_else(stored)
+            .map(|expr| declared_as(&self.0, name, expr)))
     }
 
     /// The rows the list matches, as a select: the table's conditions, a
@@ -545,7 +613,14 @@ where
     T: SelectableDataSource<T::Value, T::Condition> + TableSource + ContainedSql + 'static,
     T::Source: SelectSeed<T::Select, T::Value, T::Condition>,
     T::Select: Expressive<T::Value>,
-    T::Value: From<String> + From<i64> + From<f64> + From<bool> + Debug + Display,
+    T::Value: From<String>
+        + From<i64>
+        + From<f64>
+        + From<bool>
+        + From<CborValue>
+        + Debug
+        + Display
+        + 'static,
     T::Column<T::AnyType>: Expressive<T::Value>,
     Identifier: Expressive<T::Value>,
 {
@@ -556,13 +631,12 @@ where
             .map_err(|e| rhai_err(e.to_string()))
     }
 
-    /// The child's column `column`: whether it is an expression column, and
-    /// its expression. The column is the child's: an unknown one is an
-    /// error, not a reference that SQL would resolve to the outer table's
-    /// column. The child is this row's, read under the alias the relation
-    /// expression gives it, so a total in an expression column is over its
-    /// rows.
-    fn child_column(&self, column: &str) -> Rhai<(bool, Expression<T::Value>)> {
+    /// The child, and the expression of its column `column`. The column is the
+    /// child's: an unknown one is an error, not a reference that SQL would
+    /// resolve to the outer table's column. The child is this row's, read
+    /// under the alias the relation expression gives it, so a total in an
+    /// expression column is over its rows.
+    fn child_column(&self, column: &str) -> Rhai<ChildColumn<T>> {
         let relation = &self.q.relation;
         let child = self
             .table
@@ -574,7 +648,6 @@ where
                     .correlate_ref_target(relation, child, alias.as_deref())
             })
             .map_err(|e| rhai_err(e.to_string()))?;
-        let computed = child.is_calculated_column(column);
         let target = child
             .try_get_column_expr(column)
             .map_err(|e| rhai_err(e.to_string()))?
@@ -584,11 +657,13 @@ where
                     child.table_name()
                 ))
             })?;
-        Ok((computed, target))
+        Ok((child, target))
     }
 
     /// `where(column, [op,] value)` on a contained relation: a test on its
-    /// records' `column`, read as text, so `5` matches the JSON number 5.
+    /// records' `column`, read as text, so `5` matches the JSON number 5. A
+    /// duration column is refused with any operator and value: the same length
+    /// has many spellings as text, and SQL reads some of them differently.
     fn contained_where(mut self, column: &str, op: FilterOp, value: Dynamic) -> Rhai<Self> {
         let Some(contained) = self.contained.as_mut() else {
             return Err(rhai_err("not a contained relation"));
@@ -600,10 +675,13 @@ where
                 self.q.relation
             )));
         }
-        let text = |value: Dynamic| -> Rhai<String> {
-            let value = condition_value(column, op, value)?;
-            scalar_text(&value)
-        };
+        if contained.durations.iter().any(|c| c == column) {
+            return Err(rhai_err(format!(
+                "`{column}` is a duration inside a JSON column, which a rule can't compare by \
+                 length; keep its seconds in an `int` column"
+            )));
+        }
+        let text = |value: Dynamic| scalar_text(&condition_value(column, op, value)?);
         let op = match op {
             FilterOp::Eq => ElementOp::Eq(text(value)?),
             FilterOp::Is | FilterOp::IsNot => {
@@ -611,7 +689,7 @@ where
                 let operand = if value.is::<Null>() {
                     None
                 } else {
-                    Some(scalar_text(&value)?)
+                    Some(text(value)?)
                 };
                 ElementOp::Is(operand, op == FilterOp::IsNot)
             }
@@ -660,8 +738,9 @@ where
 
     /// `where(column, "in", list)`; on an expression column, its expression.
     fn where_in(mut self, column: &str, value: Dynamic) -> Rhai<Self> {
-        let values = in_list::<T::Value>(column, value)?;
-        let (computed, target) = self.child_column(column)?;
+        let (child, target) = self.child_column(column)?;
+        let computed = child.is_calculated_column(column);
+        let values = in_list(&child, column, value)?;
         let condition = in_condition(
             self.table.data_source(),
             column,
@@ -681,8 +760,8 @@ where
             FilterOp::Is
         };
         let value = condition_value(column, op, value)?;
-        let (computed, _) = self.child_column(column)?;
-        if computed {
+        let (child, _) = self.child_column(column)?;
+        if child.is_calculated_column(column) {
             return Err(rhai_err(format!(
                 "where({column}): \"is\" and \"is_not\" aren't supported on an expression column \
                  in a relation"
@@ -691,7 +770,7 @@ where
         let value = if value.is::<Null>() {
             None
         } else {
-            Some(scalar::<T::Value>(&value)?)
+            Some(cell(&child, column, &value)?)
         };
         let condition = self
             .table
@@ -707,18 +786,22 @@ where
             return self.contained_where(column, FilterOp::Eq, value);
         }
         let value = condition_value(column, FilterOp::Eq, value)?;
-        let (computed, target) = self.child_column(column)?;
+        let (child, target) = self.child_column(column)?;
+        let computed = child.is_calculated_column(column);
         let condition = match (value.clone().try_cast::<RhaiExpr<T::Value>>(), computed) {
-            (Some(e), false) => self.condition(expr_any!("{} = ({})", (ident(column)), (e.0)))?,
+            (Some(e), false) => {
+                let stored = declared_as(&child, column, ident(column).expr());
+                self.condition(expr_any!("{} = ({})", (stored), (e.0)))?
+            }
             (Some(e), true) => self.condition(expr_any!("({}) = ({})", (target), (e.0)))?,
             (None, false) => self
                 .table
                 .data_source()
-                .eq_value_condition(column, scalar::<T::Value>(&value)?)
+                .eq_value_condition(column, cell(&child, column, &value)?)
                 .map_err(|e| rhai_err(e.to_string()))?,
             (None, true) => {
-                let value = scalar::<T::Value>(&value)?;
-                self.condition(expr_any!("({}) = {}", (target), value))?
+                let value = bound(cell(&child, column, &value)?);
+                self.condition(expr_any!("({}) = {}", (target), (value)))?
             }
         };
         self.q.conditions.push(condition);
@@ -812,7 +895,15 @@ where
         + 'static,
     T::Source: SelectSeed<T::Select, T::Value, T::Condition>,
     T::Select: Expressive<T::Value>,
-    T::Value: From<String> + From<i64> + From<f64> + From<bool> + Debug + Display + Send + Sync,
+    T::Value: From<String>
+        + From<i64>
+        + From<f64>
+        + From<bool>
+        + From<CborValue>
+        + Debug
+        + Display
+        + Send
+        + Sync,
     T::Condition: Into<Expression<T::Value>> + Send + Sync,
     T::Column<T::AnyType>: Expressive<T::Value>,
     Identifier: Expressive<T::Value>,
@@ -831,6 +922,7 @@ where
                 host: rel.host_column().to_string(),
                 many: rel.kind() == vantage_vista::ReferenceKind::ContainsMany,
                 columns: target.columns().keys().cloned().collect(),
+                durations: target.duration_columns().map(str::to_string).collect(),
                 tests: Vec::new(),
             }
         });
@@ -866,7 +958,11 @@ where
     ];
     for (call, op) in ops {
         engine.register_fn(call, move |t: &mut RhaiTable<T>, c: &str| -> Rhai<Ex<T>> {
-            let total = op(&t.list_select(), t.list_column(call, c)?);
+            let column = t.list_column(call, c)?;
+            let duration = holds_duration(&t.0, c);
+            let total =
+                t.0.data_source()
+                    .typed_aggregate(duration, column, |column| op(&t.list_select(), column));
             Ok(RhaiExpr(expr_any!("({})", (total))))
         });
     }

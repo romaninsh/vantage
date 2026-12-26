@@ -2,7 +2,7 @@
 //! `VistaFactory` trait impl. CSV is read-only, so the factory advertises
 //! no write capability.
 
-use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
 use vantage_core::{Result, error};
 use vantage_table::column::core::Column as TableColumn;
 use vantage_table::table::{BuildEnv, Table, TableInjector, VistaMetadataOptions};
@@ -163,6 +163,7 @@ pub(crate) fn column_for_type(name: &str, ty: &str) -> Result<TableColumn<AnyCsv
         "date" => TableColumn::from_column(TableColumn::<NaiveDate>::new(name)),
         "time" => TableColumn::from_column(TableColumn::<NaiveTime>::new(name)),
         "timestamp" => TableColumn::from_column(TableColumn::<DateTime<Utc>>::new(name)),
+        "duration" => TableColumn::from_column(TableColumn::<TimeDelta>::new(name)),
         "json" => TableColumn::from_column(TableColumn::<serde_json::Value>::new(name)),
         other => {
             return Err(error!(

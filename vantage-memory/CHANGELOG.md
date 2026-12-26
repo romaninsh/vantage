@@ -1,5 +1,16 @@
 # Changelog
 
+## 5.7.0 — 2026-12-26
+
+- A column can be a `duration`. It takes `2h45m`, `PT2H45M`, `02:45:00` or a `TimeDelta`, stores one form, and refuses a bare number. It filters and sorts by length, and search matches `2h45m` however the pattern is spaced.
+- `sum`, `avg`, `min` and `max` of a duration column are durations, and the sum over no rows is a zero duration. `std::time::Duration` columns count too.
+- `MemoryRollup::with_target` gives a roll-up the table it reads, so its conditions compare by that table's column types.
+- A stored value that can't be read as a duration is an error when a condition or a total needs it. An index on a duration column isn't used.
+- A rule on a duration column refuses an empty value. Match rows without one with `null()`.
+- Date, time and timestamp columns sort and total by moment, also where a date is stored as text.
+- Fix: sorting a column that mixes dates and text can no longer panic. Dates and instants come first, then text.
+- Fix: in an `and` or `or`, a condition that can't be decided for a row no longer hides one that settles the answer.
+
 ## 5.6.0 — 2026-12-22
 
 - `Vista::lock()` is accepted inside a transaction, so a script with `lock()` runs over a memory store. It adds no locking, because a transaction already claims the whole store; a write outside any transaction doesn't wait for it. Outside a transaction `lock()` fails with `lock() needs a transaction`.

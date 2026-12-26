@@ -1,9 +1,11 @@
 //! Routing a query between the master and diorama.
 
-use vantage_core::Result;
-use vantage_vista::{Vista, VistaQuery};
+use ciborium::Value as CborValue;
+use vantage_core::{Result, error};
+use vantage_vista::{Condition, FilterOp, Vista, VistaQuery};
 
 use super::DioInner;
+use crate::duration::{canonical_condition, canonical_query};
 
 /// Where one query goes: the master narrowed by every clause it accepted, and
 /// every clause it didn't. `refused` holds the clauses the master refused and
@@ -26,7 +28,8 @@ impl DioInner {
     /// in `refused` instead, to be evaluated over a complete set.
     ///
     /// Fails when the master rejects a clause outright (an unknown column),
-    /// and when `query` holds native conditions.
+    /// when a value compared with a duration column isn't a duration, and
+    /// when `query` holds native conditions.
     pub(crate) fn plan(&self, query: &VistaQuery) -> Result<Plan> {
         self.plan_on(self.master.clone(), query)
     }
@@ -34,7 +37,8 @@ impl DioInner {
     /// [`plan`](Self::plan) against `master`, which a derivation may have
     /// cleared of a clause the query replaces.
     pub(crate) fn plan_on(&self, master: Vista, query: &VistaQuery) -> Result<Plan> {
-        let (mut offered, mut refused) = self.split_local(query.clone());
+        let query = canonical_query(query, |c| self.canonical_condition(c))?;
+        let (mut offered, mut refused) = self.split_local(query);
         if master.query().search.is_some() {
             refused.search = offered.search.take();
         }
@@ -47,6 +51,50 @@ impl DioInner {
             refused.search = from_master.search;
         }
         Ok(Plan { narrowed, refused })
+    }
+
+    /// `query` with its values as the cached rows compare: as the master
+    /// compares them, durations in the carrier form whether or not the
+    /// driver types them itself. A query [`plan`](Self::plan) refuses is
+    /// left as it is; no view reads by one.
+    pub(crate) fn comparable(&self, query: &VistaQuery) -> VistaQuery {
+        match canonical_query(query, |c| self.canonical_condition(c)) {
+            Ok(query) => self.master.comparable(&query),
+            Err(_) => self.master.comparable(query),
+        }
+    }
+
+    /// `query`, clauses the master took, with the values it compares
+    /// durations with in the carrier form. The master applied them to its
+    /// own cells, so only the types it declares count.
+    pub(crate) fn canonical_accepted(&self, query: &VistaQuery) -> Result<VistaQuery> {
+        canonical_query(query, |c| {
+            canonical_condition(c, self.metadata.columns.get(&c.column))
+        })
+    }
+
+    /// `condition` with a value it compares a duration with in the carrier
+    /// form: by the type the master declares for a column of its own, and by
+    /// the detail vista's for one an augmentation fills. Text on an augmented
+    /// column whose detail vista can't be resolved is refused: nothing says
+    /// whether it is a length.
+    pub(crate) fn canonical_condition(&self, condition: &Condition) -> Result<Condition> {
+        let column = &condition.column;
+        let of_master = self.metadata.columns.get(column);
+        if of_master.is_some() && !self.is_augmented_column(column) {
+            return canonical_condition(condition, of_master);
+        }
+        match self.detail_column(column) {
+            Ok(of_detail) => canonical_condition(condition, of_detail.as_ref().or(of_master)),
+            Err(e) if of_master.is_none() && compares_text(condition) => Err(error!(
+                format!(
+                    "`{column}` can't be compared with text: the detail vista that declares its type can't be resolved"
+                ),
+                table = self.cache_table_name,
+                error = e.to_string()
+            )),
+            Err(_) => canonical_condition(condition, of_master),
+        }
     }
 
     /// `refused`, what the master left of `query`, with this Dio's own
@@ -109,4 +157,14 @@ impl DioInner {
         }
         (query, kept)
     }
+}
+
+/// Whether `condition` holds text that a duration column would read as a
+/// length.
+fn compares_text(condition: &Condition) -> bool {
+    condition.op != FilterOp::Like
+        && match &condition.value {
+            CborValue::Array(items) => items.iter().any(CborValue::is_text),
+            value => value.is_text(),
+        }
 }

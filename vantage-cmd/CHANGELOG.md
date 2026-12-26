@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.0 — 2026-12-26
+
+- `type: duration` is a column type. A command's output can hold `2h45m`, `PT2H45M` or `02:45:00`, and conditions compare by length. A bare number is refused: declare the column `int`.
+- A duration in a condition reaches a command as ISO text, `PT2H45M`, and a detail script finds the same text in its row. The command preview shows that text too, and notes a condition value that isn't a duration.
+
 ## 0.9.0 — 2026-12-06
 
 - `CmdExecutor` and `Cmd::with_executor`: a host decides where the locked command runs, e.g. `docker exec` into a container. The executor gets the locked command, the script's argv and the declared env only; the script still can't change the command. `LocalExecutor` is the default and behaves as before (`pass_path` and `base_dir` apply to it alone).

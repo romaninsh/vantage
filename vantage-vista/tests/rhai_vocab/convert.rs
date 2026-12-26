@@ -3,8 +3,8 @@ use std::sync::Arc;
 use ciborium::Value as CborValue;
 use vantage_memory::{MemoryStore, MemoryVistaFactory};
 use vantage_rhai::rhai::{Array, Blob, Dynamic, Map as RhaiMap};
-use vantage_rhai::{Dates, Host, Ip, Limits};
-use vantage_types::Record;
+use vantage_rhai::{Block, Dates, Env, Host, Ip, Limits};
+use vantage_types::{Record, temporal};
 use vantage_vista::rhai::{
     cbor_to_dynamic, dynamic_to_cbor, map_to_record, record_to_dynamic, record_to_map,
 };
@@ -136,6 +136,64 @@ fn a_script_date_travels_as_a_midnight_cbor_datetime() {
         dynamic_to_cbor(due).unwrap(),
         CborValue::Tag(0, Box::new(text("2026-02-28T00:00:00+00:00")))
     );
+}
+
+#[test]
+fn a_duration_crosses_as_its_carrier_at_any_depth() {
+    let length = temporal::duration(&chrono::TimeDelta::milliseconds(9_900_500));
+    let row = CborValue::Map(vec![
+        (text("len"), length.clone()),
+        (text("splits"), CborValue::Array(vec![length.clone()])),
+        (text("info"), CborValue::Map(vec![(text("len"), length)])),
+    ]);
+    let CborValue::Map(mut sorted) = row.clone() else {
+        unreachable!()
+    };
+    // A script's map is sorted by key.
+    sorted.sort_by_key(|(k, _)| k.as_text().unwrap().to_string());
+
+    let read = cbor_to_dynamic(&row);
+    assert_eq!(
+        dynamic_to_cbor(read.clone()).unwrap(),
+        CborValue::Map(sorted)
+    );
+
+    let host = Host::builder(Limits::background()).vocab(Dates).build();
+    let script = host
+        .compile(&Block::from(
+            r#"row.len > "2h" && row.splits[0] + row.info.len == duration("5h30m1s")"#,
+        ))
+        .unwrap();
+    let longer = script.eval(&Env::new().var("row", read)).unwrap();
+    assert!(longer.as_bool().unwrap());
+}
+
+/// SurrealDB's own tags 13 and 14, as a rule hook sees them.
+#[test]
+fn a_drivers_own_duration_is_a_duration_too() {
+    let pair = CborValue::Array(vec![CborValue::Integer(9900.into())]);
+    let carrier = temporal::duration(&chrono::TimeDelta::minutes(165));
+    for native in [
+        CborValue::Tag(13, Box::new(text("2h45m"))),
+        CborValue::Tag(14, Box::new(pair)),
+    ] {
+        assert_eq!(dynamic_to_cbor(cbor_to_dynamic(&native)).unwrap(), carrier);
+    }
+}
+
+/// Nothing readable to hand over, but a NULL would look like an empty cell.
+#[test]
+fn a_malformed_duration_stays_visible() {
+    for payload in [
+        CborValue::Null,
+        CborValue::Integer(90.into()),
+        CborValue::Map(vec![(CborValue::Integer(2.into()), text("soon"))]),
+    ] {
+        let broken = CborValue::Tag(temporal::TAG_DURATION, Box::new(payload));
+        let read = cbor_to_dynamic(&broken).into_string().unwrap();
+        assert!(read.starts_with("unreadable duration"), "{read}");
+        assert!(temporal::parse_duration(&read).is_err());
+    }
 }
 
 #[test]

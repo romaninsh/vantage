@@ -13,15 +13,17 @@ use serde_json::{Value as JsonValue, json};
 use surreal_client::SurrealConnection;
 use uuid::Uuid;
 use vantage_dataset::traits::ReadableValueSet;
-use vantage_expressions::ExprDataSource;
 use vantage_expressions::traits::selectable::Selectable;
+use vantage_expressions::{ExprDataSource, Expressive};
 use vantage_surrealdb::SurrealSelect;
 use vantage_surrealdb::surreal_expr;
 use vantage_surrealdb::surrealdb::SurrealDB;
 use vantage_surrealdb::vista::spec::SurrealVistaSpec;
+use vantage_table::column::core::Column;
 use vantage_table::pagination::Pagination;
 use vantage_table::sorting::SortDirection;
 use vantage_table::table::{Aggregate, RelationQuery, RollupOp, Table};
+use vantage_table::traits::table_expr_source::TableExprSource;
 use vantage_types::EmptyEntity;
 use vantage_vista::SpecResolver;
 
@@ -276,6 +278,268 @@ async fn rollup_over_a_computed_child_column_aggregates_the_expression() {
     );
 }
 
+/// Roll-ups of a duration, over a `REFERENCE` link and a plain one: exact past
+/// 292 years, where nanoseconds leave `i64`, and past 104 days, where they
+/// leave a float; a sum over no rows is zero. The limited ones read through an
+/// ordered sub-select. One length is stored as text, which SurrealDB sorts
+/// before every duration; text it can't read is an error, not a total. Empty
+/// text is no value.
+#[tokio::test]
+async fn rollups_of_a_duration_are_exact() {
+    fn timed_lines(db: SurrealDB) -> Table<SurrealDB, EmptyEntity> {
+        line_table(db).with_column_of::<chrono::TimeDelta>("len")
+    }
+    const YEAR: i64 = 365 * 24;
+    for reference in [true, false] {
+        let db = seeded_with(reference, false).await;
+        for statement in [
+            "UPDATE line:a SET len = 290y1ns",
+            "UPDATE line:b SET len = 290y1ns",
+            "UPDATE line:x SET len = '60m'",
+            "UPDATE line:d SET len = NULL",
+            "CREATE line:e SET invoice = invoice:one, len = ''",
+            "CREATE line:f SET invoice = invoice:three, len = ''",
+            "UPDATE line:c SET len = 200d1ns",
+        ] {
+            db.execute(&surreal_expr!(statement)).await.unwrap();
+        }
+        let ops = [
+            ("total", RollupOp::Sum),
+            ("average", RollupOp::Avg),
+            ("least", RollupOp::Min),
+            ("most", RollupOp::Max),
+        ];
+        let invoices = Table::<SurrealDB, EmptyEntity>::new("invoice", db.clone())
+            .with_id_column("id")
+            .with_many("lines", "invoice", timed_lines);
+        let related = invoices.clone();
+        let invoices = ops.into_iter().fold(invoices, |invoices, (name, op)| {
+            invoices
+                .with_rollup(name, "lines", op, Some("len"), None)
+                .unwrap()
+        });
+        let invoices = invoices
+            .with_relation_column(
+                "two_longest",
+                RelationQuery::new("lines")
+                    .with_order("len", SortDirection::Descending)
+                    .with_limit(2),
+                Aggregate::Sum("len".into()),
+            )
+            .unwrap();
+        // 580 years, an hour and 2 ns over three lines: 1693600 hours, 20
+        // minutes, and 2/3 ns, which rounds to one.
+        let hours = |n: i64, rest: &str| json!(format!("PT{n}H{rest}"));
+        for (column, one, two, none) in [
+            (
+                "total",
+                hours(580 * YEAR + 1, "0.000000002S"),
+                hours(4800, "0.000000001S"),
+                json!("PT0S"),
+            ),
+            (
+                "average",
+                hours(1_693_600, "20M0.000000001S"),
+                hours(4800, "0.000000001S"),
+                JsonValue::Null,
+            ),
+            (
+                "least",
+                json!("PT1H"),
+                hours(4800, "0.000000001S"),
+                JsonValue::Null,
+            ),
+            (
+                "most",
+                hours(290 * YEAR, "0.000000001S"),
+                hours(4800, "0.000000001S"),
+                JsonValue::Null,
+            ),
+            (
+                "two_longest",
+                hours(580 * YEAR, "0.000000002S"),
+                hours(4800, "0.000000001S"),
+                json!("PT0S"),
+            ),
+        ] {
+            assert_eq!(
+                read(&invoices, column).await,
+                json!({"invoice:one": one, "invoice:two": two, "invoice:three": none}),
+                "{column}, reference={reference}"
+            );
+        }
+
+        // The other ways to a total: a relation column over invoice:one, and
+        // the lines' own totals.
+        let lines = timed_lines(db.clone());
+        let len = &lines["len"];
+        let typed = Column::<chrono::TimeDelta>::new("len");
+        let sum = hours(580 * YEAR + 4801, "0.000000003S");
+        let least = json!("PT1H");
+        let most = hours(290 * YEAR, "0.000000001S");
+        for (got, expected) in [
+            (lines.get_sum(len).await.unwrap(), &sum),
+            (lines.get_min(len).await.unwrap(), &least),
+            (lines.get_max(len).await.unwrap(), &most),
+            (
+                db.execute(&db.get_table_sum_expr(&lines, &typed).expr())
+                    .await
+                    .unwrap(),
+                &sum,
+            ),
+            (
+                db.execute(&db.get_table_min_expr(&lines, &typed).expr())
+                    .await
+                    .unwrap(),
+                &least,
+            ),
+            (
+                db.execute(&db.get_table_max_expr(&lines, &typed).expr())
+                    .await
+                    .unwrap(),
+                &most,
+            ),
+        ] {
+            assert_eq!(&JsonValue::from(got), expected);
+        }
+        let column = |aggregate| {
+            let q = RelationQuery::new("lines").with_limit(9);
+            let table = related.clone();
+            table.with_relation_column("t", q, aggregate).unwrap()
+        };
+        for (aggregate, expected) in [
+            (
+                Aggregate::Sum("len".into()),
+                hours(580 * YEAR + 1, "0.000000002S"),
+            ),
+            (
+                Aggregate::Avg("len".into()),
+                hours(1_693_600, "20M0.000000001S"),
+            ),
+            (Aggregate::Min("len".into()), least.clone()),
+            (Aggregate::Max("len".into()), most.clone()),
+        ] {
+            assert_eq!(read(&column(aggregate), "t").await["invoice:one"], expected);
+        }
+        #[cfg(feature = "rhai")]
+        for (op, expected) in [
+            ("sum", &sum),
+            ("avg", &hours(1_271_400, "15M0.000000001S")),
+            ("min", &least),
+            ("max", &most),
+        ] {
+            use vantage_surrealdb::vista::rhai_source::eval_column_expr;
+            for (script, expected) in [
+                (format!("table.{op}(\"len\")"), expected),
+                (
+                    format!("table.ref(\"lines\").where(\"void\", true).{op}(\"len\")"),
+                    &most,
+                ),
+            ] {
+                let table = match script.contains("ref(") {
+                    true => related.clone(),
+                    false => lines.clone(),
+                };
+                let env = vantage_rhai::Env::new();
+                let expr = eval_column_expr(&script, Some(table.clone()), env).unwrap();
+                let table = table.with_expression("t", move |_| expr.clone());
+                let got = read(&table, "t").await;
+                let row = got.get("invoice:one").or(got.get("line:a")).unwrap();
+                assert_eq!(row, expected, "{script}");
+            }
+        }
+
+        db.execute(&surreal_expr!("UPDATE line:x SET len = 'PT45M'"))
+            .await
+            .unwrap();
+        for op in ["total", "average", "least", "most"] {
+            let mut one = invoices.clone();
+            for other in ["total", "average", "least", "most", "two_longest"] {
+                if other != op {
+                    one.remove_column(other).unwrap();
+                }
+            }
+            let err = one.list_values().await.expect_err(op).to_string();
+            assert!(err.contains("PT45M"), "{op}: {err}");
+        }
+        for err in [
+            lines.get_sum(len).await.unwrap_err(),
+            lines.get_min(len).await.unwrap_err(),
+            lines.get_max(len).await.unwrap_err(),
+        ] {
+            assert!(err.to_string().contains("PT45M"), "{err}");
+        }
+    }
+}
+
+/// Nanoseconds added up whole pass SurrealDB's decimal at six long durations,
+/// which stops the server, so this reads the queries instead of running them:
+/// every way to a total adds seconds and leftover nanoseconds apart. The two
+/// lengths it does add are too long together, and safe in either form.
+#[tokio::test]
+async fn a_total_of_long_durations_cannot_stop_the_server() {
+    fn timed_lines(db: SurrealDB) -> Table<SurrealDB, EmptyEntity> {
+        line_table(db).with_column_of::<chrono::TimeDelta>("len")
+    }
+    let db = seeded(true).await;
+    let lines = timed_lines(db.clone());
+    let len = &lines["len"];
+    let invoices = Table::<SurrealDB, EmptyEntity>::new("invoice", db.clone())
+        .with_id_column("id")
+        .with_many("lines", "invoice", timed_lines);
+    let rolled = |op| {
+        let table = invoices.clone();
+        table
+            .with_rollup("t", "lines", op, Some("len"), None)
+            .unwrap()
+    };
+    let related = |aggregate| {
+        let (table, q) = (invoices.clone(), RelationQuery::new("lines").with_limit(9));
+        table.with_relation_column("t", q, aggregate).unwrap()
+    };
+    #[cfg_attr(not(feature = "rhai"), allow(unused_mut))]
+    let mut queries = vec![
+        rolled(RollupOp::Sum).select().preview(),
+        rolled(RollupOp::Avg).select().preview(),
+        related(Aggregate::Sum("len".into())).select().preview(),
+        related(Aggregate::Avg("len".into())).select().preview(),
+        db.get_table_sum_expr(&lines, &Column::<chrono::TimeDelta>::new("len"))
+            .expr()
+            .preview(),
+    ];
+    #[cfg(feature = "rhai")]
+    for script in [r#"table.sum("len")"#, r#"table.avg("len")"#] {
+        use vantage_surrealdb::vista::rhai_source::eval_column_expr;
+        let env = vantage_rhai::Env::new();
+        let total = eval_column_expr(script, Some(lines.clone()), env).unwrap();
+        queries.push(total.preview());
+    }
+    for query in queries {
+        let nanos: Vec<&str> = query.split("duration::nanos($v)").skip(1).collect();
+        assert!(!nanos.is_empty(), "{query}");
+        for rest in nanos {
+            assert!(rest.starts_with(" % 1000000000"), "{query}");
+        }
+    }
+
+    db.execute(&surreal_expr!(
+        "UPDATE line:a, line:b SET len = 290000000000y"
+    ))
+    .await
+    .unwrap();
+    for err in [
+        lines.get_sum(len).await.unwrap_err(),
+        rolled(RollupOp::Sum).list_values().await.unwrap_err(),
+    ] {
+        assert!(
+            err.to_string().contains("total of `len` is"),
+            "{err} / {err:?}"
+        );
+    }
+    let err = lines.get_max(len).await.unwrap_err();
+    assert!(err.to_string().contains("total of `len` is"), "{err}");
+}
+
 /// Column `column` of every row, by id.
 async fn read(table: &Table<SurrealDB, EmptyEntity>, column: &str) -> JsonValue {
     let rows = table.list_values().await.unwrap();
@@ -329,6 +593,58 @@ async fn surreal_rhai_relation_chain_reads_values() {
         read(&invoices, "live").await,
         json!({"invoice:one": 3, "invoice:two": 1, "invoice:three": 0})
     );
+}
+
+/// A duration column in a script's relation takes a `Duration` and text, and
+/// refuses a bare number, which every row would compare as unequal to.
+#[cfg(feature = "rhai")]
+#[tokio::test]
+async fn a_relation_narrows_by_a_duration() {
+    use vantage_surrealdb::vista::rhai_source::eval_column_expr;
+    fn timed_lines(db: SurrealDB) -> Table<SurrealDB, EmptyEntity> {
+        line_table(db).with_column_of::<chrono::TimeDelta>("len")
+    }
+    let db = seeded(true).await;
+    db.execute(&surreal_expr!("UPDATE line:a, line:c SET len = 2h"))
+        .await
+        .unwrap();
+    let invoices = Table::<SurrealDB, EmptyEntity>::new("invoice", db)
+        .with_id_column("id")
+        .with_many("lines", "invoice", timed_lines);
+    let two = vantage_rhai::rhai::Dynamic::from(chrono::TimeDelta::hours(2));
+    let count = |script: &str| {
+        let env = vantage_rhai::Env::new().var("two", two.clone());
+        eval_column_expr(script, Some(invoices.clone()), env)
+    };
+    for script in [
+        r#"table.ref("lines").where("len", two).count()"#,
+        r#"table.ref("lines").where("len", "120m").count()"#,
+        r#"table.ref("lines").where(surreal::ident("len") >= two).count()"#,
+    ] {
+        let expr = count(script).unwrap();
+        let invoices = invoices.clone().with_expression("n", move |_| expr.clone());
+        assert_eq!(
+            read(&invoices, "n").await,
+            json!({"invoice:one": 1, "invoice:two": 1, "invoice:three": 0}),
+            "{script}"
+        );
+    }
+    let err = count(r#"table.ref("lines").where("len", 90).count()"#).unwrap_err();
+    assert!(
+        err.to_string().contains("`len`: `90` isn't a duration"),
+        "{err}"
+    );
+    // Read as no value, a blank would count the lines without a length.
+    for script in [
+        r#"table.ref("lines").where("len", "").count()"#,
+        r#"table.ref("lines").where("len", ["", "2h"]).count()"#,
+    ] {
+        let err = count(script).expect_err(script).to_string();
+        assert!(
+            err.contains("where(len): the value is empty"),
+            "{script}: {err}"
+        );
+    }
 }
 
 #[tokio::test]

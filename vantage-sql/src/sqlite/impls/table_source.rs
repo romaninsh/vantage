@@ -60,7 +60,7 @@ fn read_column<E: Entity<AnySqliteType>>(
     } else if declared_type == type_name::<DateTime<Utc>>() {
         stored::<DateTime<Utc>>(text).ok_or("timestamp")
     } else if declared_type == type_name::<serde_json::Value>() {
-        let cell = crate::types::read_json_cell(table.table_name(), column, declared_type, value)?;
+        let cell = crate::types::read_cell(table.table_name(), column, declared_type, value)?;
         return Ok(AnySqliteType::untyped(cell));
     } else {
         return Ok(AnySqliteType::untyped(value));

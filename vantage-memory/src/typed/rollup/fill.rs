@@ -10,11 +10,14 @@ use vantage_types::Entity;
 use vantage_vista::FilterOp;
 
 use super::{Fill, MemoryRollup, RollupColumn};
-use crate::eval::{MemoryCondition, Query, matches_all, reads_columns, sort_rows, window_rows};
+use crate::duration::Lengths;
+use crate::eval::{MemoryCondition, Query, reads_columns, sort_rows, sort_rows_as, window_rows};
+use crate::moment::Moments;
 use crate::store::Row;
 use crate::store::ids::{id_forms, key_form, supplied_id};
 use crate::typed::MemoryDB;
-use crate::typed::aggregate::rollup_value;
+use crate::typed::aggregate::{is_duration, rollup_value};
+use crate::typed::convert::{duration_columns, resolved};
 use crate::types::AnyMemoryType;
 
 impl MemoryDB {
@@ -30,23 +33,24 @@ impl MemoryDB {
     ) -> Result<Vec<(String, Row)>> {
         let store = self.store_table(table).await?;
         let (read, asked) = self.wanted_rollups(table, q, fill);
+        let durations = duration_columns(table);
         if read.is_empty() {
-            let mut rows = store.query(q)?;
-            self.fill(&asked, &mut rows).await?;
+            let mut rows = page(table, q, store.matching(q, &durations)?);
+            self.fill(table, &asked, &mut rows).await?;
             self.drop_unfilled(table, &asked, &mut rows);
             return Ok(rows);
         }
         let mut rows = store.query(&Query::new())?;
-        self.fill(&read, &mut rows).await?;
+        self.fill(table, &read, &mut rows).await?;
+        let lengths = Lengths::new(q, &durations);
         let mut matched = Vec::new();
         for (id, row) in rows {
-            if matches_all(q, &row)? {
+            if let Some(row) = lengths.matching(&row)? {
                 matched.push((id, row));
             }
         }
-        sort_rows(&mut matched, &q.order);
-        let mut rows = window_rows(matched, q);
-        self.fill(&asked, &mut rows).await?;
+        let mut rows = page(table, q, matched);
+        self.fill(table, &asked, &mut rows).await?;
         let filled: Vec<&RollupColumn> = read.into_iter().chain(asked).collect();
         self.drop_unfilled(table, &filled, &mut rows);
         Ok(rows)
@@ -59,7 +63,8 @@ impl MemoryDB {
         q: &Query,
     ) -> Result<usize> {
         if !self.reads_rollups(table.table_name(), q) {
-            return self.store_table(table).await?.count(q);
+            let store = self.store_table(table).await?;
+            return Ok(store.matching(q, &duration_columns(table))?.len());
         }
         let all = q.clone().window(0, None);
         Ok(self.query_rows(table, &all, Fill::Nothing).await?.len())
@@ -77,7 +82,7 @@ impl MemoryDB {
         let (read, asked) = self.wanted_rollups(table, q, Fill::Active);
         let rollups: Vec<&RollupColumn> = read.into_iter().chain(asked).collect();
         let mut rows = vec![(id.to_string(), row)];
-        self.fill(&rollups, &mut rows).await?;
+        self.fill(table, &rollups, &mut rows).await?;
         self.drop_unfilled(table, &rollups, &mut rows);
         Ok(rows.pop().map(|(_, row)| row).unwrap_or_default())
     }
@@ -110,7 +115,12 @@ impl MemoryDB {
 
     /// Resolves each of `rollups` against this `MemoryDB` and sets its value
     /// on every row.
-    async fn fill(&self, rollups: &[&RollupColumn], rows: &mut [(String, Row)]) -> Result<()> {
+    async fn fill<E: Entity<AnyMemoryType>>(
+        &self,
+        table: &Table<Self, E>,
+        rollups: &[&RollupColumn],
+        rows: &mut [(String, Row)],
+    ) -> Result<()> {
         if rows.is_empty() {
             return Ok(());
         }
@@ -122,11 +132,14 @@ impl MemoryDB {
         for rollup in rollups {
             let rollup = rollup.resolve(self)?;
             let children = self.children(&rollup, parent.as_deref()).await?;
+            let source = rollup.source.as_deref().unwrap_or(&rollup.column);
+            let declared = table.columns().get(&rollup.column).is_some_and(is_duration)
+                || rollup.durations.iter().any(|d| d == source);
             for (id, row) in rows.iter_mut() {
                 let cells = parent_key(&rollup, id, row)
                     .and_then(|key| children.get(&key))
                     .map_or(&[][..], Vec::as_slice);
-                let value = rollup_value(rollup.op, cells);
+                let value = rollup_value(rollup.op, source, declared, cells)?;
                 Arc::make_mut(row).insert(rollup.column.clone(), value);
             }
         }
@@ -162,7 +175,8 @@ impl MemoryDB {
             ));
         }
         let mut out: HashMap<Vec<String>, Vec<CborValue>> = HashMap::new();
-        for (_, row) in target.query(&q.resolve(self).await?)? {
+        let q = resolved(self, q, &rollup.durations).await?;
+        for (_, row) in target.matching(&q, &rollup.durations)? {
             let Some(key) = child_key(rollup, &row) else {
                 continue;
             };
@@ -173,6 +187,21 @@ impl MemoryDB {
         }
         Ok(out)
     }
+}
+
+/// `rows` in `q`'s order, dates and times by what they stand for, and cut to
+/// its window.
+fn page<E: Entity<AnyMemoryType>>(
+    table: &Table<MemoryDB, E>,
+    q: &Query,
+    mut rows: Vec<(String, Row)>,
+) -> Vec<(String, Row)> {
+    let moments = Moments::ordered_by(table, q);
+    match moments.is_empty() {
+        true => sort_rows(&mut rows, &q.order),
+        false => sort_rows_as(&mut rows, &q.order, |row| moments.sort_cells(row)),
+    }
+    window_rows(rows, q)
 }
 
 /// The values a child row joins by: the parent id its foreign key holds,

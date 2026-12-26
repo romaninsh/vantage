@@ -4,14 +4,17 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use chrono::NaiveDate;
 use ciborium::Value as CborValue;
 use vantage_core::Result;
 use vantage_dataset::traits::ReadableValueSet;
 use vantage_diorama::{Cache, Dio, Lens, Loader, LoaderCx};
-use vantage_memory::{MemoryStore, MemoryVistaFactory};
-use vantage_types::{Record, temporal};
+use vantage_memory::prelude::MemoryOperation;
+use vantage_memory::{MemoryDB, MemoryStore, MemoryVistaFactory};
+use vantage_table::table::Table;
+use vantage_types::{EmptyEntity, Record, temporal};
 use vantage_vista::contract::{Foreign, Stored, TemporalFixture, check_temporal};
-use vantage_vista::{Vista, VistaFactory};
+use vantage_vista::{SortDirection, Vista, VistaFactory};
 
 const EVENT: &str = r#"
 name: event
@@ -146,6 +149,85 @@ impl TemporalFixture for Fixture {
         }
         Ok(seeded)
     }
+}
+
+/// Text written past the vista sorts by the date, time or instant it is, among tagged ones: `b` and
+/// `e` are the same moment, so they keep the order they were written in.
+#[tokio::test]
+async fn text_sorts_among_tagged_moments() {
+    let (date, time, instant) = (
+        temporal::TAG_DATE,
+        temporal::TAG_TIME,
+        temporal::TAG_INSTANT,
+    );
+    for (column, cells) in [
+        (
+            "d",
+            [
+                text("2026-01-03"),
+                tag(date, "2026-01-02"),
+                text("2026-01-01"),
+                tag(date, "2026-01-04"),
+                text("2026-01-02"),
+            ],
+        ),
+        (
+            "t",
+            [
+                text("10:00"),
+                tag(time, "09:00:00.000000"),
+                text("08:00"),
+                tag(time, "11:00:00.000000"),
+                text("09:00"),
+            ],
+        ),
+        (
+            "ts",
+            [
+                text("2026-01-02 10:00:00"),
+                tag(instant, "2026-01-02T09:00:00.000000Z"),
+                text("2026-01-02T12:00:00+04:00"),
+                tag(instant, "2026-01-02T11:00:00.000000Z"),
+                text("2026-01-02T10:00:00+01:00"),
+            ],
+        ),
+    ] {
+        let store = MemoryStore::new();
+        let vista = MemoryVistaFactory::new(store.clone()).from_yaml(EVENT);
+        for (id, cell) in ["c", "b", "a", "d", "e"].into_iter().zip(cells) {
+            let row = [(column.to_string(), cell)].into_iter().collect();
+            store.table("event").upsert(id, row);
+        }
+        let vista = vista.unwrap();
+        for (dir, wanted) in [
+            (SortDirection::Ascending, ["a", "b", "e", "c", "d"]),
+            (SortDirection::Descending, ["d", "c", "b", "e", "a"]),
+        ] {
+            let sorted = vista.clone().with_order(column, dir).unwrap();
+            let ids: Vec<_> = sorted.list_values().await.unwrap().into_keys().collect();
+            assert_eq!(ids, wanted, "{column} {dir:?}");
+        }
+    }
+}
+
+/// It keeps its place after every date, as text, and the rows come back as they were stored.
+#[tokio::test]
+async fn text_that_is_no_date_does_not_fail_a_sort() {
+    let store = MemoryStore::new();
+    let day = tag(temporal::TAG_DATE, "2026-01-02");
+    let cells = [text("soon"), day, text("2026-01-01")];
+    for (id, cell) in ["c", "b", "a"].into_iter().zip(cells.clone()) {
+        let row = [("d".to_string(), cell)].into_iter().collect();
+        store.table("event").upsert(id, row);
+    }
+    let mut table = Table::<MemoryDB, EmptyEntity>::new("event", MemoryDB::from_store(store))
+        .with_id_column("id")
+        .with_column_of::<Option<NaiveDate>>("d");
+    table.add_order(table["d"].clone().ascending());
+    let rows = table.list_values().await.unwrap();
+    let rows: Vec<_> = rows.iter().map(|(id, r)| (&**id, r["d"].value())).collect();
+    let [soon, day, first] = &cells;
+    assert_eq!(rows, [("a", first), ("b", day), ("c", soon)]);
 }
 
 #[tokio::test]

@@ -12,15 +12,18 @@ use vantage_types::{Entity, Record};
 
 use crate::cmd::Cmd;
 use crate::condition::CmdCondition;
+use crate::durations;
 use crate::rhai_engine::QueryContext;
 use crate::types::{cbor_to_string, json_to_cbor};
 
 /// Convert script-produced JSON rows into id-keyed records. The id comes
-/// from the `id_field` value on each row, falling back to the row index.
+/// from the `id_field` value on each row, falling back to the row index. A
+/// cell of the `durations` columns that isn't a length is an error.
 pub(super) fn rows_to_records(
     rows: Vec<JsonValue>,
     id_field: Option<&str>,
-) -> IndexMap<String, Record<CborValue>> {
+    durations: &[&str],
+) -> Result<IndexMap<String, Record<CborValue>>> {
     let mut records: IndexMap<String, Record<CborValue>> = IndexMap::new();
     for (idx, row) in rows.into_iter().enumerate() {
         let mut record = Record::new();
@@ -39,9 +42,10 @@ pub(super) fn rows_to_records(
             .map(cbor_to_string)
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| idx.to_string());
+        durations::read_row(durations, &mut record)?;
         records.insert(id, record);
     }
-    records
+    Ok(records)
 }
 
 /// Keep the rows matching every `Eq` and `In` condition, through
@@ -75,21 +79,25 @@ fn retain_conditions(
 
 impl Cmd {
     /// Resolve Deferred (relation) conditions to concrete `Eq`/`In`, so the
-    /// command never sees a subquery.
+    /// command never sees a subquery. What a duration column is compared
+    /// with becomes a length, or an error.
     async fn resolved_conditions<E: Entity<CborValue>>(
         &self,
         table: &Table<Self, E>,
+        durations: &[&str],
     ) -> Result<Vec<CmdCondition>> {
         let mut conditions = Vec::new();
         for cond in table.conditions().cloned() {
-            let CmdCondition::Deferred { field, source } = cond else {
-                conditions.push(cond);
-                continue;
+            let cond = match cond {
+                CmdCondition::Deferred { field, source } => {
+                    match ExprDataSource::execute(self, &source).await? {
+                        CborValue::Array(values) => CmdCondition::In { field, values },
+                        value => CmdCondition::Eq { field, value },
+                    }
+                }
+                cond => cond,
             };
-            conditions.push(match ExprDataSource::execute(self, &source).await? {
-                CborValue::Array(values) => CmdCondition::In { field, values },
-                value => CmdCondition::Eq { field, value },
-            });
+            conditions.push(durations::condition(cond, durations)?);
         }
         Ok(conditions)
     }
@@ -103,7 +111,8 @@ impl Cmd {
     ) -> Result<IndexMap<String, Record<CborValue>>> {
         let table_name = table.table_name().to_string();
         let id_field = table.id_field().map(|c| c.name().to_string());
-        let conditions = self.resolved_conditions(table).await?;
+        let durations: Vec<&str> = table.duration_columns().collect();
+        let conditions = self.resolved_conditions(table, &durations).await?;
         let (limit, offset) = match table.pagination() {
             Some(p) => (Some(p.limit()), Some(p.skip())),
             None => (None, None),
@@ -127,7 +136,7 @@ impl Cmd {
         .await
         .map_err(|e| error!("command task failed to join", detail = e.to_string()))??;
 
-        let mut records = rows_to_records(rows, id_field.as_deref());
+        let mut records = rows_to_records(rows, id_field.as_deref(), &durations)?;
         retain_conditions(&mut records, &conditions, &table.row_fields());
         Ok(records)
     }

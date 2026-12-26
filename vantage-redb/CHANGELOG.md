@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.0 — 2026-12-26
+
+- A column declared `TimeDelta` is stored and read as a duration. Every way of writing a length is stored in one form, so `=` finds it, also through an index. A value that isn't a duration, such as a bare number, is refused with the column's name.
+- An index on a duration column serves `=` lookups only: its keys are in byte order, not in order of length.
+- Rows stored in another form keep their old index key until they are written again. They are listed, but `=` on an indexed column doesn't find them. After changing an indexed column to `TimeDelta`, write its rows again.
+
 ## 0.9.1 — 2026-11-26
 
 - Requires vantage-table 6.0.0. No code change.

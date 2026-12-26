@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.3.0 — 2026-12-26
+
+- **Breaking:** a duration is refused in a write, an import and a condition, with the column's name, because MongoDB has no type for one. Before, whatever was inside the value was stored: a map or a list of numbers, or text. Declare the column `int` and store its seconds: `took.seconds` in a script.
+- A table with a `type: duration` column doesn't load. The error says that MongoDB has no duration type.
+- `cbor_to_bson` turns a duration into `{ "$duration": "PT2H45M" }`, which the writes above refuse. A document of your own with a `$duration` key is stored as before, unless it holds exactly such text.
+
 ## 5.2.1 — 2026-12-17
 
 - An import gives its before-insert hooks each row's id (vantage-table 6.2.0).

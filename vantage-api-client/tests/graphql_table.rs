@@ -4,19 +4,22 @@
 
 mod support;
 
+use chrono::TimeDelta;
+use ciborium::Value as CborValue;
 use serde_json::{Value, json};
 use support::{mount, requests, test_client};
 use vantage_api_client::{
-    AnyGraphqlType, FilterDialect, GraphqlApi, GraphqlCondition, GraphqlOp, GraphqlOperation,
-    Supports,
+    AnyGraphqlType, FieldCondition, FilterDialect, GraphqlApi, GraphqlCondition, GraphqlOp,
+    GraphqlOperation, Supports,
 };
-use vantage_dataset::traits::ReadableValueSet;
+use vantage_dataset::traits::{ReadableDataSet, ReadableValueSet};
 use vantage_expressions::{ExprDataSource, Expression};
 use vantage_table::column::core::Column;
 use vantage_table::sorting::{OrderBy, SortDirection};
 use vantage_table::table::Table;
 use vantage_table::traits::table_source::TableSource;
-use vantage_types::EmptyEntity;
+use vantage_types::{EmptyEntity, Record, entity};
+use vantage_vista::FilterOp;
 use wiremock::matchers::{body_partial_json, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -448,6 +451,260 @@ const LOCAL_ROWS: &str = r#"{"data":{"launches":[
     {"id":"2","name":"beta","year":2015,"stack":{"id":"api-dev"},"note":"x"},
     {"id":"3","name":"gamma_50%","year":2020,"stack":{"id":"web-uat"},"note":"y"}
 ]}}"#;
+
+#[entity(GraphqlType)]
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Task {
+    len: TimeDelta,
+    pause: Option<TimeDelta>,
+}
+
+#[tokio::test]
+async fn an_entity_reads_its_duration_fields() {
+    let server = MockServer::start().await;
+    let rows = r#"{"data":{"tasks":[{"id":"1","len":"2h","pause":""}]}}"#;
+    mount(&server, "POST", 200, rows).await;
+    let tasks = Table::<_, Task>::new("tasks", builder(&server).build())
+        .with_id_column("id")
+        .with_column_of::<TimeDelta>("len")
+        .with_column_of::<TimeDelta>("pause");
+    let task = tasks.get("1").await.unwrap().unwrap();
+    let (len, pause) = (TimeDelta::hours(2), None);
+    assert_eq!(task, Task { len, pause });
+}
+
+#[tokio::test]
+async fn a_column_of_several_durations_is_read_as_given() {
+    let server = MockServer::start().await;
+    let rows = r#"{"data":{"tasks":[{"id":"1","rest":"2h","pause":"60m","laps":["2h","45m"]}]}}"#;
+    mount(&server, "POST", 200, rows).await;
+    let tasks = Table::<_, EmptyEntity>::new("tasks", builder(&server).build())
+        .with_id_column("id")
+        .with_column_of::<Option<TimeDelta>>("rest")
+        .with_column_of::<std::time::Duration>("pause")
+        .with_column_of::<Vec<TimeDelta>>("laps");
+    let row = tasks.get_value("1").await.unwrap().unwrap();
+    assert_eq!(row["pause"].value(), &json!("PT1H"));
+    assert_eq!(row["rest"].value(), &json!("PT2H"));
+    assert_eq!(row["laps"].value(), &json!(["2h", "45m"]));
+}
+
+/// A typed table reads a length as ISO text whatever form the server used,
+/// and compares by length, whether the server filters or the driver does.
+#[tokio::test]
+async fn a_duration_column_is_read_and_compared_as_iso() {
+    use vantage_expressions::{DeferredFn, ExpressiveEnum};
+
+    let server = MockServer::start().await;
+    let rows = r#"{"data":{"tasks":[
+        {"id":"1","len":"2h"},{"id":"2","len":"45m"},{"id":"3","len":""}
+    ]}}"#;
+    mount(&server, "POST", 200, rows).await;
+    let tasks = |filters: bool| {
+        let api = builder(&server)
+            .dialect(FilterDialect::Hasura)
+            .supports(Supports::default().with_filter(filters))
+            .build();
+        Table::<_, EmptyEntity>::new("tasks", api)
+            .with_id_column("id")
+            .with_column_of::<TimeDelta>("len")
+    };
+    let len = |row: &Record<AnyGraphqlType>| row["len"].value().clone();
+    let read = tasks(true).list_values().await.unwrap();
+    assert_eq!(
+        read.values().map(len).collect::<Vec<_>>(),
+        [json!("PT2H"), json!("PT45M"), json!(null)]
+    );
+    for filters in [true, false] {
+        let row = tasks(filters).get_value("1").await.unwrap().unwrap();
+        assert_eq!(len(&row), json!("PT2H"));
+    }
+
+    let deferred = GraphqlCondition::deferred_field(
+        "len",
+        GraphqlOp::Eq,
+        DeferredFn::new(|| {
+            Box::pin(async { Ok(ExpressiveEnum::Scalar(AnyGraphqlType::from("120m"))) })
+        }),
+    );
+    let check = |op| GraphqlCondition::Field(FieldCondition::new("len", op, json!(5)));
+    let not_long = GraphqlCondition::Not(Box::new(col("len").gt("90m")));
+    for (condition, sent, kept) in [
+        (col("len").eq("120m"), r#"{len: {_eq: "PT2H"}}"#, &["1"][..]),
+        (
+            col("len").in_(["120m", "0:45:00"]),
+            r#"{len: {_in: ["PT2H", "PT45M"]}}"#,
+            &["1", "2"],
+        ),
+        (not_long, r#"{_not: {len: {_gt: "PT1H30M"}}}"#, &["2", "3"]),
+        (deferred, r#"{len: {_eq: "PT2H"}}"#, &["1"]),
+        // A null check ignores its operand.
+        (check(GraphqlOp::IsNull), "{len: {_is_null: true}}", &["3"]),
+        (
+            check(GraphqlOp::IsNotNull),
+            "{len: {_is_null: false}}",
+            &["1", "2"],
+        ),
+    ] {
+        ids(&tasks(true).with_condition(condition.clone())).await;
+        let received = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&received.last().unwrap().body).unwrap();
+        let query = body["query"].as_str().unwrap();
+        assert!(query.contains(sent), "{query}");
+        assert_eq!(ids(&tasks(false).with_condition(condition)).await, kept);
+    }
+
+    let vista = |table: Table<GraphqlApi, EmptyEntity>| {
+        let factory = table.data_source().vista_factory();
+        factory.from_table(table).unwrap()
+    };
+    let typed = vista(tasks(true).with_condition(col("len").eq("120m")));
+    let preview = typed.preview().query.unwrap();
+    assert!(preview.contains(r#"{len: "PT2H"}"#), "{preview}");
+
+    let asked = requests(&server).await;
+    let unitless = tasks(true).with_condition(col("len").eq(90));
+    let refused = unitless.list_values().await.unwrap_err().to_string();
+    assert!(
+        refused.contains("`len`") && refused.contains("90"),
+        "{refused}"
+    );
+    assert_eq!(requests(&server).await, asked);
+}
+
+/// Some servers read a comparison with null as no filter, so none is sent: equality becomes a null
+/// check and the rest is refused, as it is when the driver filters.
+#[tokio::test]
+async fn a_duration_column_is_never_compared_with_null() {
+    use vantage_expressions::{DeferredFn, ExpressiveEnum};
+
+    let server = MockServer::start().await;
+    let rows = r#"{"data":{"tasks":[{"id":"1","len":"2h"},{"id":"2","len":null}]}}"#;
+    mount(&server, "POST", 200, rows).await;
+    let api = |dialect, filters: bool| {
+        builder(&server)
+            .dialect(dialect)
+            .supports(Supports::default().with_filter(filters))
+            .build()
+    };
+    let tasks = |api| {
+        Table::<_, EmptyEntity>::new("tasks", api)
+            .with_id_column("id")
+            .with_column_of::<TimeDelta>("len")
+    };
+    let hasura = |filters| tasks(api(FilterDialect::Hasura, filters));
+    let vista = |dialect: &str| {
+        let yaml = format!(
+            "name: tasks\ncolumns:\n  id: {{ type: string, flags: [id] }}\n  \
+             len: {{ type: duration }}\ngraphql: {{ dialect: {dialect} }}\n"
+        );
+        let mut factory = api(FilterDialect::Hasura, true).vista_factory();
+        factory.register_yaml(&yaml).unwrap();
+        factory.build("tasks").unwrap()
+    };
+    let last_query = async || {
+        let received = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&received.last().unwrap().body).unwrap();
+        body["query"].as_str().unwrap().to_string()
+    };
+    let field = |op, value| GraphqlCondition::Field(FieldCondition::new("len", op, value));
+    let not = |condition| GraphqlCondition::Not(Box::new(condition));
+
+    for (condition, sent, kept) in [
+        (
+            field(GraphqlOp::Eq, json!(null)),
+            "{len: {_is_null: true}}",
+            ["2"],
+        ),
+        (
+            field(GraphqlOp::Ne, json!(null)),
+            "{len: {_is_null: false}}",
+            ["1"],
+        ),
+        (
+            not(field(GraphqlOp::Eq, json!(null))),
+            "{_not: {len: {_is_null: true}}}",
+            ["1"],
+        ),
+    ] {
+        ids(&hasura(true).with_condition(condition.clone())).await;
+        let query = last_query().await;
+        assert!(query.contains(sent), "{query}");
+        assert_eq!(ids(&hasura(false).with_condition(condition)).await, kept);
+    }
+    for (op, sent) in [
+        (FilterOp::Eq, "{len: {_is_null: true}}"),
+        (FilterOp::Ne, "{len: {_is_null: false}}"),
+    ] {
+        let narrowed = vista("hasura").with_condition("len", op, CborValue::Null);
+        narrowed.unwrap().list_values().await.unwrap();
+        let query = last_query().await;
+        assert!(query.contains(sent), "{query}");
+    }
+
+    let deferred = |op, value: Value| {
+        let value_fn = DeferredFn::new(move || {
+            let value = value.clone();
+            Box::pin(async move { Ok(ExpressiveEnum::Scalar(AnyGraphqlType::from(value))) })
+        });
+        GraphqlCondition::deferred_field("len", op, value_fn)
+    };
+    let mut refused = vec![
+        field(GraphqlOp::Eq, json!("")),
+        field(GraphqlOp::Ne, json!("")),
+        field(GraphqlOp::In, json!(["2h", null])),
+        field(GraphqlOp::NotIn, json!([""])),
+        field(GraphqlOp::In, json!(null)),
+        not(field(GraphqlOp::Gt, json!(null))),
+        GraphqlCondition::Or(vec![field(GraphqlOp::Lt, json!(""))]),
+        deferred(GraphqlOp::Eq, json!(null)),
+        deferred(GraphqlOp::Ne, json!(null)),
+        deferred(GraphqlOp::Eq, json!("")),
+        deferred(GraphqlOp::In, json!([null])),
+    ];
+    for op in [GraphqlOp::Gt, GraphqlOp::Gte, GraphqlOp::Lt, GraphqlOp::Lte] {
+        refused.push(field(op.clone(), json!(null)));
+        refused.push(field(op, json!("")));
+    }
+    let asked = requests(&server).await;
+    for condition in &refused {
+        let sent = hasura(true).with_condition(condition.clone());
+        let e = sent
+            .list_values()
+            .await
+            .expect_err(&format!("{condition:?}"));
+        assert!(e.to_string().contains("`len`"), "{condition:?}: {e}");
+    }
+    let empty = || CborValue::Text(String::new());
+    for (op, value) in [
+        (FilterOp::Eq, empty()),
+        (FilterOp::Ne, empty()),
+        (FilterOp::Gt, CborValue::Null),
+        (FilterOp::Lte, empty()),
+        (FilterOp::InSet, CborValue::Array(vec![CborValue::Null])),
+        (FilterOp::NotInSet, CborValue::Array(vec![empty()])),
+        (FilterOp::InSet, CborValue::Null),
+    ] {
+        let label = format!("{op:?} {value:?}");
+        let narrowed = vista("hasura").with_condition("len", op, value);
+        let e = narrowed.expect_err(&label);
+        assert!(e.is_invalid_value(), "{label}: {e}");
+        assert!(e.to_string().contains("`len`"), "{label}: {e}");
+    }
+    // The flat dialect has no null check to send.
+    let flat = vista("generic").with_condition("len", FilterOp::Eq, CborValue::Null);
+    flat.unwrap().list_values().await.expect_err("a null check");
+    assert_eq!(requests(&server).await, asked);
+
+    for condition in refused {
+        let here = hasura(false).with_condition(condition.clone());
+        let e = here
+            .list_values()
+            .await
+            .expect_err(&format!("{condition:?}"));
+        assert!(e.to_string().contains("`len`"), "{condition:?}: {e}");
+    }
+}
 
 /// A `launches` table over a root field that takes no filter argument.
 async fn unfiltered(server: &MockServer) -> Table<GraphqlApi, EmptyEntity> {

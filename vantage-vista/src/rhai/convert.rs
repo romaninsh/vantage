@@ -11,7 +11,7 @@
 use ciborium::Value as CborValue;
 use vantage_rhai::Ip;
 use vantage_rhai::rhai::{Array, Blob, Dynamic, Engine, EvalAltResult, Map as RhaiMap, Token};
-use vantage_types::Record;
+use vantage_types::{Record, temporal};
 
 use crate::FilterOp;
 
@@ -45,13 +45,16 @@ pub fn register_null(engine: &mut Engine) {
 ///
 /// An instant (a host's `now()`) travels as the standard CBOR datetime — tag
 /// 0 over RFC 3339 text — which every driver with a datetime type reads as
-/// one.
+/// one. A `Duration` travels as `Tag(1002)`.
 pub fn dynamic_to_cbor(d: Dynamic) -> Result<CborValue, Box<EvalAltResult>> {
     if let Some(dt) = d.clone().try_cast::<chrono::DateTime<chrono::Utc>>() {
         return Ok(CborValue::Tag(
             0,
             Box::new(CborValue::Text(dt.to_rfc3339())),
         ));
+    }
+    if let Some(length) = d.clone().try_cast::<chrono::TimeDelta>() {
+        return Ok(temporal::duration(&length));
     }
     if let Some(ip) = d.clone().try_cast::<Ip>() {
         return Ok(CborValue::Text(ip.to_string()));
@@ -133,11 +136,21 @@ fn null_needs_is(column: &str) -> String {
 /// The value of `where(column, op, value)`. `()` is refused: matching a
 /// missing value as NULL would widen a rule (`where("user_id", session.uid)`
 /// with no `uid` would show every unowned row). `null()` can't be ordered.
+/// A list is refused if it holds either.
 pub fn condition_arg(
     column: &str,
     op: FilterOp,
     d: Dynamic,
 ) -> Result<CborValue, Box<EvalAltResult>> {
+    refuse_empty(column, op, &d)?;
+    value_arg("where", d)
+}
+
+fn refuse_empty(column: &str, op: FilterOp, d: &Dynamic) -> Result<(), Box<EvalAltResult>> {
+    if let Some(items) = d.read_lock::<Array>() {
+        let mut items = items.iter();
+        return items.try_for_each(|item| refuse_empty(column, FilterOp::Eq, item));
+    }
     if d.is_unit() {
         return Err(empty_condition_value(column).into());
     }
@@ -152,12 +165,13 @@ pub fn condition_arg(
             return Err(null_needs_is(column).into());
         }
     }
-    value_arg("where", d)
+    Ok(())
 }
 
 /// CBOR → Rhai `Dynamic`. Tagged values render their presentation form
 /// (record ids as `"table:id"`, datetimes/UUIDs/decimals as their text —
-/// the same shapes the UI grid shows) instead of degrading to unit.
+/// the same shapes the UI grid shows) instead of degrading to unit. A
+/// duration is a `Duration`, because no duration text sorts by length.
 pub fn cbor_to_dynamic(v: &CborValue) -> Dynamic {
     match v {
         CborValue::Null => Dynamic::UNIT,
@@ -187,7 +201,24 @@ pub fn cbor_to_dynamic(v: &CborValue) -> Dynamic {
             }
             Dynamic::from_map(map)
         }
+        CborValue::Tag(temporal::TAG_DURATION, payload) => match temporal::as_duration(v) {
+            Some(length) => Dynamic::from(length),
+            // This conversion can't fail, so the value says what it is: a
+            // duration column refuses the text by name if it's written back.
+            None => Dynamic::from(format!(
+                "unreadable duration {}",
+                vantage_types::cbor_to_json(
+                    &vantage_types::PresentationDialect,
+                    (**payload).clone()
+                )
+            )),
+        },
         CborValue::Tag(..) => {
+            // A driver's own duration, which a rule hook sees before the
+            // vista converts it.
+            if let Some(length) = temporal::as_duration(v) {
+                return Dynamic::from(length);
+            }
             // Normalise the tagged value to plain CBOR via its JSON
             // presentation, then convert that.
             let plain = vantage_types::json_to_cbor(vantage_types::cbor_to_json(

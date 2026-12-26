@@ -5,6 +5,7 @@ use vantage_expressions::traits::expressive::DeferredFn;
 use vantage_types::Record;
 
 use crate::mysql::MysqlDB;
+use crate::mysql::duration;
 use crate::mysql::row::{bind_mysql_value, row_to_record};
 use crate::mysql::types::AnyMysqlType;
 use crate::sql_exec::{self, Placeholder, SqlDialect, SqlxQuery};
@@ -33,11 +34,27 @@ impl SqlDialect for MysqlDB {
         bind_mysql_value(query, value)
     }
 
+    /// A duration is a `TIME` whatever it stands beside. A `TIME` parameter
+    /// matches nothing in `IN (?, ?)`, and text beside an expression compares
+    /// by its characters, `99:00:00` past `100:00:00`. MySQL reads the text
+    /// as zero without the inner cast.
+    fn parameter_cast(value: &AnyMysqlType) -> (&'static str, &'static str) {
+        if duration::is_length(value) {
+            ("CAST(CAST(", " AS CHAR) AS TIME(6))")
+        } else {
+            ("", "")
+        }
+    }
+
+    fn settle(expr: Expression<AnyMysqlType>) -> vantage_core::Result<Expression<AnyMysqlType>> {
+        duration::settle(expr)
+    }
+
     fn rows_affected(result: &MySqlQueryResult) -> u64 {
         result.rows_affected()
     }
 
-    fn row_to_record(row: &MySqlRow) -> Record<AnyMysqlType> {
+    fn row_to_record(row: &MySqlRow) -> vantage_core::Result<Record<AnyMysqlType>> {
         row_to_record(row)
     }
 

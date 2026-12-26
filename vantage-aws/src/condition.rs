@@ -9,6 +9,7 @@
 use ciborium::Value as CborValue;
 use serde_json::Value as JsonValue;
 use vantage_expressions::Expression;
+use vantage_types::temporal::{as_duration, format_duration_iso};
 
 #[derive(Clone)]
 pub enum AwsCondition {
@@ -173,8 +174,13 @@ pub(crate) fn build_query_form(
         .collect())
 }
 
-fn cbor_to_string(v: &CborValue) -> String {
-    vantage_types::cbor_to_string(&vantage_types::PlainDialect, v)
+/// A value as a form field, a path segment or a query parameter: scalars bare, a duration as ISO
+/// 8601, compound values as their JSON.
+pub(crate) fn cbor_to_string(v: &CborValue) -> String {
+    match v {
+        CborValue::Tag(..) if let Some(d) = as_duration(v) => format_duration_iso(&d),
+        _ => vantage_types::cbor_to_string(&vantage_types::PlainDialect, v),
+    }
 }
 
 /// CBOR → JSON via the shared walker. Used at the wire boundary when
@@ -188,7 +194,9 @@ fn cbor_to_json(v: &CborValue) -> JsonValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeDelta;
     use serde_json::json;
+    use vantage_types::temporal::duration;
 
     #[test]
     fn eq_folds_into_body() {
@@ -261,5 +269,13 @@ mod tests {
                 ("MaxItems".to_string(), "50".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn a_duration_is_sent_as_iso() {
+        let conds = [eq("Took", duration(&TimeDelta::minutes(165)))];
+        let form = build_query_form(&conds).unwrap();
+        assert_eq!(form, vec![("Took".to_string(), "PT2H45M".to_string())]);
+        assert_eq!(build_json1_body(&conds).unwrap()["Took"], json!("PT2H45M"));
     }
 }

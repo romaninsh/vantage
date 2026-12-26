@@ -14,6 +14,7 @@ use vantage_core::Result;
 use vantage_dataset::Inserted;
 use vantage_dataset::traits::WritableValueSet;
 use vantage_table::table::Table;
+use vantage_types::temporal::{as_duration, format_duration_iso};
 use vantage_types::{EmptyEntity, Record};
 use vantage_vista::{
     Capability, Condition, FilterOp, Page, Preview, TableShell, Transaction, VistaCapabilities,
@@ -47,11 +48,15 @@ impl LogWriterTableShell {
     }
 }
 
+/// A tagged duration becomes ISO 8601 text, whichever of its tags it has.
 fn cbor_record_to_json(record: &Record<CborValue>) -> Record<Value> {
     record
         .iter()
         .map(|(k, v)| {
-            let json = vantage_types::cbor_to_json(&vantage_types::PlainDialect, v.clone());
+            let json = match (v, as_duration(v)) {
+                (CborValue::Tag(..), Some(d)) => Value::String(format_duration_iso(&d)),
+                _ => vantage_types::cbor_to_json(&vantage_types::PlainDialect, v.clone()),
+            };
             (k.clone(), json)
         })
         .collect()

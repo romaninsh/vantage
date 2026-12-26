@@ -76,6 +76,9 @@ pub(crate) struct ServoState {
     strategy: IdStrategy,
     baseline: RwLock<Option<Record<CborValue>>>,
     data: RwLock<Record<CborValue>>,
+    /// Text setpoints a flash has saved and no measurement has shown yet: a
+    /// link comes back in another form ([`flash::settle_links`]).
+    sent: RwLock<Record<CborValue>>,
     status: RwLock<ServoStatus>,
     /// Non-zero while this servo's own flash is in flight. The bus task
     /// holds absorbs off for the window so the optimistic stage of our
@@ -97,6 +100,9 @@ impl ServoState {
             let mut baseline = self.baseline.write().unwrap();
             let mut data = self.data.write().unwrap();
             tracking::absorb(&mut baseline, &mut data, incoming);
+            if let Some(stored) = baseline.as_ref() {
+                flash::settle_links(&mut self.sent.write().unwrap(), stored, &mut data);
+            }
         }
         self.bump_generation();
     }
@@ -198,6 +204,7 @@ pub(crate) fn spawn_servo(dio: &Dio, id: Option<String>, strategy: IdStrategy) -
         strategy,
         baseline: RwLock::new(None),
         data: RwLock::new(Record::new()),
+        sent: RwLock::new(Record::new()),
         status: RwLock::new(ServoStatus::Tracking),
         in_flight: AtomicU64::new(0),
         generation: AtomicU64::new(0),

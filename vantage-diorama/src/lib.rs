@@ -11,6 +11,7 @@ pub mod debug;
 #[cfg(not(feature = "diagnostics"))]
 mod debug;
 mod dio;
+mod duration;
 mod lens;
 mod ops;
 #[cfg(feature = "rhai")]

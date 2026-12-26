@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 
 use redb::ReadableTable;
-use vantage_core::{Result, error};
+use vantage_core::{Result, VantageError, error};
 use vantage_dataset::Inserted;
 use vantage_expressions::{
     AssociatedExpression, DeferredFn, ExprDataSource, Expression, ExpressiveEnum, expr_any,
@@ -18,6 +18,7 @@ use vantage_table::traits::table_source::TableSource;
 use vantage_types::{Entity, Record};
 
 use crate::condition::RedbCondition;
+use crate::redb::durations::Durations;
 use crate::redb::helpers::{collect_indexed_pairs, indexed_columns};
 use crate::redb::indexes::{delete_indexes, write_indexes};
 use crate::redb::query::load_filtered;
@@ -99,6 +100,23 @@ impl TableSource for Redb {
         true
     }
 
+    /// `Table` types the values its equality conditions fill and check on a
+    /// write by this too.
+    fn coerce_column_value<E>(
+        &self,
+        table: &Table<Self, E>,
+        column: &str,
+        mut value: Self::Value,
+    ) -> Result<Self::Value>
+    where
+        E: Entity<Self::Value>,
+    {
+        Durations::of(table)
+            .convert(column, &mut value)
+            .map_err(VantageError::mark_invalid_value)?;
+        Ok(value)
+    }
+
     fn search_table_condition<E>(
         &self,
         _table: &Table<Self, E>,
@@ -156,7 +174,7 @@ impl TableSource for Redb {
             .get(id.as_str())
             .map_err(|e| error!("redb get failed", details = e.to_string()))?;
         let Some(b) = bytes else { return Ok(None) };
-        let row = decode_record(b.value())?;
+        let row = Durations::of(table).read(decode_record(b.value())?)?;
         let id_col = table.id_field_name();
         Ok(fits(&conditions, &with_id(&row, &id_col, id)).then_some(row))
     }
@@ -240,6 +258,8 @@ impl TableSource for Redb {
         E: Entity<Self::Value>,
     {
         let table_name = table.table_name();
+        let durations = Durations::of(table);
+        let record = &durations.write(record)?;
         let bytes = encode_record(record)?;
         let indexed_cols = indexed_columns(table);
         let pairs = collect_indexed_pairs(record, &indexed_cols);
@@ -261,7 +281,7 @@ impl TableSource for Redb {
                 .transpose()?;
             if let Some(existing) = existing {
                 if fits(&conditions, &with_id(&existing, &id_col, id)) {
-                    return Ok(Inserted::Existed(existing));
+                    return Ok(Inserted::Existed(durations.read(existing)?));
                 }
                 return Err(error!("Row exists outside this set", id = id.as_str()).mark_conflict());
             }
@@ -291,6 +311,7 @@ impl TableSource for Redb {
         E: Entity<Self::Value>,
     {
         let table_name = table.table_name();
+        let record = &Durations::of(table).write(record)?;
         let new_bytes = encode_record(record)?;
         let indexed_cols = indexed_columns(table);
         let new_pairs = collect_indexed_pairs(record, &indexed_cols);
@@ -344,6 +365,8 @@ impl TableSource for Redb {
         E: Entity<Self::Value>,
     {
         let table_name = table.table_name();
+        let durations = Durations::of(table);
+        let partial = durations.write(partial)?;
         let indexed_cols = indexed_columns(table);
         let id_col = table.id_field_name();
         let conditions = resolved_conditions(table).await?;
@@ -375,6 +398,8 @@ impl TableSource for Redb {
         for (k, v) in partial.iter() {
             record.insert(k.clone(), v.clone());
         }
+        // Only now, so that a patch can repair a value that doesn't read.
+        let record = durations.read(record)?;
 
         if !fits(&conditions, &with_id(&record, &id_col, id)) {
             return Err(

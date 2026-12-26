@@ -1,6 +1,7 @@
 //! Lowering a YAML spec onto a typed memory table, its store table and its
 //! Vista metadata.
 
+use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
 use ciborium::Value as CborValue;
 use vantage_core::{Result, error};
 use vantage_table::column::core::Column as TableColumn;
@@ -95,14 +96,23 @@ fn define_store_table(
 }
 
 /// A column without `type:` is `AnyMemoryType`, which reads back as
-/// untyped; an integer or text type is `i64` or `String`; any other type
-/// has no stored form.
+/// untyped; an integer or text type is `i64` or `String`; a duration is
+/// `TimeDelta` and a date, time or timestamp its `chrono` type, by which
+/// `MemoryDB` totals and sorts them; any other type has no stored form.
 fn build_column(name: &str, spec: &ColumnSpec<NoExtras>) -> Result<TableColumn<AnyMemoryType>> {
     TableColumn::from_spec(name, spec, None, |name, ty| {
         Ok(match (&spec.col_type, Affinity::of_type(Some(ty))) {
             (None, _) => TableColumn::new(name),
             (_, Affinity::Integer) => TableColumn::from_column(TableColumn::<i64>::new(name)),
             (_, Affinity::Text) => TableColumn::from_column(TableColumn::<String>::new(name)),
+            (_, Affinity::Duration) => {
+                TableColumn::from_column(TableColumn::<TimeDelta>::new(name))
+            }
+            (_, Affinity::Date) => TableColumn::from_column(TableColumn::<NaiveDate>::new(name)),
+            (_, Affinity::Time) => TableColumn::from_column(TableColumn::<NaiveTime>::new(name)),
+            (_, Affinity::Instant) => {
+                TableColumn::from_column(TableColumn::<DateTime<Utc>>::new(name))
+            }
             _ => TableColumn::from_column(TableColumn::<CborValue>::new(name)),
         })
     })

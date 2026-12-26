@@ -6,8 +6,9 @@ use super::{AnyPostgresType, PostgresType, PostgresTypeNullMarker, PostgresTypeV
 use ciborium::Value as CborValue;
 use serde_json::Value as JsonValue;
 use vantage_expressions::{Expression, Expressive, ExpressiveEnum};
+use vantage_types::temporal::format_duration;
 
-use crate::types::{cbor_to_json, json_to_cbor};
+use crate::types::{carried_duration, cbor_to_json, json_to_cbor};
 
 impl AnyPostgresType {
     /// Create an AnyPostgresType with no type marker. Used for values coming
@@ -111,7 +112,10 @@ impl std::fmt::Display for AnyPostgresType {
                 }
                 write!(f, "}}")
             }
-            other => write!(f, "{:?}", other),
+            other => match carried_duration(other) {
+                Some(length) => write!(f, "'{}'", format_duration(&length)),
+                None => write!(f, "{:?}", other),
+            },
         }
     }
 }
@@ -144,6 +148,7 @@ impl_from_for_any_postgres!(
     chrono::NaiveTime,
     chrono::NaiveDateTime,
     chrono::DateTime<chrono::Utc>,
+    chrono::TimeDelta,
     rust_decimal::Decimal
 );
 
@@ -201,6 +206,7 @@ impl_expressive_for_postgres_scalar!(
     chrono::NaiveTime,
     chrono::NaiveDateTime,
     chrono::DateTime<chrono::Utc>,
+    chrono::TimeDelta,
     rust_decimal::Decimal
 );
 
@@ -349,7 +355,10 @@ impl vantage_types::TerminalRender for AnyPostgresType {
                     RichText::plain(format!("{}", self))
                 }
             }
-            _ => RichText::plain(format!("{}", self)),
+            value => RichText::plain(match carried_duration(value) {
+                Some(length) => format_duration(&length),
+                None => self.to_string(),
+            }),
         }
     }
 }

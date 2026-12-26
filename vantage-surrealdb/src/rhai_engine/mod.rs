@@ -197,6 +197,17 @@ pub fn register_surreal_onto(engine: &mut rhai::Engine) {
         reg_arith!("-");
         reg_arith!("/");
 
+        // `surreal::time_now() - days(2)`.
+        for op in ["*", "+", "-", "/"] {
+            use crate::rhai_engine::operators::{arith, scalar};
+            engine.register_fn(op, move |a: Ex, b: chrono::TimeDelta| -> Ex {
+                arith(op, a.0, scalar(AST::from(b)))
+            });
+            engine.register_fn(op, move |a: chrono::TimeDelta, b: Ex| -> Ex {
+                arith(op, scalar(AST::from(a)), b.0)
+            });
+        }
+
         // ── Select methods ────────────────────────────────────
         engine.register_fn("from", crate::rhai_engine::select_methods::select_from);
         engine.register_fn("from", crate::rhai_engine::select_methods::select_from_id);

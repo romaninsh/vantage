@@ -1,7 +1,9 @@
 //! `AnyDynamoType` extras: untyped constructor, `From` impls, `Expressive`.
 
 use super::{AnyDynamoType, AttributeValue, DynamoType, DynamoTypeLMarker, DynamoTypeNullMarker};
+use chrono::TimeDelta;
 use vantage_expressions::{Expression, Expressive, ExpressiveEnum};
+use vantage_types::temporal::as_duration;
 
 impl AnyDynamoType {
     /// Build a value with no variant tag — used for AttributeValues
@@ -57,7 +59,7 @@ macro_rules! impl_from_for_any_dynamo {
     };
 }
 
-impl_from_for_any_dynamo!(i32, i64, f64, bool, String, Vec<u8>);
+impl_from_for_any_dynamo!(i32, i64, f64, bool, String, Vec<u8>, TimeDelta);
 
 impl From<&str> for AnyDynamoType {
     fn from(val: &str) -> Self {
@@ -87,7 +89,7 @@ macro_rules! impl_expressive_for_dynamo_scalar {
     };
 }
 
-impl_expressive_for_dynamo_scalar!(i32, i64, f64, bool, String);
+impl_expressive_for_dynamo_scalar!(i32, i64, f64, bool, String, TimeDelta);
 
 impl Expressive<AnyDynamoType> for &str {
     fn expr(&self) -> Expression<AnyDynamoType> {
@@ -203,7 +205,10 @@ fn cbor_to_attr(val: ciborium::Value) -> AttributeValue {
             }
             AttributeValue::M(map)
         }
-        Cbor::Tag(_, inner) => cbor_to_attr(*inner),
+        Cbor::Tag(tag, inner) => match as_duration(&Cbor::Tag(tag, inner.clone())) {
+            Some(d) => d.to_attr(),
+            None => cbor_to_attr(*inner),
+        },
         _ => AttributeValue::Null,
     }
 }

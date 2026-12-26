@@ -6,6 +6,7 @@
 //! conditions. So a change is judged here, against everything the Dio is
 //! narrowed by.
 
+use vantage_core::VantageError;
 use vantage_vista::{VistaMetadata, VistaQuery};
 
 use crate::dio::DioInner;
@@ -36,11 +37,17 @@ impl Admit {
     /// path, which evaluates the residual over the hydrated rows.
     ///
     /// The master's conditions and the residual's are taken with their
-    /// values as the backend compares them (`Vista::comparable_query`): a
+    /// values as the backend compares them (`Vista::comparable`): a
     /// pushed row holds the typed value (a record link, a datetime), not the
-    /// text a filter gave.
+    /// text a filter gave. Durations are compared by length even when the
+    /// backend's vista doesn't type them; one that can't be read leaves
+    /// nothing to judge by.
     pub(crate) fn for_dio(inner: &DioInner) -> Self {
-        let accepted = inner.master.comparable_query();
+        let master = &inner.master;
+        let Ok(accepted) = inner.canonical_accepted(master.query()) else {
+            return Admit::Reread;
+        };
+        let accepted = master.comparable(&accepted);
         if !accepted.is_locally_evaluable() {
             return Admit::Reread;
         }
@@ -72,6 +79,27 @@ impl Admit {
             Admit::Reread => None,
             Admit::Matching { queries, metadata } => judge(queries, metadata, change),
         }
+    }
+
+    /// The delete `change` applies as when its row is outside the Dio's set
+    /// whatever its `unread` columns hold. `None` when that can't be told.
+    pub(crate) fn turned_away(
+        &self,
+        change: ChangeEvent,
+        unread: &[(String, VantageError)],
+    ) -> Option<ChangeEvent> {
+        let Admit::Matching { queries, metadata } = self else {
+            return None;
+        };
+        let mut queries = queries.clone();
+        for query in &mut queries {
+            query
+                .conditions
+                .retain(|c| unread.iter().all(|(column, _)| *column != c.column));
+            // A search reads every column, so it may match by an unread one.
+            query.search = None;
+        }
+        judge(&queries, metadata, change).filter(|c| matches!(c, ChangeEvent::Deleted { .. }))
     }
 }
 

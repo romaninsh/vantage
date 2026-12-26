@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use ciborium::Value as CborValue;
 use indexmap::IndexMap;
-use vantage_core::error;
+use vantage_core::{VantageError, error};
 use vantage_dataset::Inserted;
 use vantage_dataset::traits::{ReadableValueSet, Result};
 use vantage_expressions::Expression;
@@ -17,6 +17,7 @@ use vantage_expressions::traits::datasource::ExprDataSource;
 use vantage_expressions::traits::expressive::DeferredFn;
 
 use crate::RestApi;
+use crate::durations;
 use crate::rest::api::Order;
 use crate::rest::insert::Delivered;
 
@@ -68,14 +69,24 @@ impl RestApi {
     }
 }
 
-/// The fields a returned row carries: the table's
-/// [`row_fields`](Table::row_fields), less the endpoint's `{placeholder}`s,
-/// whose values fill the URL path and needn't come back in the rows.
-pub(crate) fn row_fields<E: Entity<CborValue>>(table: &Table<RestApi, E>) -> Vec<String> {
+/// What a table declares about the rows an API returns.
+pub(crate) struct RowFields {
+    /// The fields a returned row carries: the table's
+    /// [`row_fields`](Table::row_fields), less the endpoint's `{placeholder}`s,
+    /// whose values fill the URL path and needn't come back in the rows.
+    pub(crate) names: Vec<String>,
+    /// The columns declared as durations.
+    pub(crate) durations: Vec<String>,
+}
+
+pub(crate) fn row_fields<E: Entity<CborValue>>(table: &Table<RestApi, E>) -> RowFields {
     let placeholders: Vec<&str> = crate::rest::placeholders(table.table_name()).collect();
-    let mut fields = table.row_fields();
-    fields.retain(|name| !placeholders.contains(&name.as_str()));
-    fields
+    let mut names = table.row_fields();
+    names.retain(|name| !placeholders.contains(&name.as_str()));
+    RowFields {
+        names,
+        durations: table.duration_columns().map(String::from).collect(),
+    }
 }
 
 impl ExprDataSource<CborValue> for RestApi {
@@ -290,7 +301,7 @@ impl TableSource for RestApi {
     /// batching target is `Accepted`.
     async fn insert_table_value<E>(
         &self,
-        _table: &Table<Self, E>,
+        table: &Table<Self, E>,
         _id: &Self::Id,
         record: &Record<Self::Value>,
     ) -> Result<Inserted<Self::Value>>
@@ -301,12 +312,15 @@ impl TableSource for RestApi {
         if !self.has_insert() {
             return Err(unsupported("insert_table_value"));
         }
+        let mut record = record.clone();
+        let columns: Vec<&str> = table.duration_columns().collect();
+        durations::to_carrier(&mut record, &columns).map_err(VantageError::mark_invalid_value)?;
         let delivered = self
             .table_insert()?
-            .deliver_records(std::slice::from_ref(record))
+            .deliver_records(std::slice::from_ref(&record))
             .await?;
         Ok(match delivered {
-            Delivered::Stored => Inserted::Created(record.clone()),
+            Delivered::Stored => Inserted::Created(record),
             Delivered::Queued => Inserted::Accepted,
         })
     }
@@ -357,7 +371,7 @@ impl TableSource for RestApi {
     /// returns no id, and the trait requires one, so the id is empty.
     async fn insert_table_return_id_value<E>(
         &self,
-        _table: &Table<Self, E>,
+        table: &Table<Self, E>,
         record: &Record<Self::Value>,
     ) -> Result<Self::Id>
     where
@@ -367,8 +381,11 @@ impl TableSource for RestApi {
         if !self.has_insert() {
             return Err(unsupported("insert_table_return_id_value"));
         }
+        let mut record = record.clone();
+        let columns: Vec<&str> = table.duration_columns().collect();
+        durations::to_carrier(&mut record, &columns).map_err(VantageError::mark_invalid_value)?;
         self.table_insert()?
-            .send(std::slice::from_ref(record))
+            .send(std::slice::from_ref(&record))
             .await?;
         Ok(String::new())
     }

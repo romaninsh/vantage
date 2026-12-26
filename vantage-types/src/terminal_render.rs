@@ -2,6 +2,8 @@
 //! ordered list of [`Span`]s carrying text plus a semantic [`Style`]. Each UI
 //! layer translates styles into its own presentation.
 
+use crate::temporal::{as_duration, format_duration};
+
 /// One styled run of text inside a [`RichText`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Span {
@@ -186,7 +188,10 @@ impl TerminalRender for ciborium::Value {
             ciborium::Value::Bytes(b) => {
                 RichText::styled(format!("[{} bytes]", b.len()), Style::Muted)
             }
-            ciborium::Value::Tag(_, inner) => inner.render(),
+            ciborium::Value::Tag(_, inner) => match as_duration(self) {
+                Some(d) => RichText::plain(format_duration(&d)),
+                None => inner.render(),
+            },
             other => RichText::plain(format!("{:?}", other)),
         }
     }

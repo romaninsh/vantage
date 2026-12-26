@@ -58,10 +58,6 @@ impl GraphqlApiTableShell {
     ) -> Result<Vec<(String, Record<CborValue>)>> {
         let mut table = self.ordered_for_paging();
         table.set_pagination(Some(pagination));
-        let raw = table.list_values().await?;
-        Ok(raw
-            .into_iter()
-            .map(|(id, record)| (id, Self::record_to_cbor(record)))
-            .collect())
+        self.rows_to_cbor(table.list_values().await?)
     }
 }

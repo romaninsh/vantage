@@ -12,6 +12,10 @@ mod expression_ids_contract;
 mod relation_aggregates_contract;
 
 #[macro_use]
+#[path = "common/durations.rs"]
+mod durations_contract;
+
+#[macro_use]
 #[path = "common/rhai_concat.rs"]
 mod rhai_concat_contract;
 

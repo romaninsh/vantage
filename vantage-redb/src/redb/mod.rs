@@ -3,6 +3,7 @@
 
 pub mod impls;
 
+pub(crate) mod durations;
 pub(crate) mod helpers;
 pub(crate) mod indexes;
 pub(crate) mod query;

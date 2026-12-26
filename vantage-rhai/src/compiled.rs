@@ -220,12 +220,21 @@ impl<S: Slot> std::fmt::Debug for Compiled<S> {
     }
 }
 
-fn render(value: &Dynamic) -> String {
+/// `value` as a script's own `${…}` prints it. Rhai's `Dynamic` only knows a
+/// registered type's name, so its `to_string`, and that of a list or map which
+/// may hold one, is asked of the engine.
+fn render(engine: &Engine, value: &Dynamic) -> String {
     if value.is_unit() {
-        String::new()
-    } else {
-        value.to_string()
+        return String::new();
     }
+    if value.is_variant() || value.is_array() || value.is_map() {
+        let mut scope = rhai::Scope::new();
+        scope.push_dynamic("value", value.clone());
+        if let Ok(text) = engine.eval_expression_with_scope(&mut scope, "value.to_string()") {
+            return text;
+        }
+    }
+    value.to_string()
 }
 
 impl<S: Slot> Compiled<S> {
@@ -343,7 +352,7 @@ impl<S: Slot> Compiled<S> {
                         TPart::Lit(s) => out.push_str(s),
                         TPart::Hole { ast, at } => {
                             let v = self.eval_ast(ast, &mut scope, Some(*at))?;
-                            out.push_str(&render(&v));
+                            out.push_str(&render(&self.engine, &v));
                         }
                     }
                 }

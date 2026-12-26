@@ -19,7 +19,7 @@ pub(crate) async fn aggregate_count<E: Entity<AnyGraphqlType>>(
 ) -> Result<i64> {
     let api = table.data_source();
     let field = api.count_field(table.table_name());
-    let rendered = select_from_table(table)
+    let rendered = select_from_table(table)?
         .render_aggregate_count(&field)
         .await?;
     match api

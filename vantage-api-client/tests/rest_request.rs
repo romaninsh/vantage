@@ -4,6 +4,7 @@
 
 mod support;
 
+use chrono::TimeDelta;
 use ciborium::Value as CborValue;
 use support::{mount, requests, test_client};
 use vantage_api_client::{
@@ -14,6 +15,7 @@ use vantage_dataset::traits::ReadableValueSet;
 use vantage_expressions::Expression;
 use vantage_table::table::Table;
 use vantage_types::EmptyEntity;
+use vantage_types::temporal::duration;
 use vantage_vista::{FilterOp, SortDirection, Vista, VistaFactory};
 use wiremock::matchers::{header, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -428,4 +430,67 @@ fn a_deferred_condition_without_a_placeholder_is_counted_in_the_note() {
     assert_eq!(preview.query.as_deref(), Some("GET http://x/posts"));
     let note = preview.note.expect("a note");
     assert!(note.contains("not rendered"), "{note}");
+}
+
+/// A condition set on the typed table may spell its length in any form: the
+/// path, the query string, an in-memory filter and the preview all use ISO.
+#[tokio::test]
+async fn a_typed_duration_condition_is_sent_as_iso() {
+    let server = MockServer::start().await;
+    let rows = r#"[{"id":1,"len":"2h"},{"id":2,"len":"45m"}]"#;
+    mount(&server, "GET", 200, rows).await;
+    let tasks = |name: &str, api: RestApi, len: CborValue| {
+        table(name, api)
+            .with_column_of::<TimeDelta>("len")
+            .with_condition(eq_condition("len", len))
+    };
+    for given in [
+        CborValue::from("120m"),
+        CborValue::from("PT2H"),
+        duration(&TimeDelta::hours(2)),
+    ] {
+        server.reset().await;
+        mount(&server, "GET", 200, rows).await;
+        for name in ["tasks", "tasks/{len}"] {
+            let narrowed = tasks(name, bare(&server).build(), given.clone());
+            let preview = RestApiVistaFactory::new(bare(&server).build())
+                .from_table(narrowed.clone())
+                .unwrap()
+                .preview();
+            assert!(preview.query.unwrap().contains("PT2H"), "{given:?}");
+            narrowed.list_values().await.unwrap();
+        }
+        let api = bare(&server)
+            .filter_strategy(FilterStrategy::Client)
+            .build();
+        let kept = tasks("tasks", api, given).list_values().await.unwrap();
+        assert_eq!(kept.keys().collect::<Vec<_>>(), ["1"]);
+
+        let received = server.received_requests().await.unwrap();
+        let sent: Vec<String> = received
+            .iter()
+            .map(|r| r.url.as_str().replace("http://localhost", ""))
+            .collect();
+        assert_eq!(sent, ["/tasks?len=PT2H", "/tasks/PT2H", "/tasks"]);
+    }
+
+    // A number has no unit, and no value has no form a URL can carry.
+    server.reset().await;
+    for (given, unsupported) in [
+        (CborValue::from(90), false),
+        (CborValue::from(""), true),
+        (CborValue::Null, true),
+    ] {
+        let narrowed = tasks("tasks", bare(&server).build(), given.clone());
+        let refused = narrowed.list_values().await.unwrap_err();
+        assert!(refused.to_string().contains("`len`"), "{refused}");
+        assert_eq!(refused.is_unsupported(), unsupported, "{refused}");
+        assert_eq!(refused.is_invalid_value(), !unsupported, "{refused}");
+        let mut vista = RestApiVistaFactory::new(bare(&server).build())
+            .from_table(table("tasks", bare(&server).build()).with_column_of::<TimeDelta>("len"))
+            .unwrap();
+        let refused = vista.add_condition("len", FilterOp::Eq, given).unwrap_err();
+        assert_eq!(refused.is_unsupported(), unsupported, "{refused}");
+    }
+    assert_eq!(requests(&server).await, 0);
 }

@@ -91,6 +91,42 @@ async fn rule_where_relation_not_exists_narrows() {
     assert_eq!(ids(&others).await, ["p2", "p3"]);
 }
 
+/// Read as null, a value the session lacks would let in the rows without a length; left out of a
+/// list, it would widen `not_in` and `!…exists()`.
+#[tokio::test]
+async fn an_empty_value_on_a_duration_is_refused() {
+    let db = seeded(&[("p1", "u1", true)]);
+    let timed = |db: MemoryDB| member(db).with_column_of::<chrono::TimeDelta>("len");
+    let member = |script: &str| ruled(timed(db.clone()), script);
+    for script in [
+        r#"table.where("len", "");"#,
+        r#"table.where("len", "is", "");"#,
+        r#"table.where("len", "in", [""]);"#,
+        r#"table.where("len", "in", ["", "1h"]);"#,
+        r#"table.where("len", "in", [#{}.nosuch]);"#,
+        r#"table.where("user_id", "in", [#{}.nosuch]);"#,
+    ] {
+        let e = member(script).unwrap_err().to_string();
+        assert!(e.contains("): the value is empty"), "{script}: {e}");
+    }
+    let null = member(r#"table.where("len", "is", null());"#).unwrap();
+    assert_eq!(ids(&null).await, ["m0"]);
+
+    let related = |script: &str| ruled(project(&db, timed), script);
+    for script in [
+        r#"table.where(|t| t.ref("members").where("len", "").exists());"#,
+        r#"table.where(|t| !t.ref("members").where("len", "in", [""]).exists());"#,
+        r#"table.where(|t| t.ref("members").where("len", "not_in", ["", "1h"]).exists());"#,
+        r#"table.where(|t| !t.ref("members").where("len", "in", [()]).exists());"#,
+    ] {
+        let e = format!("{:?}", related(script).unwrap_err());
+        assert!(
+            e.contains("where(len): the value is empty"),
+            "{script}: {e}"
+        );
+    }
+}
+
 /// The related rows are the target's as its own rule leaves them: an
 /// inactive membership doesn't count.
 #[tokio::test]

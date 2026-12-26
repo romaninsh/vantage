@@ -11,11 +11,12 @@ impl Servo {
     /// is actuated ([`flash`](Self::flash)), released
     /// ([`revert`](Self::revert)), or the measurement converges on it.
     pub fn set(&self, field: impl Into<String>, value: impl Into<CborValue>) {
-        self.state
-            .data
-            .write()
-            .unwrap()
-            .insert(field.into(), value.into());
+        let field = field.into();
+        {
+            let mut data = self.state.data.write().unwrap();
+            self.state.sent.write().unwrap().shift_remove(&field);
+            data.insert(field, value.into());
+        }
         self.state.bump_generation();
     }
 

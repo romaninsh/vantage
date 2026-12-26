@@ -19,6 +19,7 @@
 
 #![warn(missing_docs)]
 
+mod durations;
 pub mod graphql;
 pub mod prelude;
 mod redact;

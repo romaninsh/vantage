@@ -337,6 +337,24 @@ fn text(s: &str) -> CborValue {
     CborValue::Text(s.to_string())
 }
 
+/// Here because `CborSource` keeps a column's declared type, which the mock
+/// source doesn't.
+#[test]
+fn only_columns_declared_as_one_duration_are_duration_columns() {
+    use chrono::TimeDelta;
+
+    let table = CborTable::new("task", CborSource)
+        .with_column_of::<String>("name")
+        .with_column_of::<TimeDelta>("len")
+        .with_column_of::<Vec<TimeDelta>>("breaks")
+        .with_column_of::<Option<TimeDelta>>("rest")
+        .with_column_of::<i64>("seconds")
+        .with_column_of::<std::time::Duration>("timeout")
+        .with_column_of::<Option<Vec<TimeDelta>>>("laps");
+    let listed: Vec<&str> = table.duration_columns().collect();
+    assert_eq!(listed, ["len", "rest", "timeout"]);
+}
+
 // --- declared relations --------------------------------------------------------
 
 #[test]

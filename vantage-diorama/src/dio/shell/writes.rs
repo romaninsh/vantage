@@ -25,7 +25,7 @@ impl DioShell {
         record: &Record<CborValue>,
     ) -> Result<(String, Inserted<CborValue>)> {
         let Some(id) = id else {
-            let record = self.rule().conform(record)?;
+            let record = self.rule()?.conform(record)?;
             let outcome = self.dio().flash(ChangeFlash::insert_new(record)).await?;
             let id = outcome.id.clone().ok_or_else(|| {
                 error!(
@@ -39,7 +39,7 @@ impl DioShell {
         if let Some(row) = self.row_in_view_or_conflict(id).await? {
             return Ok((id.to_string(), Inserted::Existed(row)));
         }
-        let record = self.rule().conform(record)?;
+        let record = self.rule()?.conform(record)?;
         let outcome = self
             .dio()
             .flash(ChangeFlash::insert(id, record.clone()))
@@ -80,7 +80,7 @@ impl DioShell {
         make: fn(&str, Record<CborValue>) -> ChangeFlash,
     ) -> Result<Record<CborValue>> {
         self.row_in_view_or_conflict(id).await?;
-        let record = self.rule().conform(record)?;
+        let record = self.rule()?.conform(record)?;
         let outcome = self.dio().flash(make(id, record.clone())).await?;
         Ok(self.stored(outcome, id, Some(&record)))
     }
@@ -94,7 +94,7 @@ impl DioShell {
         let Some(before) = self.row_in_view(id).await? else {
             return Err(not_found(self, id));
         };
-        self.rule().check_patch(id, &before, partial)?;
+        self.rule()?.check_patch(id, &before, partial)?;
         let outcome = self
             .dio()
             .flash(ChangeFlash::partial(id, partial.clone()))
@@ -132,7 +132,7 @@ impl DioShell {
     }
 
     /// The handle's narrowing as a write rule.
-    fn rule(&self) -> SetRule<'_> {
+    fn rule(&self) -> Result<SetRule<'_>> {
         SetRule::new(&self.query, &self.dio)
     }
 
@@ -154,7 +154,7 @@ impl DioShell {
     /// - Any other narrowed handle reads the master only, because a stale
     ///   cached row must not decide whether a write stays inside the set.
     async fn held(&self, id: &str) -> Result<Option<Record<CborValue>>> {
-        let augmented = self.rule().needs_hydration();
+        let augmented = self.rule()?.needs_hydration();
         if augmented
             && let Some(row) = self
                 .dio
@@ -178,7 +178,7 @@ impl DioShell {
     /// satisfies the narrowing.
     async fn row_in_view(&self, id: &str) -> Result<Option<Record<CborValue>>> {
         match self.held(id).await? {
-            Some(row) if self.rule().admits(&row)? => Ok(Some(row)),
+            Some(row) if self.rule()?.admits(&row)? => Ok(Some(row)),
             _ => Ok(None),
         }
     }
@@ -188,7 +188,7 @@ impl DioShell {
     /// one outside the set.
     async fn row_in_view_or_conflict(&self, id: &str) -> Result<Option<Record<CborValue>>> {
         let row = self.held(id).await?;
-        self.rule().not_outside(id, row)
+        self.rule()?.not_outside(id, row)
     }
 
     /// The record a confirmed write reports: the stored row when the write
