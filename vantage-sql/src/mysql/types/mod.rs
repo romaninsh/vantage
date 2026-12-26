@@ -4,6 +4,7 @@
 //! CBOR tags:
 //!   Tag(0)    = DateTime, Tag(1004) = Date, Tag(101) = Time, in the carrier forms of
 //!               `vantage_types::temporal` (Tag(100) dates are still read)
+//!   Tag(1002) = Duration, in a `TIME` column too
 //!   Tag(10)   = Decimal (string representation)
 //!
 //! Type variants track the original MySQL column type so that bind and
@@ -29,6 +30,7 @@ vantage_type_system! {
         DateTime,   // DATETIME, TIMESTAMP
         Date,       // DATE
         Time,       // TIME
+        Duration,   // TIME declared `duration`
         Blob        // BLOB, BINARY, VARBINARY
     ]
 }
@@ -49,6 +51,7 @@ impl MysqlTypeVariants {
             Tag(10, _) => Some(Self::Decimal),
             Tag(100 | 1004, _) => Some(Self::Date),
             Tag(101, _) => Some(Self::Time),
+            Tag(1002, _) => Some(Self::Duration),
             Tag(_, inner) => Self::from_cbor(inner),
             _ => None,
         }

@@ -18,7 +18,7 @@ use vantage_vista::{
 
 use super::dialect::{Shell, SqlShellDialect};
 use super::shell::cbor_record;
-use crate::declared::{is_absent, is_temporal, without_option};
+use crate::declared::{is_absent, is_duration, is_temporal, without_option};
 use crate::primitives::json_extract::valid_json_key;
 use crate::table_writes::InsertCheck;
 use crate::where_subject;
@@ -60,7 +60,7 @@ where
     /// (`TableSource::coerce_column_value`), so text in any form a write
     /// takes compares as the stored form does, and a value that doesn't fit
     /// is the write's error. No value (null, `""`) and every other column
-    /// compare the value as given.
+    /// compare the value as given; on a duration column no value is null.
     ///
     /// An instant against a date column compares as its UTC date, which a
     /// write would refuse: a filter such as "due within 7 days of now" has no
@@ -75,7 +75,8 @@ where
         else {
             return Ok(T::cell(value.clone()));
         };
-        if is_absent(value) {
+        // MariaDB reads an untyped `''` beside a `TIME` as no length at all.
+        if is_absent(value) && !is_duration(declared) {
             return Ok(T::cell(value.clone()));
         }
         let value = if without_option(declared) == type_name::<NaiveDate>() {

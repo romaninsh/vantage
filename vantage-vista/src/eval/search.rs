@@ -2,6 +2,7 @@
 
 use ciborium::Value as CborValue;
 use vantage_types::Record;
+use vantage_types::temporal::{TAG_DURATION, as_duration, format_duration};
 
 use super::cell_get;
 use crate::metadata::VistaMetadata;
@@ -19,7 +20,8 @@ use crate::metadata::VistaMetadata;
 /// evaluates the search:
 ///
 /// - text, integers, floats and bools are read as their text;
-/// - a tag (a SurrealDB record id is `Tag(8, [table, key])`) is read
+/// - a duration is read as `2h45m`, never as the numbers that carry it;
+/// - any other tag (a SurrealDB record id is `Tag(8, [table, key])`) is read
 ///   through to its content;
 /// - arrays and maps are read item by item, map values only, at any depth;
 /// - null and bytes hold no text.
@@ -50,9 +52,23 @@ fn contains(value: &CborValue, needle: &str) -> bool {
         CborValue::Integer(i) => i128::from(*i).to_string().contains(needle),
         CborValue::Float(f) => f.to_string().contains(needle),
         CborValue::Bool(b) => b.to_string().contains(needle),
-        CborValue::Tag(_, inner) => contains(inner, needle),
+        CborValue::Tag(_, inner) => {
+            duration_contains(value, needle).unwrap_or_else(|| contains(inner, needle))
+        }
         CborValue::Array(items) => items.iter().any(|item| contains(item, needle)),
         CborValue::Map(entries) => entries.iter().any(|(_, v)| contains(v, needle)),
         _ => false,
     }
+}
+
+/// Whether `needle`, already lower case, is in the text people see for a
+/// duration, `2h45m`, however they space it. An unreadable duration has no
+/// text. `None` for a value that isn't a duration.
+pub(super) fn duration_contains(value: &CborValue, needle: &str) -> Option<bool> {
+    if !matches!(value, CborValue::Tag(TAG_DURATION, _)) {
+        return None;
+    }
+    let typed: String = needle.split_whitespace().collect();
+    let only_spaces = typed.is_empty() && !needle.is_empty();
+    Some(!only_spaces && as_duration(value).is_some_and(|d| format_duration(&d).contains(&typed)))
 }

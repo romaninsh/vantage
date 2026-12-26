@@ -1,5 +1,6 @@
 //! Time, control, spawn and geo verbs.
 
+use chrono::TimeDelta;
 use vantage_rhai::rhai::{Dynamic, Engine, Map as RhaiMap};
 
 use super::num;
@@ -17,6 +18,14 @@ fn duration(name: &str, n: &Dynamic, unit: f64) -> VerbResult<f64> {
         Ok(n * unit)
     } else {
         Err(format!("{name}: {n} is not a finite duration").into())
+    }
+}
+
+/// The `d` a verb takes: seconds, or the `Duration` a duration column reads as.
+fn sim_seconds(name: &str, d: &Dynamic) -> VerbResult<f64> {
+    match d.clone().try_cast::<TimeDelta>() {
+        Some(d) => Ok(d.num_seconds() as f64 + f64::from(d.subsec_nanos()) / 1e9),
+        None => duration(name, d, 1.0),
     }
 }
 
@@ -44,12 +53,13 @@ pub(super) fn register(engine: &mut Engine) {
     // which blocks on real time.
     fn sleep(d: Dynamic) -> VerbResult<()> {
         with(|c| {
-            let d = duration("sleep", &d, 1.0)?.max(0.0);
+            let d = sim_seconds("sleep", &d)?.max(0.0);
             c.sleep_until(c.vt + d)
         })
     }
     engine.register_fn("sleep", |d: f64| sleep(Dynamic::from(d)));
     engine.register_fn("sleep", |d: i64| sleep(Dynamic::from(d)));
+    engine.register_fn("sleep", |d: TimeDelta| sleep(Dynamic::from(d)));
     engine.register_fn("wait_until", |t: Dynamic| {
         with(|c| {
             let target = match t.clone().into_string() {
@@ -75,7 +85,7 @@ pub(super) fn register(engine: &mut Engine) {
     });
     engine.register_fn("wall_in", |d: Dynamic| {
         with(|c| {
-            let d = duration("wall_in", &d, 1.0)?;
+            let d = sim_seconds("wall_in", &d)?;
             Ok(stamp(c.kind().clock.wall(c.vt + d)))
         })
     });

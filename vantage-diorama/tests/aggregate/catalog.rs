@@ -1,5 +1,6 @@
 //! `AggregationCatalog`: building an aggregation from its configured name.
 
+use chrono::TimeDelta;
 use ciborium::Value as CborValue;
 use vantage_core::Result;
 use vantage_dataset::traits::ReadableValueSet;
@@ -7,6 +8,7 @@ use vantage_diorama::aggregate::{
     Aggregation, AggregationCatalog, AggregationSpec, Conditions, Count, Reads, Rows,
     ScalarAggregation, Sum, Where,
 };
+use vantage_types::temporal::duration;
 use vantage_vista::VistaMetadata;
 
 use crate::support::aggregate::{as_i64, int, master, record, settle, source, text};
@@ -292,6 +294,44 @@ async fn a_catalog_group_by_mounts_as_a_derived_dio() -> Result<()> {
     let rows = derived.cached().list_values().await?;
     assert_eq!(rows.get("open").and_then(|r| r.get("n")), Some(&int(4)));
     assert!(rows.get("done").is_none(), "the emptied group is gone");
+    Ok(())
+}
+
+/// What a consumer of the grouped set goes by to show, sort and filter the total.
+#[tokio::test]
+async fn a_grouped_total_of_durations_is_declared_a_duration() -> Result<()> {
+    let shell = master(&[("status", "String"), ("amount", "i64"), ("len", "duration")]);
+    let hour = duration(&TimeDelta::hours(1));
+    let row = record(&[
+        ("status", text("open")),
+        ("amount", int(3)),
+        ("len", hour.clone()),
+    ]);
+    shell.set_record("a", row);
+    let src = source(shell).await;
+    let catalog = AggregationCatalog::with_builtins();
+    let long = Conditions::new().eq("len", "60m");
+    for (op, spec, declared) in [
+        ("sum", on("len"), "duration"),
+        ("avg", on("len"), "duration"),
+        ("min", on("len"), "duration"),
+        (
+            "max",
+            AggregationSpec::new(Some("len".into()), long),
+            "duration",
+        ),
+        ("distinct", on("len"), "f64"),
+        ("count", bare(), "f64"),
+        ("sum", on("amount"), "f64"),
+    ] {
+        let grouped = catalog.group_by("status", op, "total", spec)?;
+        let vista = src.aggregate(grouped).await?.master().clone();
+        let column = vista.column("total").expect("the total's column");
+        assert_eq!(column.original_type.as_deref(), Some(declared), "{op}");
+        if declared == "duration" {
+            assert_eq!(vista.list_values().await?["open"]["total"], hour, "{op}");
+        }
+    }
     Ok(())
 }
 

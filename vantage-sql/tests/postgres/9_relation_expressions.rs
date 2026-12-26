@@ -7,7 +7,7 @@ use vantage_expressions::Expression;
 use vantage_sql::postgres::operation::PostgresOperation;
 use vantage_sql::postgres::{AnyPostgresType, PostgresDB, pg_ident};
 use vantage_sql::postgres_expr;
-use vantage_table::table::Table;
+use vantage_table::table::{RollupOp, Table};
 use vantage_types::EmptyEntity;
 
 async fn connect() -> PostgresDB {
@@ -38,6 +38,49 @@ fn link_id() -> Expression<AnyPostgresType> {
 
 expression_ids_tests!(PostgresDB, AnyPostgresType);
 relation_aggregates_tests!(PostgresDB, AnyPostgresType);
+durations_tests!(
+    PostgresDB,
+    "INTERVAL",
+    "postgres",
+    vantage_sql::postgres::vista::register_rule_conditions
+);
+
+/// `max` over text is text, whatever the column declares.
+#[tokio::test]
+async fn a_total_that_is_no_duration_names_its_column() {
+    use vantage_dataset::prelude::*;
+
+    let db = durations::setup("text").await;
+    let runs = Table::<PostgresDB, EmptyEntity>::new("dur_run_text", db)
+        .with_id_column("id")
+        .with_column_of::<chrono::TimeDelta>("batch_id");
+    let err = runs.get_max(&runs.columns()["batch_id"].clone()).await;
+    let err = err.unwrap_err().to_string();
+    assert!(err.contains("`batch_id`"), "{err}");
+
+    // A roll-up nobody declares has no type to check the total by.
+    let db = runs.data_source().clone();
+    for sql in [
+        "DROP TABLE IF EXISTS dur_seconds",
+        "CREATE TABLE dur_seconds (id TEXT PRIMARY KEY, batch_id TEXT, len BIGINT)",
+        "INSERT INTO dur_seconds VALUES ('a', 'full', 46030)",
+    ] {
+        sqlx::query(sql).execute(db.pool()).await.unwrap();
+    }
+    let batches = Table::<PostgresDB, EmptyEntity>::new("dur_batch_text", db)
+        .with_id_column("id")
+        .with_many("runs", "batch_id", |db| {
+            Table::<PostgresDB, EmptyEntity>::new("dur_seconds", db)
+                .with_id_column("id")
+                .with_column_of::<String>("batch_id")
+                .with_column_of::<chrono::TimeDelta>("len")
+        })
+        .with_rollup("sum", "runs", RollupOp::Sum, Some("len"), None)
+        .unwrap();
+    let err = batches.list_values().await.unwrap_err().to_string();
+    assert!(err.contains("cannot cast type bigint to interval"), "{err}");
+}
+
 relation_rules_or_tests!(
     PostgresDB,
     AnyPostgresType,

@@ -69,7 +69,7 @@ Each database handles Rust types differently depending on the column type. See t
 [Type Conversions](./sql/type-conversions.md) reference for detailed round-trip tables covering:
 
 - **Chrono types** — `NaiveDate`, `NaiveTime`, `NaiveDateTime`, `DateTime<Utc>`,
-  `DateTime<FixedOffset>`
+  `DateTime<FixedOffset>`, `TimeDelta`
 - **Numeric types** — `Decimal`, `i64`, `f64`
 - Exact vs lossy vs truncated behaviour per column type
 - Cross-type coercion rules and error cases

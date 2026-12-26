@@ -23,6 +23,7 @@ use vantage_vista::{
 
 use crate::cmd::Cmd;
 use crate::condition::CmdCondition;
+use crate::durations;
 use crate::vista::factory::CmdVistaFactory;
 
 #[derive(Clone)]
@@ -47,21 +48,23 @@ impl CmdTableShell {
 
     /// Everything that decides the argv: the locked program, the script, and
     /// the values seeded into its scope.
-    fn preview_scope(&self) -> serde_json::Value {
+    fn preview_scope(&self) -> Result<serde_json::Value> {
         let script_name = self.table.table_name();
         let source = self.table.data_source();
-        let conditions: Vec<serde_json::Value> = self
+        let durations: Vec<&str> = self.table.duration_columns().collect();
+        let conditions = self
             .table
             .conditions()
             .map(|c| {
-                serde_json::json!({
+                let c = durations::condition(c.clone(), &durations)?;
+                Ok(serde_json::json!({
                     "field": c.field(),
                     "op": c.op(),
                     "value": c.json_value(),
-                })
+                }))
             })
-            .collect();
-        serde_json::json!({
+            .collect::<Result<Vec<_>>>()?;
+        Ok(serde_json::json!({
             "command": source.command(),
             "script_name": script_name,
             "script": source
@@ -72,7 +75,7 @@ impl CmdTableShell {
                 "columns": self.table.columns().keys().collect::<Vec<_>>(),
                 "conditions": conditions,
             },
-        })
+        }))
     }
 }
 
@@ -95,7 +98,10 @@ impl TableShell for CmdTableShell {
     /// query is what decides it instead: the command, the script, and the
     /// scope it is evaluated with, every condition included.
     fn preview(&self) -> Preview {
-        Preview::new().with_query(self.preview_scope().to_string())
+        match self.preview_scope() {
+            Ok(scope) => Preview::new().with_query(scope.to_string()),
+            Err(e) => Preview::new().with_note(format!("the script can't be run: {e}")),
+        }
     }
 
     async fn list(&self) -> Result<IndexMap<String, Record<CborValue>>> {

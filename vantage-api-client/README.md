@@ -114,7 +114,7 @@ let launches = vista.list_values().await?;
 
 The same shape exists for REST (`RestApiVistaSpec`) with an `api:` block carrying URL templates and a built-in registry. `RestApiVistaFactory::register_yaml(&str)` accumulates specs and resolves cross-model references through the registry — declare `users.yaml`, `albums.yaml`, `photos.yaml` and traversing `users id=1 :albums :photos` works without writing any Rust.
 
-GraphQL specs take `references:` too: `GraphqlApiVistaFactory::register_yaml` collects specs for traversal, or `with_resolver` supplies them from elsewhere. GraphQL column types map to typed Vantage columns: `int`, `bigint`, `float`, `bool`, `string`, `datetime`, `date`, `time`, `uuid`, `json`. Unknown types fail loudly at build time. With the `rhai` feature, `lazy:` columns in a spec are computed by the Vista from each returned record. Every key of the `api:` and `graphql:` blocks is listed in the Vantage book's "HTTP APIs: REST & GraphQL" chapter.
+GraphQL specs take `references:` too: `GraphqlApiVistaFactory::register_yaml` collects specs for traversal, or `with_resolver` supplies them from elsewhere. GraphQL column types map to typed Vantage columns: `int`, `bigint`, `float`, `bool`, `string`, `datetime`, `date`, `time`, `duration`, `uuid`, `json`. Unknown types fail loudly at build time. With the `rhai` feature, `lazy:` columns in a spec are computed by the Vista from each returned record. Every key of the `api:` and `graphql:` blocks is listed in the Vantage book's "HTTP APIs: REST & GraphQL" chapter.
 
 ## Mixing Backends
 

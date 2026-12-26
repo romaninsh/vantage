@@ -1,6 +1,6 @@
 [package]
 name = "vantage-object-store"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["Romans Malinovskis <me@nearly.guru>"]
@@ -13,7 +13,7 @@ repository = "https://github.com/romaninsh/vantage"
 vantage-core = { version = "1.5.0", path = "../vantage-core" }
 vantage-api-pool = { version = "1.4.1", path = "../vantage-api-pool" }
 # The SigV4 signer (header, unsigned-payload and presigned forms).
-vantage-aws = { version = "0.12.0", path = "../vantage-aws" }
+vantage-aws = { version = "0.13.0", path = "../vantage-aws" }
 vantage-vista = { version = "3.5.1", path = "../vantage-vista" }
 vantage-types = { version = "1.3.0", path = "../vantage-types" }
 

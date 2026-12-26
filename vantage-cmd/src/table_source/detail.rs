@@ -89,8 +89,9 @@ impl Cmd {
         .await
         .map_err(|e| error!("command task failed to join", detail = e.to_string()))??;
 
+        let durations: Vec<&str> = table.duration_columns().collect();
         Ok(detail_row(
-            rows_to_records(rows, id_field.as_deref()),
+            rows_to_records(rows, id_field.as_deref(), &durations)?,
             id_field.as_deref(),
             id,
         ))

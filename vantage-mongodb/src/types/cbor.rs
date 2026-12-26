@@ -5,9 +5,16 @@
 //! `Symbol`) collapse to a string representation; `Timestamp` becomes a CBOR
 //! map with `t`/`i` fields. `DbPointer` and unknown rare BSON variants surface
 //! as `Null`. CBOR `Tag` is unwrapped on the way back (the tag is dropped).
+//! BSON has no duration, so one becomes `{ "$duration": "PT2H45M" }`, which
+//! the table source refuses to write or to compare with. An unreadable one is
+//! `PT0S` there, to be refused as well.
 
-use bson::Bson;
+use bson::{Bson, Document};
 use ciborium::Value as CborValue;
+use vantage_core::{Result, VantageError, error};
+use vantage_types::{Record, temporal};
+
+use super::AnyMongoType;
 
 /// Convert a BSON value to its CBOR equivalent.
 pub fn bson_to_cbor(value: &Bson) -> CborValue {
@@ -86,7 +93,69 @@ pub fn cbor_to_bson(value: &CborValue) -> Bson {
             }
             Bson::Document(doc)
         }
-        CborValue::Tag(_, inner) => cbor_to_bson(inner),
+        CborValue::Tag(tag, inner) => match temporal::as_duration(value) {
+            Some(length) => bson::bson!({ DURATION: temporal::format_duration_iso(&length) }),
+            None if *tag == temporal::TAG_DURATION => bson::bson!({ DURATION: "PT0S" }),
+            None => cbor_to_bson(inner),
+        },
         _ => Bson::Null,
     }
+}
+
+/// The one key of the document [`cbor_to_bson`] makes of a duration.
+const DURATION: &str = "$duration";
+
+pub(crate) fn no_duration_type(column: &str) -> VantageError {
+    error!(
+        format!(
+            "`{column}`: MongoDB has no duration type; declare the column `int` and store its \
+             whole seconds"
+        ),
+        column = column
+    )
+    .mark_invalid_value()
+}
+
+/// Whether [`cbor_to_bson`] made `doc`; a user's own `$duration` key may hold
+/// anything else.
+fn is_duration(doc: &Document) -> bool {
+    doc.len() == 1
+        && doc.get_str(DURATION).is_ok_and(|text| {
+            temporal::parse_duration(text)
+                .is_ok_and(|length| temporal::format_duration_iso(&length) == text)
+        })
+}
+
+/// Refuses a duration anywhere in `value`, which is what `column` is to hold.
+fn refuse_duration(column: &str, value: &Bson) -> Result<()> {
+    match value {
+        Bson::Document(doc) if is_duration(doc) => Err(no_duration_type(column)),
+        Bson::Document(doc) => doc
+            .iter()
+            .try_for_each(|(_, item)| refuse_duration(column, item)),
+        Bson::Array(items) => items
+            .iter()
+            .try_for_each(|item| refuse_duration(column, item)),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses a duration in a record about to be written, hooks included.
+pub(crate) fn refuse_durations(record: &Record<AnyMongoType>) -> Result<()> {
+    record
+        .iter()
+        .try_for_each(|(column, value)| refuse_duration(column, value.value()))
+}
+
+/// Refuses a duration in a filter, naming the field compared with it.
+pub(crate) fn refuse_duration_operands(filter: &Document) -> Result<()> {
+    filter.iter().try_for_each(|(key, value)| match value {
+        Bson::Array(parts) if key.starts_with('$') => {
+            parts.iter().try_for_each(|part| match part {
+                Bson::Document(part) => refuse_duration_operands(part),
+                part => refuse_duration(key, part),
+            })
+        }
+        value => refuse_duration(key, value),
+    })
 }

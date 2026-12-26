@@ -20,6 +20,7 @@ use vantage_vista::{
 };
 
 use crate::aggregate::aggregation::DerivedRows;
+use crate::duration::canonical_condition;
 
 /// The rows an aggregation last produced, shared between the engine (which
 /// replaces them) and every Vista clone (which reads them).
@@ -163,7 +164,9 @@ impl TableShell for AggregateShell {
         if !self.metadata.columns.contains_key(&condition.column) {
             return Err(condition_column_error(&self.metadata, &condition.column));
         }
-        self.query.conditions.push(condition.clone());
+        let declared = self.metadata.columns.get(&condition.column);
+        let condition = canonical_condition(condition, declared)?;
+        self.query.conditions.push(condition);
         Ok(())
     }
 

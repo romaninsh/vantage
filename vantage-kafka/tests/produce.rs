@@ -3,10 +3,13 @@
 
 mod common;
 
+use chrono::TimeDelta;
 use ciborium::Value as CborValue;
 use vantage_dataset::traits::WritableValueSet as _;
-use vantage_kafka::{Kafka, SubscribeOptions};
+use vantage_kafka::{Kafka, KafkaVistaFactory, SubscribeOptions};
 use vantage_types::Record;
+use vantage_types::temporal::duration;
+use vantage_vista::{FilterOp, VistaFactory as _};
 
 fn record(fields: &[(&str, &str)]) -> Record<CborValue> {
     fields
@@ -56,6 +59,33 @@ async fn insert_produces_one_json_message() {
         "the message is the declared columns and nothing else"
     );
     assert_eq!(vantage_kafka::event_key(&delivery.id, &row), "evt-1");
+}
+
+/// A topic lists nothing, so the duration contract can't run. Refused before
+/// anything is sent, so it needs no broker.
+#[tokio::test]
+async fn a_duration_column_takes_only_a_length() {
+    let kafka = Kafka::new(common::URL, "tests").unwrap();
+    let runs = KafkaVistaFactory::new(kafka)
+        .from_yaml(
+            "name: runs\nkafka: { topic: never-sent }\ncolumns:\n  took: { type: duration }\n",
+        )
+        .unwrap();
+    let took = |v: CborValue| Record::from_iter([("took".to_string(), v)]);
+    for (value, shown) in [(CborValue::from(90), "90"), ("soon".into(), "soon")] {
+        let inserted = runs.insert_value("k-1", &took(value.clone())).await;
+        let narrowed = runs.clone().with_condition("took", FilterOp::Eq, value);
+        for err in [inserted.unwrap_err(), narrowed.unwrap_err()] {
+            let err = err.to_string();
+            assert!(err.contains("`took`") && err.contains(shown), "{err}");
+        }
+    }
+    let hour = duration(&TimeDelta::hours(1));
+    for (given, compared) in [("60m", hour), ("", CborValue::Null)] {
+        let narrowed = runs.clone().with_condition("took", FilterOp::Eq, given);
+        let preview = narrowed.unwrap().preview().query.unwrap();
+        assert!(preview.contains(&format!("{compared:?}")), "{preview}");
+    }
 }
 
 /// Refused before anything is sent, so it needs no broker.

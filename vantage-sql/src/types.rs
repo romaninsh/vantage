@@ -10,9 +10,16 @@
 #[cfg(any(feature = "sqlite", feature = "mysql"))]
 use std::borrow::Cow;
 
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+use chrono::TimeDelta;
 use ciborium::Value as CborValue;
 use serde_json::Value as JsonValue;
 use vantage_types::cbor_json::{self, CborDialect};
+use vantage_types::temporal::duration_cell;
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+use vantage_types::temporal::{TAG_DURATION, as_duration};
+
+use crate::declared::{cut, is_duration};
 
 /// Parse a contained relation's host-column value into a CBOR map/array.
 /// A SQL `TEXT` column holding JSON comes back as `CborValue::Text` (parse it);
@@ -139,17 +146,61 @@ pub(crate) fn whole_decimal(text: &str) -> Option<i64> {
     i64::try_from(decimal).ok()
 }
 
+/// The length a `Tag(1002)` value carries; `None` for any other form, text
+/// included.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+pub(crate) fn carried_duration(value: &CborValue) -> Option<TimeDelta> {
+    match value {
+        CborValue::Tag(TAG_DURATION, _) => as_duration(value),
+        _ => None,
+    }
+}
+
+/// `micros` as PostgreSQL and MySQL print a length: `-26:00:00.5`.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+pub(crate) fn clock(micros: i64) -> String {
+    let sign = if micros < 0 { "-" } else { "" };
+    let micros = micros.unsigned_abs();
+    let (seconds, fraction) = (micros / 1_000_000, micros % 1_000_000);
+    let (hours, minutes) = (seconds / 3600, seconds / 60 % 60);
+    let mut text = format!("{sign}{hours:02}:{minutes:02}:{:02}", seconds % 60);
+    if fraction != 0 {
+        text.push_str(format!(".{fraction:06}").trim_end_matches('0'));
+    }
+    text
+}
+
 /// A stored cell of a column declared as the Rust type `declared`: JSON text
 /// in a `json` column reads as the map or array it holds (`""` as no value);
 /// a native `json`/`jsonb` cell is already one. A whole decimal in an `i64`
 /// column reads as an integer: a `SUM` over integers is a `NUMERIC` /
-/// `DECIMAL` on PostgreSQL and MySQL. Any other cell is returned as it is.
-pub(crate) fn read_json_cell(
+/// `DECIMAL` on PostgreSQL and MySQL. A duration column reads as one or
+/// fails, a text column's or a JSON field's text included. Any other cell is
+/// returned as it is.
+pub(crate) fn read_cell(
     table: &str,
     column: &str,
     declared: &str,
     value: CborValue,
 ) -> vantage_core::Result<CborValue> {
+    if is_duration(declared) {
+        if let CborValue::Text(text) = &value {
+            return Err(vantage_core::error!(
+                format!(
+                    "`{column}` of `{table}` is declared `duration` but holds the text `{}`, \
+                     which doesn't sort or add up by length",
+                    cut(text)
+                ),
+                table = table,
+                column = column,
+                expected = "duration"
+            ));
+        }
+        return duration_cell(column, &value).map_err(|mut e| {
+            e.context.insert("table".into(), table.to_string());
+            e
+        });
+    }
     if declared == std::any::type_name::<i64>() {
         let whole = match &value {
             CborValue::Tag(10, inner) => match inner.as_ref() {

@@ -3,16 +3,17 @@
 //! shell's query as it was.
 
 use ciborium::Value as CborValue;
-use vantage_core::{Result, error};
+use vantage_core::{Result, VantageError, error};
 use vantage_table::column::core::Column;
 use vantage_table::sorting::{OrderBy, SortDirection as TableSortDirection};
 use vantage_table::traits::table_source::TableSource as _;
+use vantage_types::temporal::{as_duration, duration_cell, format_duration_iso};
 use vantage_vista::{
     Capability, Condition, FilterOp, SortDirection, condition_column_error, operand_text,
     unsupported,
 };
 
-use crate::graphql::impls::get_by_id::{id_for_column, is_integer_column};
+use crate::graphql::impls::get_by_id::{id_for_column, is_duration_column, is_integer_column};
 use crate::graphql::impls::search::contains_pattern;
 use crate::graphql::operation::GraphqlOperation;
 use crate::graphql::types::AnyGraphqlType;
@@ -74,9 +75,15 @@ impl GraphqlApiTableShell {
     /// `value` as the scalar the server compares `field` with. Text on an
     /// integer-typed column is sent as an integer: rows and scripts carry
     /// ids as text, and the server rejects `_eq: "5"` against an `Int`.
+    /// A length goes to a duration column as ISO 8601.
     fn operand(&self, field: &str, value: &CborValue) -> Result<AnyGraphqlType> {
         let column = self.table.columns().get(field);
         match value {
+            value if is_duration_column(column) => {
+                let cell = duration_cell(field, value).map_err(VantageError::mark_invalid_value)?;
+                let iso = as_duration(&cell).map(|d| format_duration_iso(&d));
+                Ok(AnyGraphqlType::untyped(iso.into()))
+            }
             CborValue::Text(text) if is_integer_column(column) => {
                 Ok(AnyGraphqlType::untyped(id_for_column(column, text, field)?))
             }

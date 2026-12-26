@@ -9,6 +9,7 @@
 //! [`crate::models::CmdModelFactory`], so a traversal builds its target
 //! through the table's own relation — no bespoke resolver.
 
+use chrono::TimeDelta;
 use ciborium::Value as CborValue;
 use vantage_core::{Result, error};
 use vantage_table::column::core::Column as TableColumn;
@@ -135,6 +136,7 @@ fn column_for_type(name: &str, ty: &str) -> Result<TableColumn<CborValue>> {
         "string" | "text" | "str" | "date" | "time" | "timestamp" | "bytes" => {
             TableColumn::from_column(TableColumn::<String>::new(name))
         }
+        "duration" => TableColumn::from_column(TableColumn::<TimeDelta>::new(name)),
         "json" => TableColumn::from_column(TableColumn::<serde_json::Value>::new(name)),
         other => {
             return Err(error!(

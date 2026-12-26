@@ -5,7 +5,7 @@
 use async_trait::async_trait;
 use ciborium::Value as CborValue;
 use indexmap::IndexMap;
-use vantage_core::{Result, error};
+use vantage_core::{Result, VantageError, error};
 use vantage_dataset::Inserted;
 use vantage_types::Record;
 use vantage_vista::{
@@ -15,6 +15,7 @@ use vantage_vista::{
 
 use crate::consume::SubscribeOptions;
 use crate::source::Topic;
+use crate::vista::durations;
 
 type Rec = Record<CborValue>;
 
@@ -104,7 +105,8 @@ impl TableShell for KafkaShell {
         if !self.metadata.columns.contains_key(root) {
             return Err(condition_column_error(&self.metadata, &condition.column));
         }
-        self.conditions.push(condition.clone());
+        self.conditions
+            .push(durations::condition(&self.metadata, condition)?);
         Ok(())
     }
 
@@ -115,8 +117,9 @@ impl TableShell for KafkaShell {
         id: Option<&str>,
         record: &Rec,
     ) -> Result<(String, Inserted<CborValue>)> {
-        let message_id = self.topic.produce(id, record).await?;
-        let mut stored = record.clone();
+        let mut stored = durations::row(&durations::columns(&self.metadata), record.clone())
+            .map_err(VantageError::mark_invalid_value)?;
+        let message_id = self.topic.produce(id, &stored).await?;
         let mut parts = message_id.rsplitn(3, '/');
         let (offset, partition) = (parts.next(), parts.next());
         if let (Some(partition), Some(offset)) = (partition, offset) {
@@ -139,6 +142,7 @@ impl TableShell for KafkaShell {
             .subscribe(WATCH_CONSUMER, SubscribeOptions::default())
             .await?;
         let (conditions, metadata) = (self.conditions.clone(), self.metadata.clone());
+        let durations = durations::columns(&metadata);
         let (tx, rx) = tokio::sync::mpsc::channel(16);
         tokio::spawn(async move {
             // A dropped stream ends the tail before another message is
@@ -153,14 +157,16 @@ impl TableShell for KafkaShell {
                     Err(e) => Err(e),
                     Ok(delivery) => {
                         delivery.ack.ack();
-                        match delivery.row {
+                        let Ok(row) = delivery.row else { continue };
+                        match durations::row(&durations, row) {
                             Ok(row) if conditions.iter().all(|c| c.matches(&row, &metadata)) => {
                                 Ok(VistaChange::Inserted {
                                     id: delivery.id,
                                     value: row,
                                 })
                             }
-                            _ => continue,
+                            Ok(_) => continue,
+                            Err(e) => Err(e),
                         }
                     }
                 };

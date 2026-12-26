@@ -22,11 +22,12 @@ use vantage_table::traits::column_like::ColumnLike;
 use vantage_types::{Entity, Record};
 use vantage_vista::Transaction;
 
-use crate::eval::{Query, matches_all};
+use crate::duration::Lengths;
+use crate::eval::Query;
 use crate::store::{MemoryStore, MemoryTableHandle, Row, TableDef};
 use crate::tx::MemoryTx;
 use crate::types::AnyMemoryType;
-use convert::{from_cbor_record, table_query, to_cbor_record};
+use convert::{duration_columns, from_cbor_record, table_query, to_cbor_record};
 
 /// A `TableSource` over a shared [`MemoryStore`]. Clones share the store.
 #[derive(Clone, Default)]
@@ -168,9 +169,11 @@ impl MemoryDB {
     pub(crate) async fn in_set<E: Entity<AnyMemoryType>>(
         &self,
         table: &Table<Self, E>,
-        row: &Record<CborValue>,
+        row: &Row,
     ) -> Result<bool> {
-        matches_all(&table_query(self, table).await?, row)
+        let q = table_query(self, table).await?;
+        let row = Lengths::new(&q, &duration_columns(table)).matching(row)?;
+        Ok(row.is_some())
     }
 
     pub(crate) fn outside(table: &str, id: &str) -> VantageError {
@@ -230,7 +233,7 @@ impl MemoryDB {
     ) -> Result<Option<Row>> {
         let q = table_query(self, table).await?;
         let row = self.filled_row(table, &q, id, row).await?;
-        Ok(matches_all(&q, &row)?.then_some(row))
+        Lengths::new(&q, &duration_columns(table)).matching(&row)
     }
 
     /// Stored row `id` as a read returns it.
@@ -240,8 +243,10 @@ impl MemoryDB {
         id: &str,
         stored: Row,
     ) -> Result<Record<AnyMemoryType>> {
-        let row = self.filled_row(table, &Query::new(), id, stored).await?;
-        Ok(from_cbor_record(&row))
+        let q = Query::new();
+        let row = self.filled_row(table, &q, id, stored).await?;
+        let read = Lengths::new(&q, &duration_columns(table)).matching(&row)?;
+        Ok(from_cbor_record(&read.unwrap_or(row)))
     }
 
     /// The row already stored under `id`, roll-ups filled, when it is in the

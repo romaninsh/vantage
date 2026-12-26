@@ -3,6 +3,7 @@
 use vantage_expressions::{Expression, Expressive, expr_any};
 
 use super::Prepared;
+use crate::mysql::duration::stored;
 use crate::mysql::types::AnyMysqlType;
 use crate::primitives::identifier::ident;
 
@@ -31,7 +32,7 @@ pub(super) fn insert(table: &str, rows: &[Prepared]) -> Expression<AnyMysqlType>
                 .iter()
                 .map(|c| match item.row.get(*c) {
                     Some(value) => {
-                        let value = value.clone();
+                        let value = stored(value);
                         expr_any!("{}", value)
                     }
                     None => Expression::new("DEFAULT", vec![]),

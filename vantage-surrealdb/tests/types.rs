@@ -174,6 +174,28 @@ async fn test_duration_variant_and_json() {
     );
     let json: serde_json::Value = result.into();
     assert_eq!(json, serde_json::Value::String("PT1H30M".to_string()));
+
+    // The other forms: the carrier, and SurrealDB's text, the only one that
+    // may count years.
+    let length = chrono::TimeDelta::milliseconds(1500);
+    let carrier = AnySurrealType::from(vantage_types::temporal::duration(&length));
+    let year = AnySurrealType::from(CborValue::Tag(13, Box::new(CborValue::Text("1y".into()))));
+    for (value, millis, shown, json) in [
+        (carrier, 1500, "1s500ms", "PT1.5S"),
+        (year, 365 * 86_400_000, "365d", "PT8760H"),
+        (AnySurrealType::new(length), 1500, "1s500ms", "PT1.5S"),
+    ] {
+        assert_eq!(value.to_string(), shown);
+        assert_eq!(
+            value.try_get::<std::time::Duration>(),
+            Some(std::time::Duration::from_millis(millis))
+        );
+        assert_eq!(serde_json::Value::from(value), json);
+    }
+    assert_eq!(
+        chrono::TimeDelta::coerce_cbor(CborValue::Text("1y".into())),
+        None
+    );
 }
 
 /// Tagged SurrealDB values convert to JSON in the text SurrealDB's own JSON

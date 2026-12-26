@@ -13,11 +13,12 @@ use vantage_vista::SortDirection;
 
 use crate::MemoryDB;
 use crate::store::Row;
-use condition::search_matches;
+use condition::{all_match, search_matches};
 
 pub use condition::{MemoryCondition, RelatedRead};
 pub use order::sort_rows;
-pub(crate) use reads::reads_columns;
+pub(crate) use order::sort_rows_as;
+pub(crate) use reads::{compares_column, reads_columns};
 
 #[derive(Clone, Default)]
 pub struct Query {
@@ -76,12 +77,7 @@ pub(crate) fn window_rows(mut rows: Vec<(String, Row)>, q: &Query) -> Vec<(Strin
 
 /// Whether a row passes every condition and the search.
 pub fn matches_all(q: &Query, record: &Record<CborValue>) -> Result<bool> {
-    for c in &q.conditions {
-        if !c.matches(record)? {
-            return Ok(false);
-        }
-    }
-    Ok(q.search
-        .as_deref()
-        .is_none_or(|text| search_matches(record, text, &q.search_columns)))
+    let search = q.search.as_deref();
+    Ok(all_match(&q.conditions, record)?
+        && search.is_none_or(|text| search_matches(record, text, &q.search_columns)))
 }

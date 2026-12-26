@@ -6,6 +6,7 @@
 //! filters locally.
 
 use serde::{Deserialize, Serialize};
+use vantage_types::temporal::{TAG_DURATION, as_duration, format_duration};
 
 /// A comparison operator. The scalar operators mirror the query-builder
 /// vocabulary the SQL and SurrealDB expression layers already expose
@@ -59,7 +60,8 @@ pub enum FilterOp {
 /// query and the same pattern evaluated locally read the operand alike.
 ///
 /// Scalars spell themselves; a record id reads as `table:key` rather than its
-/// debug form, which is what a user typing `~client:bristol` means.
+/// debug form, which is what a user typing `~client:bristol` means, and a
+/// duration as `2h45m`.
 pub fn operand_text(value: &ciborium::Value) -> String {
     use ciborium::Value;
     match value {
@@ -73,6 +75,9 @@ pub fn operand_text(value: &ciborium::Value) -> String {
             }
             other => operand_text(other),
         },
+        Value::Tag(TAG_DURATION, inner) => {
+            as_duration(value).map_or_else(|| operand_text(inner), |d| format_duration(&d))
+        }
         Value::Tag(_, inner) => operand_text(inner),
         other => format!("{other:?}"),
     }

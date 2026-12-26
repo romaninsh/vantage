@@ -228,10 +228,12 @@ fn cbor_value_eq_compares_representations() {
 #[cfg(feature = "serde")]
 mod serde_entities {
     use super::*;
+    use chrono::TimeDelta;
     use ciborium::Value as CborValue;
     use serde::{Deserialize, Serialize};
     use serde_json::{Value as JsonValue, json};
     use vantage_types::Entity;
+    use vantage_types::temporal::{as_duration, duration, duration_cell};
 
     #[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
     struct User {
@@ -305,6 +307,68 @@ mod serde_entities {
         assert_eq!(record["name"], CborValue::Text("Eve".into()));
         assert_eq!(record["age"], CborValue::Integer(28.into()));
         assert_eq!(User::from_record(record).unwrap(), user);
+    }
+
+    #[test]
+    fn a_struct_takes_durations_from_a_cbor_record_and_gives_them_back() {
+        #[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
+        struct Shift {
+            len: TimeDelta,
+            rest: Option<TimeDelta>,
+            late: Option<TimeDelta>,
+            breaks: Vec<TimeDelta>,
+            day: String,
+            raw: CborValue,
+        }
+        let half_under = TimeDelta::new(-3, 500_000_000).unwrap();
+        let hour = TimeDelta::hours(1);
+        let tagged = |tag, inner| CborValue::Tag(tag, Box::new(inner));
+        let record: Record<CborValue> = [
+            ("len", duration(&half_under)),
+            (
+                "rest",
+                tagged(14, CborValue::Array(vec![CborValue::Integer(3600.into())])),
+            ),
+            ("late", CborValue::Null),
+            // SurrealDB's tag for a set.
+            (
+                "breaks",
+                tagged(56, CborValue::Array(vec![duration(&hour)])),
+            ),
+            ("day", tagged(1004, CborValue::Text("2026-12-26".into()))),
+            ("raw", duration(&half_under)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+
+        let shift = Shift::from_record(record).unwrap();
+
+        assert_eq!(shift.len, half_under);
+        assert_eq!(shift.rest, Some(hour));
+        assert_eq!(shift.late, None);
+        assert_eq!(shift.breaks, [hour]);
+        assert_eq!(shift.day, "2026-12-26");
+        assert_eq!(as_duration(&shift.raw), Some(half_under));
+
+        let written: Record<CborValue> = shift.try_into_record().unwrap();
+        for (column, length) in [
+            ("len", duration(&half_under)),
+            ("rest", duration(&hour)),
+            ("late", CborValue::Null),
+        ] {
+            assert_eq!(duration_cell(column, &written[column]).unwrap(), length);
+        }
+        assert_eq!(written["raw"], duration(&half_under));
+
+        #[derive(Serialize)]
+        struct Limits {
+            timeout: std::time::Duration,
+        }
+        let timeout = std::time::Duration::from_secs(3600);
+        let written: Record<CborValue> = Limits { timeout }.try_into_record().unwrap();
+        let cell = duration_cell("timeout", &written["timeout"]).unwrap();
+        assert_eq!(cell, duration(&hour));
     }
 
     #[test]

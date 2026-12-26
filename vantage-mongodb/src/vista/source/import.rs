@@ -33,6 +33,7 @@ use vantage_core::{Result, VantageError, error};
 use vantage_types::Record;
 
 use super::MongoTableShell;
+use super::coerce::refuse_durations;
 use crate::id::MongoId;
 use crate::mongodb::driver_error::driver_error;
 use crate::mongodb::tx::MongoTx;
@@ -108,11 +109,13 @@ async fn prepare(
 ) -> Result<Vec<Prepared>> {
     let mut prepared = Vec::with_capacity(records.len());
     for (id, record) in records {
+        refuse_durations(record)?;
         let id = shell.parse_id(id);
         let record = shell
             .table
             .prepare_insert_as(&id, &shell.flatten_for_write(record, None)?)
             .await?;
+        crate::types::cbor::refuse_durations(&record)?;
         let mut doc = doc! { "_id": id.to_bson() };
         for (key, value) in &record {
             doc.insert(key, value.value().clone());

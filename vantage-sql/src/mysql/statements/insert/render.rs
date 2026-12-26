@@ -1,5 +1,6 @@
 use vantage_expressions::{Expression, Expressive, ExpressiveEnum, expr_any};
 
+use crate::mysql::duration::stored;
 use crate::mysql::types::AnyMysqlType;
 use crate::primitives::identifier::ident;
 
@@ -23,7 +24,7 @@ impl Expressive<AnyMysqlType> for MysqlInsert {
         let values: Vec<Expr> = self
             .fields
             .values()
-            .map(|v| Expression::new("{}", vec![ExpressiveEnum::Scalar(v.clone())]))
+            .map(|v| Expression::new("{}", vec![ExpressiveEnum::Scalar(stored(v))]))
             .collect();
         let vals = Expression::from_vec(values, ", ");
 

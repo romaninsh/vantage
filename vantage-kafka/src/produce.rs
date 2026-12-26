@@ -6,6 +6,7 @@ use ciborium::Value as CborValue;
 use kafkit_client::RecordHeader;
 use serde_json::{Map, Value as Json};
 use vantage_core::{Result, error};
+use vantage_types::temporal::{as_duration, format_duration_iso};
 use vantage_types::{PlainDialect, Record, cbor_to_json, cbor_to_string};
 
 pub(crate) struct Message {
@@ -41,7 +42,7 @@ impl Message {
                 "key" => {
                     message.key = match value {
                         CborValue::Null => None,
-                        other => Some(cbor_to_string(&PlainDialect, other)),
+                        other => Some(text(other)),
                     }
                 }
                 "headers" => message.headers = headers(value).map_err(refuse)?,
@@ -68,6 +69,15 @@ impl Message {
     }
 }
 
+/// `value` as a key or header holds it. `cbor_to_string` would put a
+/// duration's text in quotes.
+fn text(value: &CborValue) -> String {
+    match (value, as_duration(value)) {
+        (CborValue::Tag(..), Some(length)) => format_duration_iso(&length),
+        _ => cbor_to_string(&PlainDialect, value),
+    }
+}
+
 /// `headers` as a map of text (or null) values.
 fn headers(value: &CborValue) -> std::result::Result<Vec<RecordHeader>, String> {
     let CborValue::Map(entries) = value else {
@@ -87,11 +97,33 @@ fn headers(value: &CborValue) -> std::result::Result<Vec<RecordHeader>, String> 
                 CborValue::Bytes(bytes) => {
                     RecordHeader::new(name.clone(), Bytes::from(bytes.clone()))
                 }
-                other => RecordHeader::new(
-                    name.clone(),
-                    Bytes::from(cbor_to_string(&PlainDialect, other)),
-                ),
+                other => RecordHeader::new(name.clone(), Bytes::from(text(other))),
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeDelta;
+    use vantage_types::temporal::duration;
+
+    use super::*;
+
+    /// ISO 8601 everywhere, and bare text where the message takes text.
+    #[test]
+    fn a_duration_is_sent_as_iso() {
+        let length = duration(&TimeDelta::minutes(165));
+        let headers = CborValue::Map(vec![("took".into(), length.clone())]);
+        let record = Record::from_iter([
+            ("took".to_string(), length.clone()),
+            ("key".to_string(), length),
+            ("headers".to_string(), headers),
+        ]);
+        let columns = ["took".to_string()];
+        let message = Message::from_record("runs", &columns, None, &record).unwrap();
+        assert_eq!(message.value, serde_json::json!({ "took": "PT2H45M" }));
+        assert_eq!(message.key.as_deref(), Some("PT2H45M"));
+        assert_eq!(message.headers[0].value.as_deref(), Some(&b"PT2H45M"[..]));
+    }
 }

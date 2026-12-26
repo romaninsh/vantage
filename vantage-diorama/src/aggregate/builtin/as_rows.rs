@@ -10,6 +10,7 @@
 
 use ciborium::Value as CborValue;
 use vantage_types::Record;
+use vantage_types::temporal::TAG_DURATION;
 use vantage_vista::{Column, ColumnFlag, VistaMetadata};
 
 use crate::aggregate::aggregation::{Aggregation, DerivedRows, Reads, Rows};
@@ -60,6 +61,7 @@ fn column_type(value: &CborValue) -> &'static str {
         CborValue::Integer(_) => "i64",
         CborValue::Float(_) => "f64",
         CborValue::Bool(_) => "bool",
+        CborValue::Tag(TAG_DURATION, _) => "duration",
         _ => "String",
     }
 }

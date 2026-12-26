@@ -1,3 +1,5 @@
+use std::any::type_name;
+
 use crate::mysql::operation::MysqlOperation;
 use async_trait::async_trait;
 use ciborium::Value as CborValue;
@@ -15,12 +17,14 @@ use vantage_table::sorting::SortDirection;
 use vantage_table::table::{Aggregate, Table};
 use vantage_table::traits::column_like::ColumnLike as _;
 use vantage_table::traits::table_source::TableSource;
+use vantage_types::temporal::as_duration;
 use vantage_types::{Entity, Record};
 use vantage_vista::Transaction;
 
 use crate::condition::null_safe;
-use crate::declared::{sql_coerce_fn, sql_declared_types};
+use crate::declared::{is_duration, sql_coerce_fn, sql_declared_types, without_option};
 use crate::mysql::MysqlDB;
+use crate::mysql::duration::{self, Unit};
 use crate::mysql::statements::MysqlSelect;
 use crate::mysql::types::{AnyMysqlType, MysqlType};
 use crate::primitives::identifier::ident;
@@ -32,7 +36,58 @@ use crate::table_writes::{
     settle_failed_derived_insert, settle_failed_insert, unless_unchecked,
 };
 
-sql_declared_types!(sql_coerce_fn!(MysqlDB, MysqlType, AnyMysqlType));
+sql_declared_types!(sql_coerce_fn!(
+    MysqlDB,
+    MysqlType,
+    AnyMysqlType,
+    chrono::TimeDelta as "the range of MySQL's `TIME`, ±838:59:59"
+));
+
+/// `op` over `column` of the table's rows; of durations, as one (see
+/// [`crate::mysql::duration`]).
+async fn table_total<E: Entity<AnyMysqlType>>(
+    db: &MysqlDB,
+    table: &Table<MysqlDB, E>,
+    op: &str,
+    column: &Column<AnyMysqlType>,
+) -> Result<AnyMysqlType> {
+    let value = table.try_column_expr_of(column)?;
+    let declared = without_option(column.get_type());
+    if !is_duration(declared) {
+        return db.aggregate(&table.select_empty(), op, value).await;
+    }
+    let total = db
+        .aggregate(&table.select_empty(), op, duration::length(value))
+        .await?;
+    crate::types::read_cell(
+        table.table_name(),
+        column.name(),
+        declared,
+        total.into_value(),
+    )
+    .map(AnyMysqlType::untyped)
+}
+
+/// The unit of expression column `column`. One made from a duration in a way the
+/// driver can't follow is refused, unless the column declares what it is.
+fn expression_unit<E: Entity<AnyMysqlType>>(
+    table: &Table<MysqlDB, E>,
+    column: &str,
+) -> Result<Unit> {
+    let Some(expr) = table.try_expression_column(column)? else {
+        return Ok(Unit::Plain);
+    };
+    let unit = duration::unit(&expr);
+    let declared = table.columns().get(column).map(|c| c.get_type());
+    let says_nothing = declared.is_none_or(|ty| {
+        let ty = without_option(ty);
+        is_duration(ty) || ty == type_name::<String>() || ty == type_name::<AnyMysqlType>()
+    });
+    if unit == Unit::Unknown && says_nothing {
+        return Err(duration::unknown(table.table_name(), column));
+    }
+    Ok(unit)
+}
 
 /// Render a select for a read that returns rows: `FOR UPDATE` after the limit
 /// when the table is locked.
@@ -86,7 +141,8 @@ fn update_in_set<E: Entity<AnyMysqlType>>(
 }
 
 /// The rows of a read, keyed by id. A `json` column's JSON text reads as the
-/// map or array it holds.
+/// map or array it holds, and a total of durations as one, whether or not its
+/// column declares a type.
 pub(super) fn parse_rows<E: Entity<AnyMysqlType>>(
     table: &Table<MysqlDB, E>,
     result: AnyMysqlType,
@@ -103,6 +159,8 @@ pub(super) fn parse_rows<E: Entity<AnyMysqlType>>(
     };
 
     let mut records = IndexMap::new();
+    let mut units: IndexMap<String, Unit> = IndexMap::new();
+    let durations: Vec<&str> = table.duration_columns().collect();
     for item in arr {
         let map = match item {
             CborValue::Map(map) => map,
@@ -132,8 +190,18 @@ pub(super) fn parse_rows<E: Entity<AnyMysqlType>>(
                     other => Some(format!("{other:?}")),
                 };
             }
+            let unit = match units.get(&key) {
+                Some(unit) => *unit,
+                None => {
+                    let unit = expression_unit(table, &key)?;
+                    units.insert(key.clone(), unit);
+                    unit
+                }
+            };
+            let declared = durations.contains(&key.as_str());
+            let v = duration::cell(table.table_name(), &key, unit, declared, v)?;
             let v = match table.columns().get(&key) {
-                Some(declared) => crate::types::read_json_cell(
+                Some(declared) => crate::types::read_cell(
                     table.table_name(),
                     &key,
                     crate::declared::without_option(declared.get_type()),
@@ -256,6 +324,24 @@ impl TableSource for MysqlDB {
         Ok(expr.into())
     }
 
+    /// Of durations, a total over their microseconds.
+    fn typed_aggregate(
+        &self,
+        duration: bool,
+        value: Expression<Self::Value>,
+        aggregate: impl FnOnce(Expression<Self::Value>) -> Expression<Self::Value>,
+    ) -> Expression<Self::Value> {
+        let value = if duration {
+            duration::length(value)
+        } else {
+            value
+        };
+        match duration::unit(&value) {
+            Unit::Length | Unit::Total => duration::total(aggregate(duration::micros(value))),
+            Unit::Plain | Unit::Unknown => aggregate(value),
+        }
+    }
+
     fn render_list_aggregate(
         &self,
         rows: Expression<Self::Value>,
@@ -300,6 +386,14 @@ impl TableSource for MysqlDB {
     where
         E: Entity<AnyMysqlType>,
     {
+        // Only a stored length has `TIME`'s range; a total is compared with
+        // longer ones.
+        if table.is_calculated_column(column)
+            && table.duration_columns().any(|name| name == column)
+            && let Some(length) = as_duration(value.value())
+        {
+            return Ok(AnyMysqlType::new(length));
+        }
         coerce_column(table, column, value)
     }
 
@@ -371,6 +465,11 @@ impl TableSource for MysqlDB {
             // Imported implicit-reference columns exist only as projection
             // aliases — a WHERE on the dotted identifier errors at fetch time.
             .filter(|col| !table.is_imported_column(col.name()))
+            // A total is a number of microseconds, which no one searches for.
+            .filter(|col| {
+                let expr = table.try_expression_column(col.name()).ok().flatten();
+                !expr.is_some_and(|e| matches!(duration::unit(&e), Unit::Total | Unit::Unknown))
+            })
             .map(|col| {
                 let p = pattern.clone();
                 let subject = crate::search_subject(table, col.name());
@@ -473,8 +572,7 @@ impl TableSource for MysqlDB {
     where
         E: Entity<Self::Value>,
     {
-        let value = table.try_column_expr_of(column)?;
-        self.aggregate(&table.select_empty(), "sum", value).await
+        table_total(self, table, "sum", column).await
     }
 
     async fn get_table_max<E>(
@@ -485,8 +583,7 @@ impl TableSource for MysqlDB {
     where
         E: Entity<Self::Value>,
     {
-        let value = table.try_column_expr_of(column)?;
-        self.aggregate(&table.select_empty(), "max", value).await
+        table_total(self, table, "max", column).await
     }
 
     async fn get_table_min<E>(
@@ -497,8 +594,7 @@ impl TableSource for MysqlDB {
     where
         E: Entity<Self::Value>,
     {
-        let value = table.try_column_expr_of(column)?;
-        self.aggregate(&table.select_empty(), "min", value).await
+        table_total(self, table, "min", column).await
     }
 
     async fn insert_table_value<E>(
@@ -633,11 +729,7 @@ impl TableSource for MysqlDB {
 
         // MySQL doesn't support RETURNING. Execute INSERT and SELECT LAST_INSERT_ID()
         // on the same connection to get the auto-generated id.
-        let (sql, params) = crate::sql_exec::prepare(
-            &insert.expr(),
-            <Self as crate::sql_exec::SqlDialect>::PLACEHOLDER,
-        )
-        .await?;
+        let (sql, params) = crate::sql_exec::prepare::<Self>(&insert.expr()).await?;
 
         // Both statements run on one connection, for LAST_INSERT_ID(): the
         // transaction's, when there is one.

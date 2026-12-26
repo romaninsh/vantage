@@ -142,6 +142,7 @@ A `lazy:` column is computed from each fetched row and never selected (crate fea
 | `string`, `text`, `str`, `id` (default `string`) | `String` |
 | `datetime`, `timestamp`, `timestamptz` | `DateTime<Utc>` |
 | `date`, `time` | `NaiveDate`, `NaiveTime` |
+| `duration` (text such as `PT2H45M` or `2h45m`; a number is refused, as it has no unit) | `TimeDelta`, sent in filters as `PT2H45M` |
 | `uuid` | `Uuid` |
 | `json` | `serde_json::Value` |
 

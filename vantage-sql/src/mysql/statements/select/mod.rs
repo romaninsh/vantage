@@ -1,6 +1,6 @@
 mod impls;
 pub mod join;
-mod render;
+pub(crate) mod render;
 
 use crate::mysql::types::AnyMysqlType;
 use crate::primitives::select::window::Window;

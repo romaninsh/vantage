@@ -4,17 +4,20 @@
 //! RhaiExpr, RhaiIdent, or scalar values.
 
 use crate::primitives::identifier::Identifier;
+use chrono::TimeDelta;
+use ciborium::Value as CborValue;
 use vantage_expressions::{Expression, Expressive, ExpressiveEnum};
 use vantage_rhai::rhai;
 use vantage_rhai::rhai::Dynamic;
+use vantage_types::temporal::duration;
 
 use super::{RhaiExpr, RhaiIdent};
 
 /// Convert a Dynamic value into an `Expression<V>`.
-/// Accepts RhaiExpr, RhaiIdent, i64, f64, bool, string.
+/// Accepts RhaiExpr, RhaiIdent, i64, f64, bool, string, Duration.
 pub fn to_expr<V>(val: Dynamic) -> Result<Expression<V>, Box<rhai::EvalAltResult>>
 where
-    V: Clone + From<i64> + From<f64> + From<bool> + From<String> + 'static,
+    V: Clone + From<i64> + From<f64> + From<bool> + From<String> + From<CborValue> + 'static,
     Identifier: Expressive<V>,
 {
     if let Some(e) = val.clone().try_cast::<RhaiExpr<V>>() {
@@ -45,6 +48,11 @@ where
         Ok(Expression::new(
             "{}",
             vec![ExpressiveEnum::Scalar(V::from(v))],
+        ))
+    } else if let Some(v) = val.clone().try_cast::<TimeDelta>() {
+        Ok(Expression::new(
+            "{}",
+            vec![ExpressiveEnum::Scalar(V::from(duration(&v)))],
         ))
     } else {
         Err(super::convert::rhai_err(format!(

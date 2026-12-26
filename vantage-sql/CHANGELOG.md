@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.22.0 — 2026-12-26
+
+- A column can be a `duration` (`TimeDelta` in Rust) on Postgres (`interval`) and MySQL (`TIME`). It takes `2h45m`, `PT2H45M` or `02:45:00`, refuses a bare number, and filters, sorts and totals by length. Totals are durations, and the sum over no rows is a zero duration. A duration can't be the id column or have a `nested_path`.
+- In scripts, a `Duration` can be given to `sql::expr`, to an operator and to a rule's `where`. A rule's `where` on a duration column takes `"2h"` too, and refuses empty text: match NULL with `null()`. A duration column of a contained relation is refused, as in `t.ref("lines").where("took", "2h")`: its records are JSON, where a rule can't compare by length. Keep its seconds in an `int` column.
+- **Breaking:** Postgres reads an `interval` as a duration also where the column isn't declared. An interval with months, or an infinite one, fails the read; it was null. A day is 24 hours. Lengths finer than a microsecond are cut.
+- MySQL holds up to 838:59:59 either way; a longer value is refused before the write. A total may be longer. Declare the column `TIME(6)` to keep fractions of a second.
+- MySQL doesn't keep units in an expression, so one that mixes a duration with a number is refused, with what to write instead. `CASE`, `IF`, `coalesce`, window functions, `ADDTIME` and `SUBTIME` over durations work. Raw SQL text isn't checked.
+- SQLite has no duration type. A `type: duration` column fails the load, and a duration given as a parameter is refused: declare `int`, and store and pass `.seconds`.
+- **Breaking:** on MySQL, a `TIME` that is negative or 24 hours or more, in a column not declared `duration`, is an error saying to declare it. One that can't be decoded is an error too; it was null.
+- **Breaking:** `MysqlDB::aggregate` needs a `'static` column type, and gives a duration for a column declared as one.
+- **Breaking:** `PostgresTypeVariants` and `MysqlTypeVariants` have a `Duration` variant. Add an arm to a `match` that lists them all. The public functions of `rhai_engine` that build expressions need the value type to implement `From<ciborium::Value>`.
+
 ## 0.21.6 — 2026-12-22
 
 - `Vista::lock()` on a table over a query (`rhai:` or `base:`) is refused on SQLite, PostgreSQL and MySQL, with `lock() can't lock the rows of a table over a query; lock the table the query reads`. Lock the table the query reads instead. MySQL locked none of the rows behind the query and gave no error.

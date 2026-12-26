@@ -136,6 +136,28 @@ fn type_fallback_maps_scalars() {
     ));
 }
 
+/// By type even where the name has a guess of its own, whose text no duration column takes.
+#[test]
+fn a_duration_column_gets_whole_minutes_under_a_day() {
+    let g = ValueGen::seeded(4);
+    for (name, ty) in [
+        ("length", "duration"),
+        ("phone_call", "Duration"),
+        ("city_walk", "interval"),
+    ] {
+        let lengths: Vec<_> = (0..200)
+            .map(|_| g.value_for(&col(name, ty)))
+            .map(|v| (temporal::as_duration(&v).expect("a duration"), v))
+            .collect();
+        for (d, v) in &lengths {
+            assert_eq!(temporal::duration(d), *v);
+            assert!((1..1440).contains(&d.num_minutes()), "{d}");
+            assert_eq!(d.num_seconds() % 60, 0, "{d}");
+        }
+        assert!(lengths.iter().any(|(d, _)| *d != lengths[0].0));
+    }
+}
+
 #[test]
 fn record_sets_id_column_and_fills_rest() {
     let g = ValueGen::new();

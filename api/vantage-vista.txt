@@ -66,6 +66,15 @@ impl core::marker::Unpin for vantage_vista::contract::TxTables
 impl core::marker::UnsafeUnpin for vantage_vista::contract::TxTables
 impl !core::panic::unwind_safe::RefUnwindSafe for vantage_vista::contract::TxTables
 impl !core::panic::unwind_safe::UnwindSafe for vantage_vista::contract::TxTables
+pub trait vantage_vista::contract::DurationFixture: core::marker::Send + core::marker::Sync
+pub fn vantage_vista::contract::DurationFixture::fresh<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = vantage_vista::Vista> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn vantage_vista::contract::DurationFixture::largest(&self) -> chrono::time_delta::TimeDelta
+pub fn vantage_vista::contract::DurationFixture::seed_foreign<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 vantage_vista::Vista) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = vantage_core::util::error::Result<alloc::vec::Vec<vantage_vista::contract::Foreign>>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn vantage_vista::contract::DurationFixture::seed_unreadable<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 vantage_vista::Vista) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = vantage_core::util::error::Result<core::option::Option<alloc::string::String>>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn vantage_vista::contract::DurationFixture::signed(&self) -> bool
+pub fn vantage_vista::contract::DurationFixture::smallest(&self) -> chrono::time_delta::TimeDelta
+pub fn vantage_vista::contract::DurationFixture::stored<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 vantage_vista::Vista, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = vantage_core::util::error::Result<vantage_vista::contract::Stored>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub fn vantage_vista::contract::DurationFixture::total<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 vantage_vista::Vista, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = vantage_core::util::error::Result<core::option::Option<vantage_vista::CborValue>>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
 pub trait vantage_vista::contract::TemporalFixture: core::marker::Send + core::marker::Sync
 pub fn vantage_vista::contract::TemporalFixture::fresh<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = vantage_vista::Vista> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
 pub fn vantage_vista::contract::TemporalFixture::precision(&self) -> vantage_vista::contract::Precision
@@ -85,6 +94,7 @@ pub async fn vantage_vista::contract::check_advertised(&vantage_vista::Vista)
 pub async fn vantage_vista::contract::check_advertised_writes(&vantage_vista::Vista)
 pub async fn vantage_vista::contract::check_atomic_rhai(&impl vantage_vista::contract::TxFixture)
 pub async fn vantage_vista::contract::check_clone(&vantage_vista::Vista, &str, vantage_vista::CborValue)
+pub async fn vantage_vista::contract::check_durations(&impl vantage_vista::contract::DurationFixture)
 pub async fn vantage_vista::contract::check_narrowing(&vantage_vista::Vista)
 pub async fn vantage_vista::contract::check_temporal(&impl vantage_vista::contract::TemporalFixture)
 pub async fn vantage_vista::contract::check_transactions(&impl vantage_vista::contract::TxFixture)
@@ -816,6 +826,7 @@ impl core::panic::unwind_safe::UnwindSafe for vantage_vista::Capability
 pub vantage_vista::ColumnFamily::Binary
 pub vantage_vista::ColumnFamily::Bool
 pub vantage_vista::ColumnFamily::Decimal
+pub vantage_vista::ColumnFamily::Duration
 pub vantage_vista::ColumnFamily::Float
 pub vantage_vista::ColumnFamily::Integer
 pub vantage_vista::ColumnFamily::Text

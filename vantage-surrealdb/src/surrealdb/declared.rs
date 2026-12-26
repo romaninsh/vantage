@@ -9,7 +9,7 @@
 //! included, and only null is `NONE`: a column without `type:` is a `String`
 //! column too. A field known to take `NULL` but not `NONE` keeps its null.
 
-use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
 use ciborium::Value as CborValue;
 use vantage_core::{Result, error};
 use vantage_table::column::core::Column;
@@ -19,6 +19,7 @@ use vantage_types::{Entity, temporal};
 
 use crate::surrealdb::SurrealDB;
 use crate::thing::Thing;
+use crate::types::duration::durations_as_tag14;
 use crate::types::{AnySurrealType, SurrealType, SurrealTypeMarker};
 
 macro_rules! declared_types {
@@ -38,7 +39,7 @@ macro_rules! declared_types {
 
         /// The YAML name (`timestamp`) of a column's Rust type name.
         pub(crate) fn declared_name(type_name: &str) -> Option<&'static str> {
-            let type_name = without_option(type_name);
+            let type_name = base_type(type_name);
             $( $(#[$meta])* {
                 if type_name == std::any::type_name::<$ty>() {
                     return Some($name);
@@ -54,7 +55,7 @@ macro_rules! declared_types {
             column: &str,
             value: AnySurrealType,
         ) -> Option<Result<AnySurrealType>> {
-            let type_name = without_option(type_name);
+            let type_name = base_type(type_name);
             $( $(#[$meta])* {
                 if type_name == std::any::type_name::<$ty>() {
                     return Some($coerce(column, $name, value));
@@ -74,7 +75,7 @@ declared_types! {
     ["timestamp", "datetime"] => DateTime<Utc> as "timestamp" by instant,
     ["date"] => NaiveDate as "date" by date,
     ["time"] => NaiveTime as "time" by time,
-    ["duration"] => std::time::Duration as "duration" by typed::<std::time::Duration>,
+    ["duration"] => TimeDelta as "duration" by duration,
     ["json"] => serde_json::Value as "json" by json,
     ["binary"] => Vec<u8> as "bytes" by binary,
     #[cfg(feature = "decimal")]
@@ -115,16 +116,28 @@ pub(crate) fn coerce_column<E: Entity<AnySurrealType>>(
     })
 }
 
-/// `T` for a declared `Option<T>`: an optional column types its values as
-/// `T` does.
-fn without_option(type_name: &str) -> &str {
-    type_name
+/// The vocabulary's type for a Rust one: `T` for a declared `Option<T>`, and
+/// `TimeDelta` for a `std::time::Duration`.
+fn base_type(type_name: &str) -> &str {
+    let base = type_name
         .strip_prefix("core::option::Option<")
         .and_then(|t| t.strip_suffix('>'))
-        .unwrap_or(type_name)
+        .unwrap_or(type_name);
+    if base == std::any::type_name::<std::time::Duration>() {
+        return std::any::type_name::<TimeDelta>();
+    }
+    base
 }
 
-fn is_absent(value: &CborValue) -> bool {
+/// Whether `column` of `table` is declared a `duration`.
+pub(crate) fn is_duration<E: Entity<AnySurrealType>>(
+    table: &Table<SurrealDB, E>,
+    column: &str,
+) -> bool {
+    table.duration_columns().any(|name| name == column)
+}
+
+pub(crate) fn is_absent(value: &CborValue) -> bool {
     match value {
         CborValue::Null | CborValue::Tag(6, _) => true,
         CborValue::Text(s) => s.is_empty(),
@@ -186,9 +199,7 @@ fn binary(column: &str, _expected: &str, value: AnySurrealType) -> Result<AnySur
 
 /// A value already of `T`'s kind passes as it is, so a stored value written
 /// back is unchanged; anything else goes through `T`'s lenient decode.
-/// SurrealDB refuses tag 0 datetimes, so those are always re-encoded. So is a
-/// tag 13 duration: one duration has many texts, and a condition holds the
-/// compact form a write is checked against.
+/// SurrealDB refuses tag 0 datetimes, so those are always re-encoded.
 fn typed<T: SurrealType>(
     column: &str,
     expected: &str,
@@ -199,7 +210,7 @@ fn typed<T: SurrealType>(
         return Ok(AnySurrealType::new(None::<T>));
     }
     if value.type_variant() == Some(T::Target::TYPE_ENUM)
-        && !matches!(raw, CborValue::Tag(0 | 13, _))
+        && !matches!(raw, CborValue::Tag(0, _))
         && T::from_cbor(raw.clone()).is_some()
     {
         return Ok(value);
@@ -248,6 +259,29 @@ fn time(column: &str, expected: &str, value: AnySurrealType) -> Result<AnySurrea
     temporal::as_time(raw)
         .map(AnySurrealType::new)
         .ok_or_else(|| invalid(column, expected, &value))
+}
+
+/// A `duration` column, stored as SurrealDB's own duration. Any form
+/// [`temporal::duration_cell`] reads is typed, always re-encoded: one duration
+/// has many forms, and a condition holds the one a write is checked against.
+fn duration(column: &str, _: &str, value: AnySurrealType) -> Result<AnySurrealType> {
+    let raw = value.value();
+    if is_absent(raw) {
+        return Ok(AnySurrealType::new(None::<TimeDelta>));
+    }
+    let length = temporal::duration_cell(column, raw)
+        .map_err(vantage_core::VantageError::mark_invalid_value)?;
+    sendable(column, length)
+}
+
+/// `value` of `column` with its durations in the form SurrealDB takes; one it
+/// can't hold is refused, naming the column.
+pub(crate) fn sendable(column: &str, value: CborValue) -> Result<AnySurrealType> {
+    durations_as_tag14(value)
+        .map(AnySurrealType::from)
+        .map_err(|reason| {
+            error!(format!("`{column}`: {reason}"), column = column).mark_invalid_value()
+        })
 }
 
 /// A `thing` column: a record id passes (an integer key too), `table:key`

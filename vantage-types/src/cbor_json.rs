@@ -13,13 +13,15 @@ use ciborium::Value as CborValue;
 use serde_json::Value as JsonValue;
 
 use crate::Record;
+use crate::temporal::{self, TAG_DURATION};
 
 /// Rendering policy for CBOR shapes JSON can't represent directly.
 ///
 /// Every method has a neutral default; recursion happens by calling back
 /// into [`cbor_to_json`] with the same dialect.
 pub trait CborDialect {
-    /// A tagged value. Default: drop the tag, render the payload.
+    /// A tagged value, except a duration (`Tag(1002)`), which every dialect
+    /// renders as ISO 8601 text. Default: drop the tag, render the payload.
     fn tag_to_json(&self, tag: u64, inner: CborValue) -> JsonValue {
         let _ = tag;
         cbor_to_json(self, inner)
@@ -62,9 +64,10 @@ impl CborDialect for PlainDialect {}
 /// Human-facing presentation of tagged CBOR, as used by grids, scripts
 /// and MCP surfaces: SurrealDB record ids (`Tag(8)`) render as
 /// `"table:id"`, `NONE` (`Tag(6)`) as `null`, datetimes / UUIDs /
-/// decimals / durations (`Tag(0|9|10|13)`) keep their inner text, epoch-pair
-/// datetimes (`Tag(12)`) render as RFC 3339, and binary UUIDs (`Tag(37)`)
-/// render as hex. Everything else follows the [`PlainDialect`] defaults.
+/// decimals (`Tag(0|9|10)`) keep their inner text, SurrealDB durations
+/// (`Tag(13|14)`) render as ISO 8601, epoch-pair datetimes (`Tag(12)`) as
+/// RFC 3339, and binary UUIDs (`Tag(37)`) as hex. Everything else follows
+/// the [`PlainDialect`] defaults.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PresentationDialect;
 
@@ -92,13 +95,24 @@ fn presentation_tag<D: CborDialect + ?Sized>(dialect: &D, tag: u64, inner: CborV
             }
         }
         (6, _) => JsonValue::Null,
-        (0 | 9 | 10 | 13, CborValue::Text(s)) => JsonValue::String(s),
+        (0 | 9 | 10, CborValue::Text(s)) => JsonValue::String(s),
+        (13 | 14, inner) => duration_to_json(dialect, tag, inner),
         // Off-shape inners fall back to the plain rendering.
         (12, inner) => tag12_to_rfc3339(&inner)
             .map(JsonValue::String)
             .unwrap_or_else(|| cbor_to_json(dialect, inner)),
         (37, CborValue::Bytes(b)) => JsonValue::String(hex_encode(&b)),
         (_, inner) => cbor_to_json(dialect, inner),
+    }
+}
+
+/// A malformed payload renders as it is, so it stays visible.
+fn duration_to_json<D: CborDialect + ?Sized>(dialect: &D, tag: u64, inner: CborValue) -> JsonValue {
+    let raw = CborValue::Tag(tag, Box::new(inner));
+    match (temporal::as_duration(&raw), raw) {
+        (Some(length), _) => JsonValue::String(temporal::format_duration_iso(&length)),
+        (None, CborValue::Tag(_, inner)) => cbor_to_json(dialect, *inner),
+        (None, other) => cbor_to_json(dialect, other),
     }
 }
 
@@ -185,6 +199,7 @@ pub fn cbor_to_json<D: CborDialect + ?Sized>(dialect: &D, value: CborValue) -> J
             }
             JsonValue::Object(obj)
         }
+        CborValue::Tag(TAG_DURATION, inner) => duration_to_json(dialect, TAG_DURATION, *inner),
         CborValue::Tag(tag, inner) => dialect.tag_to_json(tag, *inner),
         // ciborium::Value is #[non_exhaustive].
         _ => JsonValue::Null,
@@ -264,9 +279,12 @@ pub fn json_to_cbor(value: JsonValue) -> CborValue {
 ///   hint's own rendering reproduces the hint exactly; an edited RFC 3339
 ///   string re-encodes as `Tag(12, [seconds, nanos])`; an unparseable edit
 ///   stays text.
+/// - **Duration** — a string under a `Tag(1002, …)` hint, or SurrealDB's
+///   `Tag(13|14, …)`, in any form [`temporal::parse_duration`] reads, becomes
+///   `Tag(1002, …)`: the hint itself when the length is the same. Other text
+///   stays text: `""` clears the field, and a driver refuses the rest by name.
 /// - **Text-carrying tag** — a string under a `Tag(t, Text(_))` hint
-///   (datetime `0`, uuid `9`, decimal `10`, duration `13`) re-wraps as
-///   `Tag(t, Text(s))`.
+///   (datetime `0`, uuid `9`, decimal `10`) re-wraps as `Tag(t, Text(s))`.
 /// - **Scalar** — a string under an `Integer` / `Float` / `Bool` hint parses
 ///   to that scalar (form fields carry every value as text); a JSON number
 ///   under a `Float` hint stays a float instead of narrowing to an integer.
@@ -283,6 +301,13 @@ pub fn json_to_cbor_with_hint(value: &JsonValue, hint: Option<&CborValue>) -> Cb
                 CborValue::Tag(12, inner.clone())
             } else {
                 rfc3339_to_tag12(s).unwrap_or_else(|| CborValue::Text(s.clone()))
+            }
+        }
+        (JsonValue::String(s), Some(hint @ CborValue::Tag(TAG_DURATION | 13 | 14, _))) => {
+            match temporal::parse_duration(s) {
+                Ok(length) if temporal::as_duration(hint) == Some(length) => hint.clone(),
+                Ok(length) => temporal::duration(&length),
+                Err(_) => CborValue::Text(s.clone()),
             }
         }
         (JsonValue::String(s), Some(CborValue::Tag(tag, inner)))

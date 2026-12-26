@@ -9,17 +9,28 @@ use vantage_vista::{Column, VistaMetadata};
 use super::{AggregationCatalog, AggregationSpec, ScalarAggregation};
 use crate::aggregate::aggregation::{Reads, Rows};
 use crate::aggregate::builtin::{GroupBy, GroupReducer};
+use crate::duration::is_duration;
 
 /// The per-group reducer [`AggregationCatalog::group_by`] builds: one named
 /// reduction over the group's rows, written under its alias.
 pub struct GroupReduction {
     alias: String,
     reduction: ScalarAggregation,
+    /// The source column whose values the result is one or a total of.
+    total_of: Option<String>,
 }
 
 impl GroupReducer for GroupReduction {
     fn columns(&self) -> Vec<Column> {
         vec![Column::new(self.alias.clone(), "f64")]
+    }
+
+    fn columns_in(&self, schema: &VistaMetadata) -> Vec<Column> {
+        let source = self.total_of.as_ref().and_then(|c| schema.columns.get(c));
+        match is_duration(source) {
+            true => vec![Column::new(self.alias.clone(), "duration")],
+            false => self.columns(),
+        }
     }
 
     fn reduce(
@@ -58,6 +69,10 @@ impl AggregationCatalog {
         alias: impl Into<String>,
         spec: AggregationSpec,
     ) -> Result<GroupBy<GroupReduction>> {
+        let total_of = match op {
+            "sum" | "avg" | "min" | "max" => spec.column.clone(),
+            _ => None,
+        };
         // Built once, up front: a bad declaration must surface now, not once
         // per group on every recomputation.
         let reduction = self.build(op, spec)?;
@@ -66,6 +81,7 @@ impl AggregationCatalog {
             GroupReduction {
                 alias: alias.into(),
                 reduction,
+                total_of,
             },
         ))
     }

@@ -3,6 +3,7 @@ use surreal_client::{SurrealClient, SurrealError};
 use vantage_core::{Context, Result};
 use vantage_expressions::{DeferredFn, ExprDataSource, Expression};
 
+use crate::types::duration::durations_as_tag14;
 use crate::{AnySurrealType, SurrealType, surrealdb::SurrealDB};
 
 impl ExprDataSource<AnySurrealType> for SurrealDB {
@@ -48,6 +49,13 @@ async fn run_query(
     query_str: &str,
     params_cbor: CborValue,
 ) -> Result<AnySurrealType> {
+    let params_cbor = durations_as_tag14(params_cbor).map_err(|reason| {
+        vantage_core::error!(
+            format!("a parameter can't be sent: {reason}"),
+            expression = query_str.to_string()
+        )
+        .mark_invalid_value()
+    })?;
     if let Some(tag) = unknown_tag(&params_cbor) {
         return Err(vantage_core::error!(
             "SurrealDB can't decode a parameter carrying this CBOR tag",
@@ -168,10 +176,10 @@ pub(crate) fn is_transport_failure(err: &SurrealError) -> bool {
 }
 
 /// The CBOR tags SurrealDB's RPC decoder takes: NONE, table, record id,
-/// uuid, decimal, datetime, duration, future, range and its bounds,
+/// uuid, decimal, datetime, duration, future, range and its bounds, set,
 /// geometries.
 const SURREAL_TAGS: &[u64] = &[
-    6, 7, 8, 9, 10, 12, 13, 14, 15, 37, 49, 50, 51, 88, 89, 90, 91, 92, 93, 94,
+    6, 7, 8, 9, 10, 12, 13, 14, 15, 37, 49, 50, 51, 56, 88, 89, 90, 91, 92, 93, 94,
 ];
 
 /// The first tag in `value` SurrealDB can't decode. The server answers such

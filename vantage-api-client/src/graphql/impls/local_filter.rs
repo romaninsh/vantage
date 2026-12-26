@@ -8,9 +8,11 @@
 //! honours it here instead.
 
 use serde_json::Value;
-use vantage_core::error;
+use vantage_core::{VantageError, error};
 use vantage_dataset::traits::Result;
 use vantage_expressions::traits::expressive::ExpressiveEnum;
+use vantage_types::json_to_cbor;
+use vantage_types::temporal::{as_duration, duration_cell};
 
 use crate::graphql::condition::{FieldCondition, GraphqlCondition, GraphqlOp};
 use crate::graphql::impls::search::unescape_like;
@@ -27,18 +29,21 @@ pub(crate) fn pluck<'a>(row: &'a Value, path: &str) -> Option<&'a Value> {
     Some(cursor)
 }
 
-/// Keep the rows every condition matches.
+/// Keep the rows every condition matches. The columns in `durations` are
+/// compared by length.
 pub(crate) async fn retain_matching(
     rows: Vec<Value>,
     conditions: &[GraphqlCondition],
+    durations: &[String],
 ) -> Result<Vec<Value>> {
     // Resolved up front: a deferred value fetches the parent table, so
     // resolving per row would issue one round trip per row and could
     // compare different rows against different values.
     let conditions = resolve_deferred(conditions).await?;
     let mut kept = Vec::with_capacity(rows.len());
+    let all = GraphqlCondition::And(conditions);
     for row in rows {
-        if conditions.iter().all(|c| matches_condition(&row, c)) {
+        if matches_condition(&row, &all, durations)? {
             kept.push(row);
         }
     }
@@ -96,17 +101,70 @@ fn resolve_deferred<'a>(
 }
 
 /// Evaluate a deferred-free condition against one row.
-fn matches_condition(row: &Value, condition: &GraphqlCondition) -> bool {
+fn matches_condition(
+    row: &Value,
+    condition: &GraphqlCondition,
+    durations: &[String],
+) -> Result<bool> {
     match condition {
-        GraphqlCondition::Field(fc) => compare(row, &fc.field, &fc.op, &fc.value),
-        GraphqlCondition::And(parts) => parts.iter().all(|p| matches_condition(row, p)),
-        GraphqlCondition::Or(parts) => {
-            parts.is_empty() || parts.iter().any(|p| matches_condition(row, p))
+        GraphqlCondition::Field(fc) => match fc.op {
+            GraphqlOp::Like | GraphqlOp::ILike => Ok(compare(row, &fc.field, &fc.op, &fc.value)),
+            _ if durations.contains(&fc.field) => compare_lengths(row, fc),
+            _ => Ok(compare(row, &fc.field, &fc.op, &fc.value)),
+        },
+        GraphqlCondition::And(parts) => {
+            for part in parts {
+                if !matches_condition(row, part, durations)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
         }
-        GraphqlCondition::Not(inner) => !matches_condition(row, inner),
+        GraphqlCondition::Or(parts) => {
+            for part in parts {
+                if matches_condition(row, part, durations)? {
+                    return Ok(true);
+                }
+            }
+            Ok(parts.is_empty())
+        }
+        GraphqlCondition::Not(inner) => Ok(!matches_condition(row, inner, durations)?),
         // `resolve_deferred` removed these before the row loop.
-        GraphqlCondition::DeferredField { .. } | GraphqlCondition::Deferred(_) => false,
+        GraphqlCondition::DeferredField { .. } | GraphqlCondition::Deferred(_) => Ok(false),
     }
+}
+
+/// [`compare`] on a duration column: `120m` equals `PT2H`, and `10h` is more
+/// than `9h`. A cell or an operand that isn't a length is an error.
+fn compare_lengths(row: &Value, condition: &FieldCondition) -> Result<bool> {
+    let field = condition.field.as_str();
+    let length = |value: &Value| {
+        duration_cell(field, &json_to_cbor(value.clone())).map(|cell| as_duration(&cell))
+    };
+    let held = length(pluck(row, field).unwrap_or(&Value::Null))?;
+    match condition.op {
+        GraphqlOp::IsNull => return Ok(held.is_none()),
+        GraphqlOp::IsNotNull => return Ok(held.is_some()),
+        _ => {}
+    }
+    let wanted = match &condition.value {
+        Value::Array(items) => items.iter().map(length).collect::<Result<Vec<_>>>(),
+        single => length(single).map(|wanted| vec![wanted]),
+    }
+    .map_err(VantageError::mark_invalid_value)?;
+    let ordering = match (held, wanted.first()) {
+        (Some(held), Some(Some(wanted))) => Some(held.cmp(wanted)),
+        _ => None,
+    };
+    Ok(match condition.op {
+        GraphqlOp::Eq | GraphqlOp::In => wanted.contains(&held),
+        GraphqlOp::Ne | GraphqlOp::NotIn => !wanted.contains(&held),
+        GraphqlOp::Gt => ordering.is_some_and(|o| o.is_gt()),
+        GraphqlOp::Gte => ordering.is_some_and(|o| o.is_ge()),
+        GraphqlOp::Lt => ordering.is_some_and(|o| o.is_lt()),
+        GraphqlOp::Lte => ordering.is_some_and(|o| o.is_le()),
+        GraphqlOp::IsNull | GraphqlOp::IsNotNull | GraphqlOp::Like | GraphqlOp::ILike => false,
+    })
 }
 
 /// Compare one row's value at `path` against `expected`. Ordering

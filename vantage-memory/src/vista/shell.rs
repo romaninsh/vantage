@@ -22,7 +22,7 @@ use vantage_vista::{
 use super::affinity::{Affinity, conform_record, read_record};
 use super::{MemoryTableShell, watch};
 use crate::store::Row;
-use crate::typed::convert::{from_cbor_record, table_query, to_cbor_record};
+use crate::typed::convert::{duration_columns, from_cbor_record, table_query, to_cbor_record};
 use crate::{AnyMemoryType, MemoryDB};
 
 type Rec = Record<CborValue>;
@@ -234,9 +234,9 @@ impl TableShell for MemoryTableShell {
         }
         let query = table_query(db, &self.table).await?;
         let (metadata, id_column) = (self.metadata.clone(), self.id_column_name().to_string());
-        Ok(watch::stream(self.handle.clone(), query, move |row| {
-            read_record(&metadata, &id_column, row)
-        }))
+        let durations = duration_columns(&self.table);
+        let read = move |row| read_record(&metadata, &id_column, row);
+        Ok(watch::stream(self.handle.clone(), query, durations, read))
     }
 
     fn add_condition(&mut self, condition: &Condition) -> Result<()> {

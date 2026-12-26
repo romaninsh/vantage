@@ -36,16 +36,31 @@
 //!   are stored the driver's way, read foreign rows the same way, keep the
 //!   driver's precision, and compare and order by value. Needs a disposable
 //!   [`TemporalFixture`].
+//! - [`check_durations`]: the same promise for lengths of time, which also
+//!   filter, order and page by length, are refused by name where the store
+//!   can't hold them, and are never clamped. Needs a disposable
+//!   [`DurationFixture`].
+//!   A store that is only written to (Kafka, log-writer) or that has no
+//!   duration type (SQLite, MongoDB) doesn't run it.
 //!
 //! Each driver's contract test file runs `check_clone` and
-//! `check_advertised`, plus `check_advertised_writes` and `check_temporal`
-//! where its fixture is disposable, and `check_transactions` and
-//! `check_atomic_rhai` where its backend has transactions.
+//! `check_advertised`, plus `check_advertised_writes`, `check_temporal` and
+//! `check_durations` where its fixture is disposable, and
+//! `check_transactions` and `check_atomic_rhai` where its backend has
+//! transactions.
+//!
+//! A check skips what a vista doesn't advertise. So beside the contract call
+//! the test also asserts the capabilities its driver has: one that stops
+//! being advertised would otherwise skip its probe without a word. No
+//! capability covers writing a null or the `in` operator, and
+//! `check_durations` accepts an `Unsupported` refusal of either, so a store
+//! that has them tests them there too.
 
 mod advertised;
 #[cfg(feature = "rhai")]
 mod atomic;
 mod clone;
+mod duration;
 mod narrowing;
 mod temporal;
 mod transactions;
@@ -56,6 +71,7 @@ pub use advertised::check_advertised;
 #[cfg(feature = "rhai")]
 pub use atomic::check_atomic_rhai;
 pub use clone::check_clone;
+pub use duration::{DurationFixture, check_durations};
 pub use narrowing::check_narrowing;
 pub use temporal::{Foreign, Precision, Stored, TemporalFixture, check_temporal};
 pub use transactions::{TxFixture, TxTables, check_transactions};

@@ -314,6 +314,86 @@ fn presentation_renders_epoch_pair_as_lossless_rfc3339() {
     assert_eq!(rendered[2], rendered[1]);
 }
 
+// durations
+
+fn duration(entries: &[(i64, i64)]) -> CborValue {
+    let entries = entries.iter().map(|(k, v)| (int(*k), int(*v)));
+    tagged(1002, CborValue::Map(entries.collect()))
+}
+
+#[test]
+fn every_dialect_renders_a_duration_as_iso_text() {
+    let dialects: [&dyn CborDialect; 3] = [&PlainDialect, &PresentationDialect, &BinaryDialect];
+    for dialect in dialects {
+        for (value, expected) in [
+            (duration(&[(1, 9900)]), json!("PT2H45M")),
+            (duration(&[(1, -3), (-9, 500_000_000)]), json!("-PT2.5S")),
+            (
+                CborValue::Array(vec![duration(&[(1, 9900)])]),
+                json!(["PT2H45M"]),
+            ),
+            // Not a duration: the payload stays visible.
+            (duration(&[(1, 9900), (2, 5)]), json!({"1": 9900, "2": 5})),
+        ] {
+            assert_eq!(cbor_to_json(dialect, value), expected);
+        }
+    }
+}
+
+#[test]
+fn presentation_renders_surrealdb_durations_as_iso_text() {
+    for (value, expected) in [
+        (tagged(13, text("2h45m")), json!("PT2H45M")),
+        (epoch_tag14(&[9900]), json!("PT2H45M")),
+        (epoch_tag14(&[1, 500_000_000]), json!("PT1.5S")),
+        // Not a duration: the payload stays visible.
+        (epoch_tag14(&[1, 2, 3]), json!([1, 2, 3])),
+    ] {
+        assert_eq!(cbor_to_json(&PresentationDialect, value), expected);
+    }
+}
+
+fn epoch_tag14(parts: &[i64]) -> CborValue {
+    tagged(
+        14,
+        CborValue::Array(parts.iter().map(|n| int(*n)).collect()),
+    )
+}
+
+#[test]
+fn text_over_a_duration_hint_is_parsed() {
+    let hint = duration(&[(1, 9900)]);
+    let millis = duration(&[(1, 1), (-3, 500)]);
+    let surreal_text = tagged(13, text("2h45m"));
+    let surreal_pair = epoch_tag14(&[9900]);
+    for (hint, edited, expected) in [
+        (&surreal_text, json!("PT2H45M"), surreal_text.clone()),
+        (&surreal_text, json!("3h"), duration(&[(1, 10_800)])),
+        (&surreal_pair, json!("PT2H45M"), surreal_pair.clone()),
+        (&surreal_pair, json!("3h"), duration(&[(1, 10_800)])),
+        (&hint, json!("PT2H45M"), hint.clone()),
+        (&hint, json!("3h"), duration(&[(1, 10_800)])),
+        (&hint, json!(""), text("")),
+        (&hint, json!("soon"), text("soon")),
+        (&hint, json!("90"), text("90")),
+        (&hint, json!(null), CborValue::Null),
+        (&hint, json!(90), int(90)),
+        // Untouched, so it must not look edited, though the hint isn't canonical.
+        (&millis, json!("PT1.5S"), millis.clone()),
+        (
+            &millis,
+            json!("PT2.5S"),
+            duration(&[(1, 2), (-9, 500_000_000)]),
+        ),
+    ] {
+        assert_eq!(
+            json_to_cbor_with_hint(&edited, Some(hint)),
+            expected,
+            "{edited}"
+        );
+    }
+}
+
 // record_to_json / cbor_to_string
 
 #[test]
@@ -485,7 +565,7 @@ fn unparseable_edit_under_epoch_pair_hint_stays_text() {
 
 #[test]
 fn text_carrying_tag_re_wraps_under_hint() {
-    for tag in [0, 9, 10, 13] {
+    for tag in [0, 9, 10] {
         let hint = tagged(tag, text("old"));
         assert_eq!(
             json_to_cbor_with_hint(&json!("new"), Some(&hint)),

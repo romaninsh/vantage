@@ -10,6 +10,8 @@ use vantage_table::table::retain_matching;
 use vantage_types::Record;
 
 use super::{Order, ResponseShape, RestApi};
+use crate::durations;
+use crate::rest::RowFields;
 use crate::row_keys::insert_row;
 
 /// One response's rows, see [`RestApi::fetch_page`].
@@ -33,13 +35,19 @@ impl RestApi {
         &self,
         table_name: &str,
         id_field: Option<&str>,
-        row_fields: &[String],
+        row_fields: &RowFields,
         window: Option<(i64, i64)>,
         order: Order<'_>,
         conditions: &[&Expression<CborValue>],
     ) -> Result<Page> {
         let (body, client_filters) = self
-            .fetch_raw_body(table_name, window, order, conditions.iter().copied())
+            .fetch_raw_body(
+                table_name,
+                &row_fields.durations,
+                window,
+                order,
+                conditions.iter().copied(),
+            )
             .await?;
         let total = self
             .total_key
@@ -75,6 +83,7 @@ impl RestApi {
             for (k, v) in obj {
                 record.insert(k.clone(), vantage_types::json_to_cbor(v.clone()));
             }
+            durations::to_carrier(&mut record, &row_fields.durations)?;
 
             insert_row(&mut records, id, offset + row_idx, record)?;
         }
@@ -84,7 +93,7 @@ impl RestApi {
                 .iter()
                 .map(|(field, want)| (field.as_str(), want.as_str()))
                 .collect();
-            retain_matching(&mut records, &filters, row_fields, |value, want| {
+            retain_matching(&mut records, &filters, &row_fields.names, |value, want| {
                 crate::cbor_to_query_string(value).as_deref() == Some(want)
             });
         }

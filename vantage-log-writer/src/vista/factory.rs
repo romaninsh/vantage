@@ -1,3 +1,4 @@
+use chrono::TimeDelta;
 use vantage_core::{Result, error};
 use vantage_table::column::core::Column as TableColumn;
 use vantage_table::table::{Table, VistaMetadataOptions};
@@ -106,6 +107,7 @@ fn column_for_type(name: &str, ty: &str) -> Result<TableColumn<AnyJsonType>> {
         "string" | "text" | "str" | "date" | "time" | "timestamp" | "bytes" => {
             TableColumn::from_column(TableColumn::<String>::new(name))
         }
+        "duration" => TableColumn::from_column(TableColumn::<TimeDelta>::new(name)),
         "json" | "object" | "array" => {
             TableColumn::from_column(TableColumn::<serde_json::Value>::new(name))
         }

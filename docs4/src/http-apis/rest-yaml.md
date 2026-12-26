@@ -80,7 +80,13 @@ from a user to its albums arrives at that URL without any code.
 | `float`, `double`, `f64`, `f32` | `f64` |
 | `bool`, `boolean` | `bool` |
 | `string`, `text`, `str` (default) | `String` |
+| `date`, `time`, `timestamp`, `bytes` | `String`, the API's value as given |
+| `duration` | `TimeDelta` |
 | `json`, `any` | raw CBOR value |
+
+A `duration` field is text in the response: `PT2H45M`, `2h45m` or `02:45:00`. Filters and writes send
+`PT2H45M`. A number is refused, because the response doesn't say whether it counts seconds or
+milliseconds; declare that field `int`.
 
 Any other type fails the build. `flags:` works as in every driver (`id`, `title`, `hidden`, …).
 A column with a `lazy:` script is computed from each fetched record. It needs the crate's `rhai`

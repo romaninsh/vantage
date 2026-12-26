@@ -290,6 +290,32 @@ no extra boiler plate for any persistence that uses JSON as underlying format.
 The same feature adds helpers for moving between CBOR and JSON values, such as `cbor_to_json`,
 `json_to_cbor` and `record_to_json`.
 
+## Durations
+
+A length of time is a `chrono::TimeDelta` in Rust. In CBOR it is tag 1002, which keeps it apart from
+a plain number, and in JSON it is ISO 8601 text. `temporal` converts between them:
+
+```rust
+use vantage_types::temporal::{duration, format_duration, format_duration_iso, parse_duration};
+
+let took = parse_duration("2h45m")?;                // also "PT2H45M", "1.5h", "02:45:00"
+assert_eq!(format_duration(&took), "2h45m");        // for people
+assert_eq!(format_duration_iso(&took), "PT2H45M");  // for JSON
+let cell = duration(&took);                         // the CBOR value
+```
+
+`parse_duration("90")` is an error: nothing says whether that is minutes or seconds. Months and
+years are errors too, because they have no fixed length. ISO text is written in hours at most
+(`PT26H`, not `P1DT2H`), as some readers take an ISO day for a calendar day.
+
+A `TimeDelta` field of a serde struct reads from a CBOR record and writes back to one. Serde's own
+form for a `TimeDelta` is a pair of numbers, `[seconds, nanoseconds]`, which leaves some limits:
+
+- a `String` field can't take a duration;
+- a `TimeDelta` field can't be read from a JSON record, where the value is text;
+- a `TimeDelta` inside a nested struct is written to JSON as the pair, not as `PT2H45M`;
+- a `#[serde(flatten)]` struct can't hold one.
+
 ## Cross-Database Type Systems
 
 Multiple type systems can be defined and Entity can be implemented for several types - for different

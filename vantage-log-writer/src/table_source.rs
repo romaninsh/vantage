@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use indexmap::IndexMap;
 use serde_json::Value;
-use vantage_core::{Result, error};
+use vantage_core::{Result, VantageError, error};
 use vantage_dataset::Inserted;
 use vantage_expressions::Expression;
 use vantage_expressions::traits::associated_expressions::AssociatedExpression;
@@ -10,7 +10,8 @@ use vantage_expressions::traits::expressive::{DeferredFn, ExpressiveEnum};
 use vantage_table::column::core::{Column, ColumnType};
 use vantage_table::table::Table;
 use vantage_table::traits::table_source::TableSource;
-use vantage_types::{Entity, Record};
+use vantage_types::temporal::{as_duration, duration_cell, format_duration_iso};
+use vantage_types::{Entity, Record, json_to_cbor};
 
 use crate::log_writer::LogWriter;
 use crate::type_system::AnyJsonType;
@@ -182,7 +183,7 @@ impl TableSource for LogWriter {
         E: Entity<Self::Value>,
         Self: Sized,
     {
-        let projected = project_record(table.columns().keys(), record, self.id_column(), id);
+        let projected = project_record(table, record, self.id_column(), id)?;
         let line = serialize_line(&projected)?;
         let path = self.file_path(table.table_name());
         self.sender()
@@ -246,7 +247,7 @@ impl TableSource for LogWriter {
         Self: Sized,
     {
         let id = extract_or_generate_id(record, self.id_column());
-        let projected = project_record(table.columns().keys(), record, self.id_column(), &id);
+        let projected = project_record(table, record, self.id_column(), &id)?;
         let line = serialize_line(&projected)?;
         let path = self.file_path(table.table_name());
         self.sender()
@@ -283,30 +284,36 @@ impl TableSource for LogWriter {
 
 /// Project a record onto the table's declared column set, then attach the id.
 ///
-/// Fields not declared as columns are dropped.
-fn project_record<'a, I>(
-    column_names: I,
+/// Fields not declared as columns are dropped, and a duration column is
+/// written as ISO 8601.
+fn project_record<E: Entity<Value>>(
+    table: &Table<LogWriter, E>,
     record: &Record<Value>,
     id_column: &str,
     id: &str,
-) -> Record<Value>
-where
-    I: IntoIterator<Item = &'a String>,
-{
+) -> Result<Record<Value>> {
+    let durations: Vec<&str> = table.duration_columns().collect();
     let mut out = Record::new();
     let mut wrote_id = false;
-    for col in column_names {
+    for col in table.columns().keys() {
         if col == id_column {
             out.insert(col.clone(), Value::String(id.to_string()));
             wrote_id = true;
         } else if let Some(v) = record.get(col) {
-            out.insert(col.clone(), v.clone());
+            let value = if durations.contains(&col.as_str()) {
+                let cell = duration_cell(col, &json_to_cbor(v.clone()))
+                    .map_err(VantageError::mark_invalid_value)?;
+                as_duration(&cell).map(|d| format_duration_iso(&d)).into()
+            } else {
+                v.clone()
+            };
+            out.insert(col.clone(), value);
         }
     }
     if !wrote_id {
         out.insert(id_column.to_string(), Value::String(id.to_string()));
     }
-    out
+    Ok(out)
 }
 
 fn serialize_line(record: &Record<Value>) -> Result<String> {

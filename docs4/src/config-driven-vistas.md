@@ -98,7 +98,13 @@ one driver-named block at each level:
 | `decimal`, `numeric`             | `Column<Decimal>`     |
 | `date` / `time` / `datetime`     | chrono naive types    |
 | `timestamp`                      | `DateTime<Utc>`       |
+| `duration`                       | `chrono::TimeDelta`   |
 | `json`                           | `serde_json::Value`   |
+
+A `duration` is a fixed length of time. Text in any of the forms `2h45m`, `PT2H45M` and `02:45:00` is
+accepted, and JSON gets `PT2H45M`. A bare number is refused, because nothing says whether `90` is
+minutes or seconds. SQLite and MongoDB have no such type, so there the declaration fails instead of
+storing a number that other readers would have to guess at: declare an `int` and name the unit.
 
 A `json` column holds a map or an array as one value, and nothing checks what is inside it. A
 write takes the map or array, or JSON text holding one; a scalar is refused. SQLite and MySQL

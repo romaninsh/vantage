@@ -15,9 +15,10 @@
 //! keep what they're given: a column without `type:` is a `String` column
 //! too.
 
-#[cfg(feature = "vista")]
 use std::any::type_name;
+use std::borrow::Cow;
 
+use chrono::TimeDelta;
 #[cfg(feature = "vista")]
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use ciborium::Value as CborValue;
@@ -49,13 +50,9 @@ macro_rules! sql_declared_types {
 }
 pub(crate) use sql_declared_types;
 
-/// YAML types SQL has no column for. Refused at load rather than quietly
-/// stored as text.
-#[cfg(feature = "vista")]
-pub(crate) const UNSUPPORTED: &[&str] = &["duration"];
-
 /// The vista factory's `column_for_type`: YAML type alias → typed `Column`,
-/// erased to the dialect's value type.
+/// erased to the dialect's value type. `duration` isn't in the shared list
+/// because SQLite has no type for it: its factory refuses one first.
 #[cfg(feature = "vista")]
 macro_rules! column_for_type_fn {
     (() yaml { $( [$($alias:literal),+] => $ty:ty as $name:literal ),* $(,)? }
@@ -64,13 +61,7 @@ macro_rules! column_for_type_fn {
             let col = match ty {
                 "string" | "text" | "str" => Column::from_column(Column::<String>::new(name)),
                 $( $($alias)|+ => Column::from_column(Column::<$ty>::new(name)), )*
-                other if $crate::declared::UNSUPPORTED.contains(&other) => {
-                    return Err(error!(
-                        "YAML column type not supported by SQL drivers",
-                        column = name,
-                        ty = other.to_string()
-                    ));
-                }
+                "duration" => Column::from_column(Column::<chrono::TimeDelta>::new(name)),
                 other => {
                     return Err(error!(
                         "Unknown YAML column type",
@@ -88,9 +79,10 @@ pub(crate) use column_for_type_fn;
 
 /// A dialect's `coerce_column(table, column, value)`, behind its
 /// `TableSource::coerce_column_value`. `$db` is the datasource, `$trait`
-/// its type-system trait and `$any` its value type.
+/// its type-system trait and `$any` its value type; then the type of a duration
+/// and the range the dialect stores, if it does.
 macro_rules! sql_coerce_fn {
-    (($db:ty, $trait:ident, $any:ident)
+    (($db:ty, $trait:ident, $any:ident $(, $length:ty as $range:literal)?)
         yaml { $( [$($alias:literal),+] => $ty:ty as $name:literal ),* $(,)? }
         rust { $( $rty:ty as $rname:literal ),* $(,)? }) => {
         /// `value` as this dialect stores `column` of `table`: typed by the
@@ -105,22 +97,36 @@ macro_rules! sql_coerce_fn {
                 return Ok(value);
             };
             let type_name = $crate::declared::without_option(declared.get_type());
+            let value = if $crate::declared::is_duration(type_name) {
+                vantage_types::temporal::duration_cell(column, value.value())
+                    .map(<$any>::untyped)
+                    .map_err(vantage_core::VantageError::mark_invalid_value)?
+            } else {
+                value
+            };
             $( if type_name == std::any::type_name::<$ty>() {
-                return typed::<$ty>(column, $name, value);
+                return typed::<$ty>(value, |v| $crate::declared::invalid(column, $name, v));
             } )*
             $( if type_name == std::any::type_name::<$rty>() {
-                return typed::<$rty>(column, $rname, value);
+                return typed::<$rty>(value, |v| $crate::declared::invalid(column, $rname, v));
             } )*
+            // Read as a length above, so one that doesn't fit is out of range.
+            $( if type_name == std::any::type_name::<$length>() {
+                return typed::<$length>(value, |v| $crate::declared::out_of_range(column, $range, v));
+            } )?
             Ok(value)
         }
 
-        fn typed<T: $trait>(column: &str, expected: &str, value: $any) -> vantage_core::Result<$any> {
+        fn typed<T: $trait>(
+            value: $any,
+            refused: impl Fn(&str) -> vantage_core::VantageError,
+        ) -> vantage_core::Result<$any> {
             if $crate::declared::is_absent(value.value()) {
                 return Ok($any::new(None::<T>));
             }
             match T::coerce_cbor(value.value().clone()) {
                 Some(decoded) => Ok($any::new(decoded)),
-                None => Err($crate::declared::invalid(column, expected, &value.to_string())),
+                None => Err(refused(&value.to_string())),
             }
         }
     };
@@ -128,18 +134,30 @@ macro_rules! sql_coerce_fn {
 pub(crate) use sql_coerce_fn;
 
 /// `T` for a declared `Option<T>`: an optional column types its values
-/// as `T` does.
-pub(crate) fn without_option(type_name: &str) -> &str {
-    type_name
+/// as `T` does. A `std::time::Duration` column is a `TimeDelta` one.
+pub(crate) fn without_option(declared: &str) -> &str {
+    let base = declared
         .strip_prefix("core::option::Option<")
         .and_then(|t| t.strip_suffix('>'))
-        .unwrap_or(type_name)
+        .unwrap_or(declared);
+    if base == type_name::<std::time::Duration>() {
+        return type_name::<TimeDelta>();
+    }
+    base
+}
+
+/// Whether a column declared as the Rust type `declared` holds a duration.
+pub(crate) fn is_duration(declared: &str) -> bool {
+    without_option(declared) == type_name::<TimeDelta>()
 }
 
 /// Whether a column declared as the Rust type `declared` holds a date, time,
-/// datetime or timestamp.
+/// datetime, timestamp or duration.
 #[cfg(feature = "vista")]
 pub(crate) fn is_temporal(declared: &str) -> bool {
+    if is_duration(declared) {
+        return true;
+    }
     let declared = without_option(declared);
     [
         type_name::<NaiveDate>(),
@@ -159,21 +177,33 @@ pub(crate) fn is_absent(value: &CborValue) -> bool {
     }
 }
 
-pub(crate) fn invalid(column: &str, expected: &str, value: &str) -> VantageError {
-    // Cut as SQLite's `describe_cbor` cuts text, so a refused value (a whole
-    // file's text, say) doesn't fill the error.
+/// `value` cut as SQLite's `describe_cbor` cuts text, so a refused value (a
+/// whole file's text, say) doesn't fill the error.
+pub(crate) fn cut(value: &str) -> Cow<'_, str> {
     const MAX_TEXT: usize = 32;
-    let cut;
-    let value = match value.chars().nth(MAX_TEXT) {
-        None => value,
-        Some(_) => {
-            cut = format!("{}…", value.chars().take(MAX_TEXT).collect::<String>());
-            cut.as_str()
-        }
-    };
+    match value.char_indices().nth(MAX_TEXT) {
+        None => Cow::Borrowed(value),
+        Some((end, _)) => Cow::Owned(format!("{}…", &value[..end])),
+    }
+}
+
+pub(crate) fn invalid(column: &str, expected: &str, value: &str) -> VantageError {
+    let value = cut(value);
     let message = match expected {
         "binary" => format!("`{column}`: expected bytes, got {value}"),
         _ => format!("`{column}`: {value} doesn't fit type `{expected}`"),
     };
     error!(message, column = column, expected = expected, value = value).mark_invalid_value()
+}
+
+/// The error for a duration outside `range`, what a dialect stores.
+#[cfg(any(feature = "mysql", feature = "postgres"))]
+pub(crate) fn out_of_range(column: &str, range: &str, value: &str) -> VantageError {
+    let value = value.trim_matches('\'');
+    error!(
+        format!("`{column}`: {value} is outside {range}"),
+        column = column,
+        value = value
+    )
+    .mark_invalid_value()
 }

@@ -74,6 +74,7 @@ impl Lens {
             table_views: std::sync::Mutex::new(Vec::new()),
             augmentations,
             augmented_columns,
+            detail_columns: Default::default(),
             augment_scheduler: Arc::new(crate::dio::augment_scheduler::AugmentScheduler::new()),
             augment_worker_handles: std::sync::Mutex::new(Vec::new()),
             detail_state: std::sync::Mutex::default(),

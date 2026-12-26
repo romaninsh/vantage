@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.7.0 — 2026-12-26
+
+- `ColumnFamily::Duration` is the family of `duration`, `interval` and `TimeDelta` columns.
+- Conditions and sorts evaluated here compare two durations by length when both are CBOR tag 1002. Text such as `2h45m` and SurrealDB's tags 13 and 14 aren't compared by length: convert them with `vantage_types::temporal::duration_cell` first. A tag 1002 value that can't be read matches no `<`, `<=`, `>` or `>=`, and sorts after the durations that can.
+- Search and `like` match a duration by the text people see, `2h45m`.
+- In Rhai, a duration cell arrives as a `Duration`, and a `Duration` written to a record is stored as one.
+- **Breaking:** `where(column, "in", […])` and `"not_in"` refuse a list with `()` or `null()` in it. A list built from rows, such as `rows.map(|r| r.parent)`, fails when one is empty: filter the empty ones out first. Match rows without a value with `where(column, "is", null())`.
+- Fix: `<`, `<=`, `>` and `>=` evaluated here match nothing when the cell or the value is null, as in the databases. A row with a null `len` matched `len < 2h`. This holds for every column type.
+- Fix: dates stored as CBOR tag 1004 compare as dates and instants. Only the older tag 100 did.
+- Fix: sorting a column that mixes dates, instants and text can no longer panic. Dates and instants come first, then text.
+- The `contract` feature has `check_durations`, which takes a `DurationFixture`, for drivers that store durations.
+
 ## 3.6.2 — 2026-12-24
 
 - `vantage_vista::eval` no longer compares `Tag(13, "2h45m")` durations by length, which 3.6.1 added. Only `vantage-surrealdb` 3.8.0 read durations in that form, and 3.8.1 withdraws it.

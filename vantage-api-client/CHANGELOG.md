@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.2.0 — 2026-12-26
+
+- `type: duration` is a column type on REST and GraphQL tables. A response can hold `2h45m`, `PT2H45M` or `02:45:00`; a bare number is refused, so declare such a column `int`. Filters, inserts and request paths send ISO text, `PT2H45M`, and filters done in the client compare by length.
+- A REST filter on a duration column needs a length; null or empty text is refused.
+- GraphQL entity structs can have `chrono::TimeDelta` fields. A raw GraphQL select gives the API's own text.
+
 ## 3.1.0 — 2026-12-03
 
 - B2: `api.insert.body` is a script whose last expression is the request, so `let` and `if` statements work. A body that doesn't compile fails the table build, naming the line and quoting it. A body that ends in a statement, or is empty, is refused when rendered instead of sending `null`.

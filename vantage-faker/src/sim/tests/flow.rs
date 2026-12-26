@@ -2,7 +2,11 @@
 
 use std::time::Instant;
 
+use chrono::TimeDelta;
+use vantage_types::temporal;
+
 use super::*;
+use crate::FakerColumn;
 
 #[test]
 fn linear_script_keeps_its_locals_across_sleeps() {
@@ -50,6 +54,47 @@ fn sleepers_wake_in_time_order_across_sims() {
     run_for(&engine, 40, 1);
     let order: Vec<String> = rows(&log).iter().map(|r| text(r, "who")).collect();
     assert_eq!(order, ["fast", "mid", "slow"]);
+}
+
+/// A sim's own `minutes(n)` is a float, so it adds to a number; a stored
+/// duration reads as a `Duration`, and `sleep` and `wall_in` take either.
+#[test]
+fn sims_take_float_seconds_and_a_stored_duration() {
+    let store = store_with(&["log"]);
+    let length = temporal::duration(&TimeDelta::milliseconds(20_500));
+    store
+        .table("log")
+        .insert_as("trip", [("len".to_string(), length)].into_iter().collect())
+        .unwrap();
+    let script = r#"
+        sleep(minutes(5) + 10);
+        table().insert(#{ id: "float", at: now_secs() });
+        sleep(table().get("trip").len);
+        table().insert(#{ id: "duration", at: now_secs() });
+        let same = wall_in(table().get("trip").len) == wall_in(20.5);
+        table().insert(#{ id: "wall_in", same: same });
+    "#;
+    let engine = SimEngine::builder()
+        .store(&store)
+        .columns(
+            "log",
+            vec![
+                FakerColumn::new("at", "float"),
+                FakerColumn::new("len", "duration"),
+                FakerColumn::new("same", "bool"),
+            ],
+        )
+        .sim(SimDef::new("a", "log", script))
+        .manual_clock(start())
+        .start()
+        .unwrap();
+    run_for(&engine, 340, 10);
+    let log = store.table("log");
+    let at = |id: &str| num(&log.get(id).unwrap(), "at") - T0 as f64;
+    assert_eq!(at("float"), 310.0);
+    assert_eq!(at("duration"), 330.5);
+    let wall_in = log.get("wall_in").expect("wall_in takes a Duration");
+    assert_eq!(wall_in.get("same"), Some(&CborValue::Bool(true)));
 }
 
 #[test]

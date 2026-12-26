@@ -7,6 +7,7 @@ use vantage_expressions::Expression;
 use vantage_types::Record;
 
 use super::{Order, PaginationMode, RestApi};
+use crate::rest::RowFields;
 
 impl RestApi {
     /// The rows of `window`, with the envelope total when `total_key` is
@@ -20,7 +21,7 @@ impl RestApi {
         &self,
         table_name: &str,
         id_field: Option<&str>,
-        row_fields: &[String],
+        row_fields: &RowFields,
         window: Option<(i64, i64)>,
         order: Order<'_>,
         conditions: impl IntoIterator<Item = &'a Expression<CborValue>>,

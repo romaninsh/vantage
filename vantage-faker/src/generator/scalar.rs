@@ -6,6 +6,7 @@ use fake::Fake;
 use fake::faker::lorem::en::Word;
 use fake::rand::RngExt as _;
 use fake::rand::rngs::StdRng;
+use vantage_types::temporal;
 
 /// Round to `decimals` places; `None`/0 yields an integer.
 pub(crate) fn number(v: f64, decimals: Option<u8>) -> CborValue {
@@ -100,6 +101,9 @@ fn typed(s: &str, ty: &str) -> CborValue {
             s.parse::<f64>().ok().map(CborValue::Float)
         }
         "bool" | "boolean" => s.parse::<bool>().ok().map(CborValue::Bool),
+        "duration" | "interval" => temporal::parse_duration(s)
+            .ok()
+            .map(|d| temporal::duration(&d)),
         "json" => serde_json::from_str::<serde_json::Value>(s)
             .ok()
             .map(vantage_types::json_to_cbor),
@@ -214,6 +218,11 @@ mod tests {
         assert_eq!(
             pick(&mut rng(), &values, None, "int"),
             CborValue::Integer(12.into())
+        );
+        let values = vec!["1h 30m".to_string()];
+        assert_eq!(
+            pick(&mut rng(), &values, None, "duration"),
+            temporal::duration(&temporal::parse_duration("90m").unwrap())
         );
     }
 

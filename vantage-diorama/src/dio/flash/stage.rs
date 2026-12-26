@@ -10,6 +10,7 @@ use vantage_types::Record;
 use super::confirmed::{confirm, roll_back};
 use crate::dio::pending::PendingFlashGuard;
 use crate::dio::{Dio, DioEvent, DioInner};
+use crate::duration::convert;
 use crate::lens::CacheStatus;
 use crate::lens::hub::TableChange;
 use crate::ops::{ChangeFlash, Confirmation, FlashKind, FlashOutcome};
@@ -69,6 +70,16 @@ pub(crate) async fn settle(
     written: Result<FlashOutcome>,
 ) -> Result<FlashOutcome> {
     let inner = &dio.inner;
+    let written = written.map(|mut outcome| {
+        // An insert that found its id `Existed` wrote nothing, so the
+        // flash's value isn't the row's.
+        let known = match outcome.confirmation {
+            Confirmation::Existed => [None, None],
+            _ => [Some(flash.patch()), staged],
+        };
+        outcome.record = outcome.record.map(|row| with_durations(inner, row, known));
+        outcome
+    });
     match (flash.id(), written) {
         (Some(id), Ok(outcome)) => commit(dio, flash, id, pending, pre, staged, outcome).await,
         (Some(id), Err(err)) => {
@@ -105,6 +116,30 @@ pub(crate) async fn settle(
             Err(err)
         }
     }
+}
+
+/// `stored`, the row a write reported, with its durations in the carrier form.
+/// The write has landed, so one that doesn't read can't refuse it: it is
+/// logged, and the value of the first of `known` that has the column stands
+/// in for it. It is left out when none has.
+fn with_durations(
+    inner: &DioInner,
+    mut stored: Record<CborValue>,
+    known: [Option<&Record<CborValue>>; 2],
+) -> Record<CborValue> {
+    for (column, e) in convert(&mut stored, &inner.metadata) {
+        tracing::error!(
+            target: "vantage_diorama::flash",
+            table = %inner.cache_table_name,
+            error = %e,
+            "the write reported a value its column can't hold; it is ignored",
+        );
+        match known.iter().flatten().find_map(|row| row.get(&column)) {
+            Some(value) => stored.insert(column, value.clone()),
+            None => stored.shift_remove(&column),
+        };
+    }
+    stored
 }
 
 /// A confirmed staged flash. A backend may keep a new record under an id of

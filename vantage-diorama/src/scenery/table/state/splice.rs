@@ -45,7 +45,7 @@ impl SharedRows {
         let began = self.serving();
         let fetched = self.reader(&dio_inner).get_value_with_status(id).await?;
         let unconfirmed = matches!(fetched, Some((_, CacheStatus::Unconfirmed)));
-        let query = dio_inner.master.comparable(&self.view_query());
+        let query = dio_inner.comparable(&self.view_query());
         let admitted = fetched
             .map(|(rec, _)| rec)
             .filter(|rec| admitted_by_view(&dio_inner, &query, rec));

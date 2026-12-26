@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+pub mod durations;
 pub mod references;
 
 use std::sync::{Arc, Mutex};

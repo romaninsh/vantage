@@ -40,6 +40,7 @@ impl MongoTableShell {
             self.nested_path(field)
                 .ok_or_else(|| error!("Unknown column for condition", field = field))?
         };
+        coerce::refuse_duration(field, &condition.value)?;
         let operand = match self.typed_kind(condition) {
             Some(kind) => coerce::declared(field, kind, &condition.value)?,
             None => cbor_to_bson(&condition.value),

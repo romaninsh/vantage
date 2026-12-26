@@ -19,6 +19,7 @@ use vantage_vista::{VistaChange, VistaChangeStream};
 
 use super::admit::Admit;
 use crate::dio::{Dio, DioEvent, DioInner};
+use crate::duration::convert;
 use crate::lens::CacheStatus;
 use crate::lens::hub::TableChange;
 use crate::lens::spawn::EVENT_BUS_CAPACITY;
@@ -38,6 +39,25 @@ pub(super) enum Tail {
     Dropped,
 }
 
+/// How a pass went.
+pub(super) struct Pass {
+    /// The first change that failed to apply.
+    pub applied: Result<()>,
+    pub tail: Option<Tail>,
+    /// Whether the last re-read of the set worked, `None` when none was made.
+    pub reread: Option<bool>,
+}
+
+impl Pass {
+    fn dropped() -> Self {
+        Self {
+            applied: Ok(()),
+            tail: Some(Tail::Dropped),
+            reread: None,
+        }
+    }
+}
+
 /// Apply `first`, then every change `stream` has ready without waiting, in
 /// order, each judged by `admit`, to the Dio `dio` points at. Leaves the
 /// cache and the bus as [`Dio::apply_change`] one change at a time would:
@@ -45,20 +65,28 @@ pub(super) enum Tail {
 ///
 /// Changes `admit` can't judge cost one re-read of the set, once the ready
 /// changes are in, or after at most `MAX_RUN` more changes on a stream that
-/// stays ready. A change that fails doesn't stop the ones after it; the
-/// first error is returned once every change has been tried. The pass holds
-/// the Dio only while it applies a change, so a stream that never runs dry
-/// doesn't keep a dropped Dio alive.
+/// stays ready. So do rows holding a duration that can't be read, unless the
+/// row is outside the set whatever its length. The pushed row isn't cached,
+/// though the re-read caches what the master's own list returns for it. When
+/// that re-read fails it is published as [`DioEvent::RefreshFailed`] and
+/// reported in [`Pass::reread`], not as an error: retrying until the master
+/// can list the row would hold back every later change.
+///
+/// A change that fails doesn't stop the ones after it; the first error is
+/// returned once every change has been tried. The pass holds the Dio only
+/// while it applies a change, so a stream that never runs dry doesn't keep a
+/// dropped Dio alive.
 pub(super) async fn apply_ready(
     dio: &Weak<DioInner>,
     first: VistaChange,
     stream: &mut VistaChangeStream,
     admit: &Admit,
-) -> (Result<()>, Option<Tail>) {
+) -> Pass {
     let upgrade = || dio.upgrade().map(|inner| Dio { inner });
     let mut run = Run::default();
     let mut errors = FirstError::default();
-    let mut reread = false;
+    let mut owed = Reread::None;
+    let mut reread = None;
     let mut since_reread = 0;
     let mut next = Some(first);
     let tail = loop {
@@ -72,36 +100,72 @@ pub(super) async fn apply_ready(
             },
         };
         let Some(dio) = upgrade() else {
-            return (Ok(()), Some(Tail::Dropped));
+            return Pass::dropped();
         };
         // The other Dios over the table get the change as the backend
         // pushed it, not as this Dio's query judges it: a row leaving this
         // Dio's set may be entering theirs. It goes out once this Dio's
-        // cache holds it, so a Dio sharing that cache reads the new row.
-        let fact = dio.inner.publishes().then(|| pushed(&dio.inner, &change));
-        match admit.judge(change.into()) {
-            Some(change) => errors.keep(run.apply(&dio, change).await),
-            None => reread = true,
+        // cache holds it, so a Dio sharing that cache reads the new row. Of
+        // a row that can't be taken they hear only that it changed.
+        let mut change = ChangeEvent::from(change);
+        let (id, unread) = match change.row_mut() {
+            Some((id, row)) => (id.to_string(), convert(row, &dio.inner.metadata)),
+            None => Default::default(),
+        };
+        if unread.is_empty() {
+            let fact = dio.inner.publishes().then(|| pushed(&dio.inner, &change));
+            match admit.judge(change) {
+                Some(change) => errors.keep(run.apply(&dio, change).await),
+                None => owed = Reread::Retried,
+            }
+            run.facts.extend(fact);
+        } else {
+            match admit.turned_away(change, &unread) {
+                Some(change) => errors.keep(run.apply(&dio, change).await),
+                None => {
+                    for (_, e) in &unread {
+                        tracing::error!(
+                            table = %dio.inner.master.name(),
+                            id = %id,
+                            error = %e,
+                            "watch: a pushed row can't be read; re-reading the set",
+                        );
+                    }
+                    owed = owed.max(Reread::Once);
+                }
+            }
+            run.facts.push(TableChange::Recheck { id });
         }
-        run.facts.extend(fact);
         // A stream that stays ready doesn't hold a pending re-read back:
         // every `MAX_RUN` changes it runs, and the task yields.
         since_reread += 1;
-        if reread && since_reread >= MAX_RUN {
-            errors.keep(run.flush(&dio).await);
-            errors.keep(dio.apply_local(ChangeEvent::Invalidated).await);
-            (reread, since_reread) = (false, 0);
+        if owed != Reread::None && since_reread >= MAX_RUN {
+            reread = run.settle(&dio, owed, &mut errors).await.or(reread);
+            (owed, since_reread) = (Reread::None, 0);
             tokio::task::yield_now().await;
         }
     };
     let Some(dio) = upgrade() else {
-        return (Ok(()), Some(Tail::Dropped));
+        return Pass::dropped();
     };
-    errors.keep(run.flush(&dio).await);
-    if reread {
-        errors.keep(dio.apply_local(ChangeEvent::Invalidated).await);
+    reread = run.settle(&dio, owed, &mut errors).await.or(reread);
+    Pass {
+        applied: errors.into_result(),
+        tail,
+        reread,
     }
-    (errors.into_result(), tail)
+}
+
+/// The re-read of the set a pass owes for the changes it couldn't judge.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Reread {
+    None,
+    /// For rows that can't be read: tried once, and again by the follow
+    /// between later changes.
+    Once,
+    /// For any other change: a failure is an error of the pass, and the
+    /// follow retries it.
+    Retried,
 }
 
 /// The hub fact for a change the master pushed. A delete pushed over a
@@ -109,13 +173,17 @@ pub(super) async fn apply_ready(
 /// their own stream report it so), so unless this Dio covers the whole
 /// table the others re-check the row rather than delete it. A pushed row
 /// has never been through a detail pass, so it is judged `Incomplete`.
-fn pushed(inner: &DioInner, change: &VistaChange) -> TableChange {
+fn pushed(inner: &DioInner, change: &ChangeEvent) -> TableChange {
     match change {
-        VistaChange::Inserted { id, value } | VistaChange::Updated { id, value } => {
-            inner.upserted(id, value.clone(), CacheStatus::Incomplete)
+        ChangeEvent::Inserted { id, new: Some(row) }
+        | ChangeEvent::Updated { id, new: Some(row) } => {
+            inner.upserted(id, row.clone(), CacheStatus::Incomplete)
         }
-        VistaChange::Deleted { id } => inner.vanished(id),
-        _ => TableChange::Invalidated,
+        ChangeEvent::Inserted { id, new: None } | ChangeEvent::Updated { id, new: None } => {
+            TableChange::Recheck { id: id.clone() }
+        }
+        ChangeEvent::Deleted { id } => inner.vanished(id),
+        ChangeEvent::Invalidated => TableChange::Invalidated,
     }
 }
 
@@ -190,6 +258,24 @@ impl Run {
             self.flush(dio).await
         } else {
             Ok(())
+        }
+    }
+
+    /// Flush the run, then make the re-read `owed`. Returns whether that
+    /// worked, `None` when none was made.
+    async fn settle(&mut self, dio: &Dio, owed: Reread, errors: &mut FirstError) -> Option<bool> {
+        errors.keep(self.flush(dio).await);
+        match owed {
+            Reread::None => None,
+            // The follow re-reads the set for the error.
+            Reread::Once if errors.0.is_some() => None,
+            Reread::Once => Some(dio.try_reread().await),
+            Reread::Retried => {
+                let applied = dio.apply_local(ChangeEvent::Invalidated).await;
+                let worked = applied.is_ok();
+                errors.keep(applied);
+                Some(worked)
+            }
         }
     }
 

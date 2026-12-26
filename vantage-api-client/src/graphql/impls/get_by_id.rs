@@ -13,7 +13,9 @@ use vantage_table::table::Table;
 use vantage_table::traits::column_like::ColumnLike;
 use vantage_types::{Entity, Record};
 
+use crate::durations::is_duration;
 use crate::graphql::api::GraphqlApi;
+use crate::graphql::impls::lengths::duration_columns;
 use crate::graphql::impls::local_filter::pluck;
 use crate::graphql::impls::table_source::{
     list_rows, row_to_record, rows_under_root, select_from_table, value_to_string,
@@ -36,6 +38,11 @@ fn id_value<E: Entity<AnyGraphqlType>>(table: &Table<GraphqlApi, E>, id: &str) -
 /// Whether `column` is declared with an integer type.
 pub(crate) fn is_integer_column(column: Option<&Column<AnyGraphqlType>>) -> bool {
     column.is_some_and(|c| INTEGER_TYPES.contains(&c.get_type()))
+}
+
+/// Whether `column` is declared as a duration.
+pub(crate) fn is_duration_column(column: Option<&Column<AnyGraphqlType>>) -> bool {
+    column.is_some_and(|c| is_duration(c.get_type()))
 }
 
 /// `id` as the JSON value `column` compares with: an integer when the
@@ -65,25 +72,29 @@ pub(crate) async fn get_by_id<E: Entity<AnyGraphqlType>>(
 ) -> Result<Option<Record<AnyGraphqlType>>> {
     let id_value = id_value(table, id)?;
     let id_name = table.id_field_name();
+    let durations = duration_columns(table);
 
     // Without a filter argument a `limit` would cut the list before the id
     // is found, so list everything (narrowed locally) and pick the row by
     // its id column. The raw rows are searched rather than a keyed listing,
     // so an unrelated row with a missing or repeated id can't get in the way.
     if !api.can_filter() {
-        let select = select_from_table(table);
+        let select = select_from_table(table)?;
         let rows = list_rows(table, &select).await?;
         api.report_rows(rows.len());
         let found = rows
             .iter()
             .find(|row| pluck(row, &id_name).is_some_and(|v| value_to_string(v) == id));
         return match found {
-            Some(row) => Ok(Some(row_to_record(row, &select.fields, Some(&id_name))?.1)),
+            Some(row) => {
+                let (_id, rec) = row_to_record(row, &select.fields, Some(&id_name), &durations)?;
+                Ok(Some(rec))
+            }
             None => Ok(None),
         };
     }
 
-    let mut select = select_from_table(table);
+    let mut select = select_from_table(table)?;
     select
         .conditions
         .push(Column::<AnyGraphqlType>::new(&id_name).eq(AnyGraphqlType::untyped(id_value)));
@@ -98,7 +109,7 @@ pub(crate) async fn get_by_id<E: Entity<AnyGraphqlType>>(
     api.report_rows(arr.len());
     match arr.into_iter().next() {
         Some(row) => {
-            let (_id, rec) = row_to_record(&row, &select.fields, Some(&id_name))?;
+            let (_id, rec) = row_to_record(&row, &select.fields, Some(&id_name), &durations)?;
             Ok(Some(rec))
         }
         None => Ok(None),

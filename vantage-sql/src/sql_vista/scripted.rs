@@ -4,6 +4,7 @@
 
 use std::fmt::{Debug, Display};
 
+use ciborium::Value as CborValue;
 use vantage_core::{Result, error};
 use vantage_expressions::{Expression, Expressive, SelectableDataSource};
 use vantage_rhai::rhai::{Dynamic, Engine, EvalAltResult, FnPtr, NativeCallContext};
@@ -67,7 +68,15 @@ where
     T::Condition: From<Expression<T::Value>> + Into<Expression<T::Value>> + Send + Sync + 'static,
     T::Source: SelectSeed<T::Select, T::Value, T::Condition>,
     T::Select: Expressive<T::Value>,
-    T::Value: From<String> + From<i64> + From<f64> + From<bool> + Debug + Display + Send + Sync,
+    T::Value: From<String>
+        + From<i64>
+        + From<f64>
+        + From<bool>
+        + From<CborValue>
+        + Debug
+        + Display
+        + Send
+        + Sync,
     T::Column<T::AnyType>: Expressive<T::Value>,
     Identifier: Expressive<T::Value>,
 {
@@ -96,7 +105,15 @@ where
     T::Condition: From<Expression<T::Value>> + Into<Expression<T::Value>> + Send + Sync + 'static,
     T::Source: SelectSeed<T::Select, T::Value, T::Condition>,
     T::Select: Expressive<T::Value>,
-    T::Value: From<String> + From<i64> + From<f64> + From<bool> + Debug + Display + Send + Sync,
+    T::Value: From<String>
+        + From<i64>
+        + From<f64>
+        + From<bool>
+        + From<CborValue>
+        + Debug
+        + Display
+        + Send
+        + Sync,
     T::Column<T::AnyType>: Expressive<T::Value>,
     Identifier: Expressive<T::Value>,
 {

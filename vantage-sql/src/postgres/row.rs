@@ -5,6 +5,7 @@
 
 use ciborium::Value as CborValue;
 use sqlx::postgres::PgRow;
+use sqlx::postgres::types::PgInterval;
 use sqlx::{Column, Row, TypeInfo};
 use vantage_core::{Result, VantageError, error};
 use vantage_types::{Record, temporal};
@@ -93,6 +94,10 @@ pub(crate) fn bind_postgres_value<'q>(
             CborValue::Null => query.bind(None::<chrono::NaiveTime>),
             _ => query.bind(temporal::as_time(cbor).ok_or_else(refused)?),
         },
+        PostgresTypeVariants::Duration => match cbor {
+            CborValue::Null => query.bind(None::<PgInterval>),
+            _ => query.bind(interval_of(cbor).ok_or_else(refused)?),
+        },
         PostgresTypeVariants::Uuid => match cbor {
             CborValue::Null => query.bind(None::<String>),
             _ => query.bind(tagged_text(cbor, 9).ok_or_else(refused)?),
@@ -111,6 +116,53 @@ pub(crate) fn bind_postgres_value<'q>(
             _ => return Err(refused()),
         },
     })
+}
+
+/// A duration as an `interval` of microseconds only; `None` past what those hold.
+fn interval_of(value: &CborValue) -> Option<PgInterval> {
+    Some(PgInterval {
+        months: 0,
+        days: 0,
+        microseconds: temporal::as_duration(value)?.num_microseconds()?,
+    })
+}
+
+/// A stored `interval` as a duration, a day being 24 hours. A month has no
+/// fixed length, so an interval holding one (`infinity` too) is refused.
+fn interval_to_cbor(column: &str, interval: &PgInterval) -> Result<CborValue> {
+    if interval.months != 0 {
+        let held = interval_text(interval);
+        return Err(error!(
+            format!("`{column}` holds the interval {held}, which has no fixed length"),
+            column = column,
+            value = held
+        ));
+    }
+    let length = chrono::TimeDelta::days(interval.days.into())
+        + chrono::TimeDelta::microseconds(interval.microseconds);
+    Ok(temporal::duration(&length))
+}
+
+/// `interval` as PostgreSQL prints it, its years counted as months.
+fn interval_text(interval: &PgInterval) -> String {
+    match (interval.months, interval.days, interval.microseconds) {
+        (i32::MAX, i32::MAX, i64::MAX) => return "infinity".to_string(),
+        (i32::MIN, i32::MIN, i64::MIN) => return "-infinity".to_string(),
+        _ => {}
+    }
+    let mut parts = Vec::new();
+    for (count, one, many) in [
+        (interval.months, "mon", "mons"),
+        (interval.days, "day", "days"),
+    ] {
+        if count != 0 {
+            parts.push(format!("{count} {}", if count == 1 { one } else { many }));
+        }
+    }
+    if interval.microseconds != 0 {
+        parts.push(crate::types::clock(interval.microseconds));
+    }
+    parts.join(" ")
 }
 
 /// The text of `value`, plain or inside `tag`.
@@ -178,6 +230,9 @@ fn bind_by_cbor<'q>(query: PgQuery<'q>, cbor: &'q CborValue) -> Result<PgQuery<'
             CborValue::Text(s) => query.bind(s.as_str()),
             _ => return Err(unbindable(cbor)),
         },
+        CborValue::Tag(temporal::TAG_DURATION, _) => {
+            query.bind(interval_of(cbor).ok_or_else(|| unbindable(cbor))?)
+        }
         CborValue::Map(_) | CborValue::Array(_) => {
             query.bind(crate::types::cbor_to_json(cbor.clone()))
         }
@@ -197,19 +252,55 @@ fn unbindable(value: &CborValue) -> VantageError {
 ///
 /// Each value is stored as CBOR with the type variant inferred from the
 /// PostgreSQL column type, preserving full type fidelity.
-pub(crate) fn row_to_record(row: &PgRow) -> Record<AnyPostgresType> {
+pub(crate) fn row_to_record(row: &PgRow) -> Result<Record<AnyPostgresType>> {
     let mut record = Record::new();
     for col in row.columns() {
         let name = col.name().to_string();
         let type_name = col.type_info().name();
-        let (cbor, variant) = pg_column_to_cbor(row, col.ordinal(), type_name);
+        let (cbor, variant) = match read_interval(row, col.ordinal(), type_name) {
+            Some(length) => (length?, Some(PostgresTypeVariants::Duration)),
+            None => pg_column_to_cbor(row, col.ordinal(), type_name),
+        };
         let value = match variant {
             Some(v) => AnyPostgresType::with_variant(cbor, v),
             None => AnyPostgresType::untyped(cbor),
         };
         record.insert(name, value);
     }
-    record
+    Ok(record)
+}
+
+/// An `interval` or `interval[]` cell; `None` for a column of another type
+/// and for NULL.
+fn read_interval(row: &PgRow, ordinal: usize, type_name: &str) -> Option<Result<CborValue>> {
+    let column = row.columns()[ordinal].name();
+    let undecoded = |e: sqlx::Error| {
+        error!(
+            format!("`{column}`: an interval didn't decode"),
+            column = column,
+            details = e.to_string()
+        )
+    };
+    match type_name {
+        "INTERVAL" => match row.try_get::<Option<PgInterval>, _>(ordinal) {
+            Ok(interval) => interval.map(|i| interval_to_cbor(column, &i)),
+            Err(e) => Some(Err(undecoded(e))),
+        },
+        "INTERVAL[]" => match row.try_get::<Option<Vec<Option<PgInterval>>>, _>(ordinal) {
+            Ok(items) => items.map(|items| {
+                items
+                    .iter()
+                    .map(|item| match item {
+                        Some(interval) => interval_to_cbor(column, interval),
+                        None => Ok(CborValue::Null),
+                    })
+                    .collect::<Result<Vec<_>>>()
+                    .map(CborValue::Array)
+            }),
+            Err(e) => Some(Err(undecoded(e))),
+        },
+        _ => None,
+    }
 }
 
 /// Read a single column from a PostgreSQL row as CborValue, returning both the

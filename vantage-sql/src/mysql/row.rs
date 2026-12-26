@@ -5,10 +5,12 @@
 
 use ciborium::Value as CborValue;
 use sqlx::mysql::MySqlRow;
+use sqlx::mysql::types::MySqlTime;
 use sqlx::{Column, Row, TypeInfo};
 use vantage_core::{Result, VantageError, error};
 use vantage_types::{Record, temporal};
 
+use super::duration::{self, fitted};
 use super::types::{AnyMysqlType, MysqlTypeVariants};
 use crate::types::text_param;
 
@@ -77,6 +79,10 @@ pub(crate) fn bind_mysql_value<'q>(
             CborValue::Null => query.bind(None::<String>),
             _ => query.bind(mysql_time(cbor).ok_or_else(refused)?),
         },
+        MysqlTypeVariants::Duration => match cbor {
+            CborValue::Null => query.bind(None::<String>),
+            _ => query.bind(mysql_duration(cbor).ok_or_else(refused)?),
+        },
         MysqlTypeVariants::Blob => match cbor {
             CborValue::Null => query.bind(None::<Vec<u8>>),
             CborValue::Bytes(b) => query.bind(b.as_slice()),
@@ -100,6 +106,12 @@ fn mysql_date(value: &CborValue) -> Option<String> {
 
 fn mysql_time(value: &CborValue) -> Option<String> {
     temporal::as_time(value).map(|t| temporal::format_time(&t))
+}
+
+/// A duration as MySQL's text for a `TIME`, which the statement casts to one
+/// (`SqlDialect::parameter_cast`); `None` past what one holds.
+fn mysql_duration(value: &CborValue) -> Option<String> {
+    fitted(&temporal::as_duration(value)?).map(|length| duration::text(&length))
 }
 
 /// NULL, or the text of `value`, plain or inside `tag`, bound as text;
@@ -152,6 +164,9 @@ fn bind_by_cbor<'q>(query: MysqlQuery<'q>, cbor: &'q CborValue) -> Result<MysqlQ
         CborValue::Tag(temporal::TAG_TIME, _) => {
             query.bind(mysql_time(cbor).ok_or_else(|| unbindable(cbor))?)
         }
+        CborValue::Tag(temporal::TAG_DURATION, _) => {
+            query.bind(mysql_duration(cbor).ok_or_else(|| unbindable(cbor))?)
+        }
         // Decimal: its text, which MySQL parses.
         CborValue::Tag(10, inner) => match inner.as_ref() {
             CborValue::Text(s) => query.bind(s.as_str()),
@@ -172,19 +187,40 @@ fn unbindable(value: &CborValue) -> VantageError {
     .mark_invalid_value()
 }
 
-pub(crate) fn row_to_record(row: &MySqlRow) -> Record<AnyMysqlType> {
+/// Errors on a `TIME` past the type's range, which MariaDB's expressions can
+/// give.
+pub(crate) fn row_to_record(row: &MySqlRow) -> Result<Record<AnyMysqlType>> {
     let mut record = Record::new();
     for col in row.columns() {
         let name = col.name().to_string();
         let type_name = col.type_info().name();
-        let (cbor, variant) = mysql_column_to_cbor(row, col.ordinal(), type_name);
+        let (cbor, variant) = if type_name == "TIME" {
+            read_time(row, col.ordinal())?
+        } else {
+            mysql_column_to_cbor(row, col.ordinal(), type_name)
+        };
         let value = match variant {
             Some(v) => AnyMysqlType::with_variant(cbor, v),
             None => AnyMysqlType::untyped(cbor),
         };
         record.insert(name, value);
     }
-    record
+    Ok(record)
+}
+
+fn read_time(row: &MySqlRow, ordinal: usize) -> Result<(CborValue, Option<MysqlTypeVariants>)> {
+    let held = row.try_get::<Option<MySqlTime>, _>(ordinal).map_err(|e| {
+        let column = row.columns()[ordinal].name();
+        error!(
+            format!("`{column}`: a `TIME` didn't decode"),
+            column = column,
+            details = e.to_string()
+        )
+    })?;
+    Ok(match held.as_ref().map(duration::time_cell) {
+        Some((cell, variant)) => (cell, Some(variant)),
+        None => (CborValue::Null, None),
+    })
 }
 
 fn mysql_column_to_cbor(
@@ -311,11 +347,6 @@ fn mysql_column_to_cbor(
         "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB" | "BINARY" | "VARBINARY" => {
             if let Ok(v) = row.try_get::<Vec<u8>, _>(ordinal) {
                 return (CborValue::Bytes(v), Some(MysqlTypeVariants::Blob));
-            }
-        }
-        "TIME" => {
-            if let Ok(v) = row.try_get::<chrono::NaiveTime, _>(ordinal) {
-                return (temporal::time(&v), Some(MysqlTypeVariants::Time));
             }
         }
         "DATE" => {

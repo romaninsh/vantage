@@ -32,6 +32,7 @@ use crate::mongodb::validation::validation_failed;
 use crate::mongodb::view::undeclared_view;
 use crate::select::join::{alias_index, filter_uses_joins};
 use crate::select::{JoinColumn, MongoSelect};
+use crate::types::cbor::refuse_durations;
 use crate::types::{AnyMongoType, MongoType};
 
 /// Convert a `bson::Document` into a `Record<AnyMongoType>`, optionally
@@ -782,6 +783,7 @@ impl TableSource for MongoDB {
         E: Entity<Self::Value>,
     {
         self.ensure_writable(table.table_name())?;
+        refuse_durations(record)?;
         let coll = self.doc_collection(table.table_name());
         let mut doc = bson::Document::new();
         doc.insert("_id", id);
@@ -840,6 +842,7 @@ impl TableSource for MongoDB {
         E: Entity<Self::Value>,
     {
         self.ensure_writable(table.table_name())?;
+        refuse_durations(record)?;
         let coll = self.doc_collection(table.table_name());
         let table_filter = write_filter(self, table).await?;
         let mut replacement = bson::Document::new();
@@ -898,6 +901,7 @@ impl TableSource for MongoDB {
         E: Entity<Self::Value>,
     {
         self.ensure_writable(table.table_name())?;
+        refuse_durations(partial)?;
         let not_found = || error!("Record not found", id = id.to_string()).mark_not_found();
         let coll = self.doc_collection(table.table_name());
         let table_filter = write_filter(self, table).await?;
@@ -968,6 +972,7 @@ impl TableSource for MongoDB {
         E: Entity<Self::Value>,
     {
         self.ensure_writable(table.table_name())?;
+        refuse_durations(record)?;
         let coll = self.doc_collection(table.table_name());
         let mut doc = bson::Document::new();
         for (k, v) in record.iter() {
