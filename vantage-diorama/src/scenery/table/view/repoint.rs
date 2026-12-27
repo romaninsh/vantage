@@ -179,6 +179,8 @@ impl TableView {
     /// its rows on the reactor: a cache reseed, or a two-pass resort.
     fn reload(&self, rows: &SharedRows, has_viewport: bool) {
         if !rows.is_chunk_loaded() {
+            // The old rows' request can't end the view's fetch here.
+            rows.stop_fetching(self.id);
             rows.reload_notify.notify_one();
         } else if has_viewport {
             rows.refresh_loaded_viewport(Priority::Essential);

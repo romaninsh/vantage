@@ -246,6 +246,14 @@ impl SharedRows {
         }
     }
 
+    /// No request of `view` will be served here: the rows re-derive on the
+    /// reactor, whose failure the view must not wait out.
+    pub(crate) fn stop_fetching(&self, view: ViewId) {
+        if let Some(hook) = self.views.lock().unwrap().get_mut(&view) {
+            hook.fetching = false;
+        }
+    }
+
     /// The window `range`, loaded for `request`, failed. Each view that asked
     /// for rows of it, or still waits for its first answer, keeps `failure`,
     /// unless it has asked for other rows since: their own load is queued.
@@ -285,11 +293,13 @@ impl SharedRows {
             marked.push(*id);
             signals.extend(hook.signal.upgrade());
         }
-        for signal in signals {
-            signal.bump_stats();
-        }
+        // First, so a listener the stats wake reads the snapshot without
+        // the dropped rows.
         if dropped {
             self.bump_generation();
+        }
+        for signal in signals {
+            signal.bump_stats();
         }
         let ended = request.view.is_some_and(|view| marked.contains(&view));
         let shown = marked
@@ -380,10 +390,15 @@ impl SharedRows {
     /// Why rows `view` asked for aren't here: their window, or the list pass
     /// up to them, failed and none has loaded them since. A failed refresh of
     /// rows already held is no failure.
+    ///
+    /// Not while the view's own request is still being served: a list page
+    /// fails in a task of its own, and the request that waited for it ends
+    /// after. A view that saw the failure then and asked again would have its
+    /// new request ended by the old one.
     pub(crate) fn failure_for(&self, view: ViewId) -> Option<LoadFailure> {
         let (viewport, failed, failure) = {
             let views = self.views.lock().unwrap();
-            let hook = views.get(&view)?;
+            let hook = views.get(&view).filter(|hook| !hook.fetching)?;
             let (failed, failure) = *hook.failed.clone()?;
             (hook.viewport.clone().unwrap_or_default(), failed, failure)
         };

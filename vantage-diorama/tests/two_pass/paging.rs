@@ -249,11 +249,18 @@ fn failure(scenery: &Arc<dyn TableScenery>) -> Option<String> {
 
 /// A listing that fails before the view has an answer (its first page, or a
 /// later page of a view that lists to the end to search) is a failure, not a
-/// view that loads for ever; asking again lists on.
+/// view that loads for ever; asking again lists on. So is one after a search
+/// changed while the view's own request was still waiting.
 #[tokio::test]
 async fn a_failing_listing_without_an_answer_fails_the_view_until_asked_again() {
-    for (search, from) in [(None, 0), (Some("r"), 0), (Some("r"), 10)] {
-        let what = format!("search {search:?}, failing from {from}");
+    let cases = [
+        (None, 0, false),
+        (Some("r"), 0, false),
+        (Some("r"), 10, false),
+        (Some("r"), 10, true),
+    ];
+    for (search, from, ask_first) in cases {
+        let what = format!("search {search:?}, failing from {from}, asked first: {ask_first}");
         let fails_from = Arc::new(Mutex::new(None));
         if search.is_none() {
             *fails_from.lock().unwrap() = Some(from);
@@ -264,6 +271,9 @@ async fn a_failing_listing_without_an_answer_fails_the_view_until_asked_again() 
         if let Some(text) = search {
             poll_until("first page", || scenery.row(9).is_some()).await;
             *fails_from.lock().unwrap() = Some(from);
+            if ask_first {
+                scenery.set_viewport(20..30, 20..30);
+            }
             scenery.set_search(Some(text.into()));
         }
         poll_until(&what, || failure(&scenery).is_some()).await;
@@ -271,8 +281,10 @@ async fn a_failing_listing_without_an_answer_fails_the_view_until_asked_again() 
         assert_eq!(failure(&scenery).as_deref(), Some(LISTING_FAILED), "{what}");
         assert_eq!(scenery.view_stats().reachable, 0, "{what}");
         assert!(scenery.row(0).is_none(), "{what}");
-        let asked = offsets_of(&offsets).len();
-        assert_eq!(asked, if search.is_some() { 2 } else { 1 }, "{what}");
+        if !ask_first {
+            let asked = offsets_of(&offsets).len();
+            assert_eq!(asked, if search.is_some() { 2 } else { 1 }, "{what}");
+        }
 
         *fails_from.lock().unwrap() = None;
         scenery.set_viewport(0..0, 0..0);
