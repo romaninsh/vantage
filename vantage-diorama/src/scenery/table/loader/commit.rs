@@ -11,6 +11,7 @@ use crate::dio::DioEvent;
 use crate::lens::ChunkSink;
 use crate::scenery::enriched_record::EnrichedRecord;
 use crate::scenery::table::state::SharedRows;
+use crate::scenery::table::{LoadFailure, ViewportRequest};
 
 use super::guards::{PendingChunk, restore_bound_rows};
 use super::telemetry::{tap_cache_write, tap_payload_columns};
@@ -22,8 +23,15 @@ use vanished::{drop_unlisted, read_whole_set};
 /// inference, the "rows nobody can deliver" clamp and the generation bump.
 /// `viewport_loop` only calls this once `run_chunk_callback`'s future has
 /// resolved on its own — never raced against the viewport channel — so none
-/// of it can be cancelled.
-pub(super) async fn finish_chunk_load(state: &Arc<SharedRows>, pending: PendingChunk) {
+/// of it can be cancelled. `request` is the request the chunk was loaded for.
+/// Returns whether a failure already ended the load of the view that made
+/// it: then that view may have asked again since, and its new load isn't
+/// served by this one.
+pub(super) async fn finish_chunk_load(
+    state: &Arc<SharedRows>,
+    request: &ViewportRequest,
+    pending: PendingChunk,
+) -> bool {
     let PendingChunk {
         dio_inner,
         req,
@@ -81,6 +89,8 @@ pub(super) async fn finish_chunk_load(state: &Arc<SharedRows>, pending: PendingC
             // The window came back — whatever it contained, this view now has
             // an answer rather than a not-yet.
             let first_answer = !state.settled.load(std::sync::atomic::Ordering::SeqCst);
+            let copy_gone = state.drop_copied(&effective_range);
+            state.window_loaded(&effective_range);
             state.mark_settled("chunk load succeeded");
             state
                 .unconfirmed_seed
@@ -138,13 +148,14 @@ pub(super) async fn finish_chunk_load(state: &Arc<SharedRows>, pending: PendingC
             // load). Bump when a row changed (a refresh of byte-identical rows
             // leaves the flag clear), when the total moved (so `row_count`
             // consumers — scrollbars, `ListDio` — repaint), or when this load
-            // is the view's first answer: a view that read as loading now
-            // reads as loaded, with or without rows. A forced refetch that
+            // is the view's first answer, or its changed query's: a view that
+            // read as loading now reads as loaded, with or without rows, and
+            // the previous query's rows are gone. A forced refetch that
             // found the same rows and the same total repaints nothing: a page
             // polling every two seconds would otherwise redraw its grid every
             // two seconds.
             let dirty = state.take_load_dirty();
-            if dirty || total_changed || first_answer {
+            if dirty || total_changed || first_answer || copy_gone {
                 state.bump_generation();
             }
             // A full first page with no stated total is counted behind the
@@ -192,10 +203,14 @@ pub(super) async fn finish_chunk_load(state: &Arc<SharedRows>, pending: PendingC
             // slot goes back to the record it held, and a failed refresh is
             // once again invisible to the grid.
             restore_bound_rows(&writer);
+            // Before the bus hears of it, so a listener reads it as failed.
+            let failure = LoadFailure::caused(dio_inner.master.name(), &e);
+            let (shown, ended) = state.window_failed(request, &effective_range, &failure);
             // A background load gives up on the first transient failure by
             // design and the next refresh tries again, so its failure is
-            // not worth an error line; a load someone waited for is.
-            if priority.is_essential() {
+            // not worth an error line; a load someone waited for is, and so
+            // is one whose failure a view shows, cut short.
+            if priority.is_essential() || shown {
                 tracing::error!(
                     target: "vantage_diorama::viewport",
                     effective = ?effective_range,
@@ -224,8 +239,10 @@ pub(super) async fn finish_chunk_load(state: &Arc<SharedRows>, pending: PendingC
                 range: effective_range,
                 error: e.to_string(),
             });
+            return ended;
         }
     }
+    false
 }
 
 /// A window binds the master's plain rows. Once they are committed, a

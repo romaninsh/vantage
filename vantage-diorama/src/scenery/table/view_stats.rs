@@ -100,8 +100,8 @@ pub enum ViewState {
     /// No load has finished; the view has no answer yet.
     #[default]
     Loading,
-    /// The view can't answer its query ([`LoadState::Failed`]), or some rows
-    /// failed to load or to write.
+    /// The view can't answer its query or misses a window that failed
+    /// ([`LoadState::Failed`]), or some rows failed to load or to write.
     Failed,
     /// Some rows carry an optimistic write still in flight.
     PendingWrites,

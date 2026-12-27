@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.5.1 — 2026-12-27
+
+- Fix: rows that fail to load no longer look as if they were still loading. A view whose viewport misses rows because their window, list page or whole copy failed reads `LoadState::Failed` and `ViewState::Failed`. It keeps the rows it holds and still scrolls. `subscribe_view_stats` signals the failure; `subscribe` doesn't, since no row moved. Declaring the viewport again, or a refresh, asks for the rows once more. Before, the view read as loaded with those rows missing.
+- If you treat `LoadState::Failed` as "no rows", check `ViewStats::reachable`: above 0, the view still has rows to show.
+- The message of such a failure is a fixed sentence with the source's numeric status, if it has one. The error itself, which may hold a query or an address, only goes to the log.
+- Fix: when the first load of a changed query fails, the previous query's rows no longer stay on screen as if they answered it.
+
 ## 2.5.0 — 2026-12-26
 
 - `Sum`, `Avg`, `Min` and `Max` over a duration column give durations. When a value can't be read, the aggregate gives the reason.

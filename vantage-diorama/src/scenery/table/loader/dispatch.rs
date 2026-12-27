@@ -73,6 +73,9 @@ pub(super) async fn run_chunk_callback(
         return None;
     }
 
+    // Rows copied from the previous query are no answer to serve from.
+    let force_load = force_load || state.copied.load(std::sync::atomic::Ordering::SeqCst);
+
     // An empty viewport asks for no rows, and no rows is not an answer. A
     // closing grid declares one, and so does a grid mounted over a view
     // with nothing to show yet; either can coalesce with the load the view

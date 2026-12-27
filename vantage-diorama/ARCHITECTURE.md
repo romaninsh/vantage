@@ -550,7 +550,9 @@ of the rows it didn't reach.
   copies the whole set through `or_eager` when the master refused something.
 - `Failed(LoadFailure)`: the master rejected a clause, or refused one with no
   complete set to evaluate it over. The view holds no rows until its query
-  changes. It never shows a window as the filtered set.
+  changes. It never shows a window as the filtered set. Also a view whose
+  viewport misses rows because their window failed: it keeps the rows it
+  holds and still scrolls.
 
 ### `EnrichedRecord`
 
@@ -638,9 +640,22 @@ taken together the order is fixed: `rows` before `id_to_idx`, and
   start that fails, or a live subscription that can't be made.
 - **Writes.** `Dio::flash` returns the write's error after the rollback, and
   the views show `WriteFailed` for the row.
-- **Loads.** A failed window publishes `LoadFailed` and leaves the visible map
-  as it was. A view that can't answer its query reads `LoadState::Failed`
-  with a `LoadFailure` naming the table and the clause.
+- **Loads.** A failed window or list page publishes `LoadFailed` and leaves
+  the visible map as it was. A view that asked for rows of it, and still
+  misses them, reads `LoadState::Failed` until it asks again (its next
+  viewport), a refresh of the whole set asks for it, the rows load, or its
+  query changes. A change to one row re-reads the block around the viewport,
+  a failed window included, because that read settles an edited row; so a
+  source that keeps refusing is asked once per change. The failure moves the
+  view stats, not the generation, since a grid re-declares its viewport on
+  each generation and would ask for ever. A failed refresh of held rows
+  changes nothing. When the first load of a changed query fails, the previous
+  query's rows, kept on screen until then, are dropped: they don't answer it.
+  A failed whole copy is made again at the view's next viewport that shows
+  rows. A view that can't answer its query reads `LoadState::Failed` with a
+  `LoadFailure` naming the table and the clause. For rows that failed to load,
+  the message is a fixed sentence with the error's numeric `status`, if it has
+  one; only the log has the error.
 - **Background work.** Timer refreshes, `max_age` refreshes and scenery
   `refresh_source` calls log their errors. None of them poisons the Dio; the
   next trigger runs again.

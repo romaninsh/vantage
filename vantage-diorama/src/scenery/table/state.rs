@@ -142,6 +142,11 @@ pub(crate) struct SharedRows {
     /// changed row is spliced in only once the rows match their query.
     pub(crate) placed: AtomicBool,
 
+    /// Whether the rows are still those copied from the view's previous
+    /// query: they keep the grid from blanking until the first window of
+    /// this one lands or fails, and never count as its answer.
+    pub(crate) copied: AtomicBool,
+
     /// Whether the rows are a warm cache's, seated at open, that no window
     /// from the source has confirmed yet: a guess at the answer and at its
     /// order. A view that changes its query in that moment drops them
@@ -180,6 +185,8 @@ pub(crate) struct SharedRows {
     /// Where the answer to `query` comes from. See
     /// [`Serving`](super::plan::Serving).
     pub(crate) serving: RwLock<super::plan::Serving>,
+    /// Whether the whole copy the rows wait for repeats one that failed.
+    pub(crate) recopying: AtomicBool,
     /// Dropdown / autocomplete projection: serve the cheap list columns and
     /// **skip the detail pass** even on a two-pass table. The list pass still
     /// runs (rows carry id + title columns); per-row hydration never fires.
@@ -198,6 +205,9 @@ pub(crate) struct SharedRows {
     /// Woken when `list_in_flight` clears, so a viewport waiting on a list
     /// page another caller started continues once it ends.
     pub(crate) list_done: Notify,
+    /// Whether the last list pass failed, so the index misses rows the next
+    /// request lists again.
+    pub(crate) list_failed: AtomicBool,
     /// The batched reseed a moved row asks for on a refined view.
     pub(crate) coalescer: Arc<super::two_pass::Coalescer>,
     /// Held across one refined reseed, read to install. Reseeds start from

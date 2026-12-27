@@ -1,12 +1,13 @@
 //! Re-listing a two-pass index after a whole-set change.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use crate::dio::DioEvent;
 use crate::dio::query_index::QueryIndex;
 
 use super::super::state::SharedRows;
-use super::list::{list_page_into, page_limit};
+use super::list::{list_page_into, page_limit, report_failure};
 use super::{refine, variant_key};
 
 /// Re-derive the scenery's index from a fresh list pass — the two-pass
@@ -55,6 +56,7 @@ pub(crate) async fn refresh_index(state: &Arc<SharedRows>) {
         let appended = match list_page_into(state, &dio_inner, &fresh, limit).await {
             Ok(listed) => listed.ids,
             Err(e) => {
+                report_failure(state, &dio_inner, &e, false);
                 state.clear_list_in_flight();
                 let _ = dio_inner.event_bus.send(DioEvent::LoadFailed {
                     range: fresh.len()..fresh.len(),
@@ -68,6 +70,7 @@ pub(crate) async fn refresh_index(state: &Arc<SharedRows>) {
             break;
         }
     }
+    state.list_failed.store(false, Ordering::SeqCst);
     state.clear_list_in_flight();
 
     // Register the new spine first: `reseed_filtered` derives the visible set

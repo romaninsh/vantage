@@ -103,8 +103,12 @@ impl SharedRows {
     /// A two-pass index still listing has the total its source stated, if
     /// any; without one it has only a lower bound, the length listed so far.
     /// A view the cache holds whole counts its own rows once it has an
-    /// answer.
+    /// answer. A query the master rejected outright, which has no plan, has
+    /// no rows, however often it is asked.
     fn stats_total(&self, loaded: usize, load: &LoadState) -> (Option<usize>, bool) {
+        if matches!(load, LoadState::Failed(_)) && self.view_plan().is_none() {
+            return (Some(0), true);
+        }
         if let Some(index) = self.index() {
             let len = if self.local_refine() {
                 loaded

@@ -49,6 +49,7 @@ impl TableView {
         // Leaving the old rows aborts their work when this was their last
         // view: a load in flight for the old query never lands anywhere.
         let mut hook = old.detach(self.id).unwrap_or_else(|| self.hook());
+        hook.failed = None;
         let viewport = hook.viewport.clone();
         if !self.sugared
             && let Some(live) = dio.shared_rows(&key)

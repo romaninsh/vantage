@@ -106,6 +106,8 @@ async fn set_filters_to_a_rejected_column_withholds_the_rows() -> Result<()> {
     let before = calls.load(Ordering::SeqCst);
     view.set_filters(vec![red_colour()]);
     assert_fails(&view, Clause::Filter("colour".into()));
+    let stats = view.view_stats();
+    assert_eq!((stats.total, stats.total_exact), (Some(0), true));
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_fails(&view, Clause::Filter("colour".into()));
     assert_eq!(calls.load(Ordering::SeqCst), before, "no load for it");
