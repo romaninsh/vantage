@@ -2,17 +2,29 @@
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use crate::dio::DioInner;
 use crate::dio::augment_scheduler::AugmentTicket;
+use crate::dio::query_index::QueryIndex;
 use crate::scenery::enriched_record::{EnrichedRecord, RowStatus};
 
-use super::super::ViewportRequest;
 use super::super::view::ViewId;
 use super::super::view_stats::TotalKind;
+use super::super::{LoadFailure, ViewportRequest};
 use super::SharedRows;
 
 const ATTACH_REPULL_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn covers(range: &Range<usize>, inner: &Range<usize>) -> bool {
+    range.start <= inner.start && inner.end <= range.end
+}
+
+/// The rows in both ranges; an empty range when there are none.
+fn overlap(a: &Range<usize>, b: &Range<usize>) -> Range<usize> {
+    let start = a.start.max(b.start);
+    start..a.end.min(b.end).max(start)
+}
 
 impl SharedRows {
     /// The cache this view reads rows from: the Dio's own, or the sugared
@@ -230,7 +242,181 @@ impl SharedRows {
         if let Some(hook) = self.views.lock().unwrap().get_mut(&view) {
             hook.viewport = Some(range);
             hook.fetching = true;
+            hook.failed = None;
         }
+    }
+
+    /// No request of `view` will be served here: the rows re-derive on the
+    /// reactor, whose failure the view must not wait out.
+    pub(crate) fn stop_fetching(&self, view: ViewId) {
+        if let Some(hook) = self.views.lock().unwrap().get_mut(&view) {
+            hook.fetching = false;
+        }
+    }
+
+    /// The window `range`, loaded for `request`, failed. Each view that asked
+    /// for rows of it, or still waits for its first answer, keeps `failure`,
+    /// unless it has asked for other rows since: their own load is queued.
+    /// Returns whether a view now shows the failure, and whether the view
+    /// that made `request` was among those whose load it ended.
+    ///
+    /// Signals the views' stats, not their generation: no row moved, and a
+    /// consumer that re-declares its viewport on each generation would ask a
+    /// source that refuses for ever. The one exception is the first window
+    /// of a changed query, whose failure takes the previous query's rows off
+    /// the screen, once.
+    pub(crate) fn window_failed(
+        &self,
+        request: &ViewportRequest,
+        range: &Range<usize>,
+        failure: &LoadFailure,
+    ) -> (bool, bool) {
+        let dropped = self.drop_copied(&(0..0));
+        if dropped {
+            self.settled.store(false, Ordering::SeqCst);
+            self.placed.store(false, Ordering::SeqCst);
+        }
+        let settled = self.settled.load(Ordering::SeqCst);
+        let mut marked = Vec::new();
+        let mut signals = Vec::new();
+        for (id, hook) in self.views.lock().unwrap().iter_mut() {
+            let viewport = hook.viewport.clone().unwrap_or_default();
+            let own = request.view == Some(*id) && covers(&request.range, &viewport);
+            if hook.fetching && !own {
+                continue;
+            }
+            if settled && overlap(&viewport, range).is_empty() {
+                continue;
+            }
+            hook.fetching = false;
+            hook.failed = Some(Box::new((range.clone(), failure.clone())));
+            marked.push(*id);
+            signals.extend(hook.signal.upgrade());
+        }
+        // First, so a listener the stats wake reads the snapshot without
+        // the dropped rows.
+        if dropped {
+            self.bump_generation();
+        }
+        for signal in signals {
+            signal.bump_stats();
+        }
+        let ended = request.view.is_some_and(|view| marked.contains(&view));
+        let shown = marked
+            .into_iter()
+            .any(|view| self.failure_for(view).is_some());
+        (shown, ended)
+    }
+
+    /// The first window of a changed query was answered: drop the rows
+    /// copied from the previous query, except those in `loaded`, which the
+    /// window replaced. Returns whether the rows were still that copy.
+    pub(crate) fn drop_copied(&self, loaded: &Range<usize>) -> bool {
+        if !self.copied.swap(false, Ordering::SeqCst) {
+            return false;
+        }
+        {
+            let mut rows = self.rows.write().unwrap();
+            let stale: Vec<usize> = rows
+                .keys()
+                .copied()
+                .filter(|idx| !loaded.contains(idx))
+                .collect();
+            for idx in &stale {
+                rows.remove(idx);
+            }
+        }
+        self.write_id_to_idx(|ids| ids.retain(|_, idx| loaded.contains(idx)));
+        true
+    }
+
+    /// Whether the last list pass failed and left `index` without an answer
+    /// to the query: no row, or, on a refined view, not every row.
+    pub(crate) fn lists_short(&self, index: &QueryIndex) -> bool {
+        self.list_failed.load(Ordering::SeqCst)
+            && !index.is_complete()
+            && (index.is_empty() || self.local_refine())
+    }
+
+    /// The list pass failed. A view whose rows it was to list, or which has
+    /// no answer without it, keeps `failure`; `asked` is false for a refresh
+    /// of rows already listed, whose failure changes nothing on screen.
+    ///
+    /// Without a listed row, or while a refined view's index is short of its
+    /// end, the rows on screen answer no query of the view, so they go.
+    /// Otherwise only the views' stats are signalled, as for
+    /// [`window_failed`](Self::window_failed).
+    pub(crate) fn list_failed(&self, failure: &LoadFailure, asked: bool) {
+        let Some(index) = self.index() else {
+            return;
+        };
+        self.list_failed.store(true, Ordering::SeqCst);
+        let unanswered = self.lists_short(&index);
+        let mut moved = false;
+        if unanswered {
+            moved = !self.rows.read().unwrap().is_empty();
+            self.clear_rows();
+            self.unsettle();
+        }
+        let mut signals = Vec::new();
+        for hook in self.views.lock().unwrap().values_mut() {
+            let end = hook.viewport.as_ref().map_or(0, |range| range.end);
+            if unanswered || (asked && end > index.len()) {
+                hook.failed = Some(Box::new((index.len()..usize::MAX, failure.clone())));
+                signals.extend(hook.signal.upgrade());
+            }
+        }
+        for signal in signals {
+            signal.bump_stats();
+        }
+        if moved {
+            self.bump_generation();
+        }
+    }
+
+    /// The window `range` loaded: the views whose failed rows it covers are
+    /// rid of their failure.
+    pub(crate) fn window_loaded(&self, range: &Range<usize>) {
+        for hook in self.views.lock().unwrap().values_mut() {
+            let viewport = hook.viewport.clone().unwrap_or_default();
+            if let Some(missed) = &hook.failed
+                && covers(range, &overlap(&viewport, &missed.0))
+            {
+                hook.failed = None;
+            }
+        }
+    }
+
+    /// Why rows `view` asked for aren't here: their window, or the list pass
+    /// up to them, failed and none has loaded them since. A failed refresh of
+    /// rows already held is no failure.
+    ///
+    /// Not while the view's own request is still being served: a list page
+    /// fails in a task of its own, and the request that waited for it ends
+    /// after. A view that saw the failure then and asked again would have its
+    /// new request ended by the old one.
+    pub(crate) fn failure_for(&self, view: ViewId) -> Option<LoadFailure> {
+        let (viewport, failed, failure) = {
+            let views = self.views.lock().unwrap();
+            let hook = views.get(&view).filter(|hook| !hook.fetching)?;
+            let (failed, failure) = *hook.failed.clone()?;
+            (hook.viewport.clone().unwrap_or_default(), failed, failure)
+        };
+        let index = self.index();
+        let listed = index.as_ref().is_some_and(|index| index.is_complete());
+        if listed || (index.is_none() && !self.is_chunk_loaded()) {
+            return None;
+        }
+        if !self.settled.load(Ordering::SeqCst) {
+            return Some(failure);
+        }
+        let total = self.total.read().unwrap().unwrap_or(usize::MAX);
+        if let Some(index) = index {
+            return (viewport.end.min(total) > index.len()).then_some(failure);
+        }
+        let wanted = overlap(&overlap(&viewport, &failed), &(0..total));
+        let held = self.rows.read().unwrap().range(wanted.clone()).count();
+        (held < wanted.len()).then_some(failure)
     }
 
     /// A request of `view` over `range` was served, loaded or failed: the
@@ -247,7 +433,7 @@ impl SharedRows {
             let covered = hook
                 .viewport
                 .as_ref()
-                .is_some_and(|asked| range.start <= asked.start && asked.end <= range.end);
+                .is_some_and(|asked| covers(range, asked));
             if !(hook.fetching && covered) {
                 return;
             }

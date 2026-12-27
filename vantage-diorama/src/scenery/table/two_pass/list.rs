@@ -5,14 +5,17 @@ mod fetch;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use ciborium::Value as CborValue;
+use vantage_core::VantageError;
 use vantage_types::Record;
 
 use crate::dio::query_index::QueryIndex;
 use crate::dio::{DioEvent, DioInner};
 use crate::lens::CacheStatus;
 
+use super::super::LoadFailure;
 use super::super::state::SharedRows;
 use super::{cached, enriched, refine};
 
@@ -108,6 +111,11 @@ pub(crate) async fn run_list_page(state: Arc<SharedRows>) {
 
     let result = list_pages(&state, &dio_inner, &index).await;
 
+    // Before the flight clears: a viewport waiting on it reads the outcome.
+    match &result {
+        Ok(_) => state.list_failed.store(false, Ordering::SeqCst),
+        Err(e) => report_failure(&state, &dio_inner, e, true),
+    }
     state.clear_list_in_flight();
 
     match result {
@@ -144,6 +152,24 @@ pub(crate) async fn run_list_page(state: Arc<SharedRows>) {
     }
 }
 
+/// Log the whole `error` of a list pass and record it on the views it leaves
+/// without rows; see [`SharedRows::list_failed`] for `asked`.
+pub(super) fn report_failure(
+    state: &SharedRows,
+    dio_inner: &DioInner,
+    error: &VantageError,
+    asked: bool,
+) {
+    let table = dio_inner.master.name();
+    tracing::error!(
+        target: "vantage_diorama::viewport",
+        table = %table,
+        error = %error,
+        "the list pass failed",
+    );
+    state.list_failed(&LoadFailure::caused(table, error), asked);
+}
+
 /// List forward until the index covers `range` or the set ends: what a
 /// viewport does before the detail pass. A range starting past the rows the
 /// view could reach, read once on entry, lists one page, so one request never
@@ -153,7 +179,8 @@ pub(crate) async fn run_list_page(state: Arc<SharedRows>) {
 /// future leaves a running page to finish and continues from where it ends.
 /// A page another caller started is waited for, not repeated. A page that
 /// leaves the index as long as it was ends the listing: a failed page is
-/// asked for once per request.
+/// asked for once per request. A view that an earlier failure left without an
+/// answer lists again whatever the range: only the list pass can answer it.
 pub(crate) async fn list_to_cover(state: &Arc<SharedRows>, range: &Range<usize>) {
     let Some(dio_inner) = state.dio_weak.upgrade() else {
         return;
@@ -164,6 +191,9 @@ pub(crate) async fn list_to_cover(state: &Arc<SharedRows>, range: &Range<usize>)
     let past_reach = range.start >= state.stats.snapshot().reachable;
     let mut pages = 0;
     let mut before = None;
+    // Read before waiting: a list pass failing meanwhile answered this
+    // request too.
+    let retries = state.list_failed.load(Ordering::SeqCst);
     loop {
         wait_for_list(state).await;
         let Some(index) = state.index() else {
@@ -173,14 +203,16 @@ pub(crate) async fn list_to_cover(state: &Arc<SharedRows>, range: &Range<usize>)
         // stop, so a source that is down costs one call per request, and
         // asking again tries again.
         match before {
+            Some(_) if state.list_failed.load(Ordering::SeqCst) => return,
             Some(len) if index.len() <= len => return,
             Some(_) => pages += 1,
             None => {}
         }
         // An empty index waits for the opening list page, which may not
         // have claimed the flight yet; listing here would race it.
-        if index.is_empty() || index.is_complete() || index.len() >= range.end || state.is_failed()
-        {
+        let retry = retries && before.is_none() && state.lists_short(&index);
+        let covered = index.is_empty() || index.len() >= range.end;
+        if index.is_complete() || state.is_failed() || (covered && !retry) {
             return;
         }
         if past_reach && pages == 1 {

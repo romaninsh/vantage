@@ -32,11 +32,18 @@ impl SharedRows {
             Serving::Cache if self.paged && !self.two_pass => {
                 if let Err(e) = dio_inner.copy_whole().await {
                     if self.still_serving(&began) {
-                        let failure = LoadFailure::new(dio_inner.master.name(), e.to_string());
+                        tracing::error!(
+                            target: "vantage_diorama::viewport",
+                            table = %dio_inner.master.name(),
+                            error = %e,
+                            "the whole copy a view waits on failed",
+                        );
+                        let failure = LoadFailure::caused(dio_inner.master.name(), &e);
                         self.fail(&dio_inner, failure);
                     }
                     return Ok(());
                 }
+                self.recopying.store(false, Ordering::SeqCst);
                 if !self.still_serving(&began) {
                     return Ok(());
                 }

@@ -70,7 +70,7 @@ pub(crate) struct ViewportRequest {
 /// same picture, opposite meanings. A test or a profiler waits for `Loading` to
 /// end before asserting, and for `Complete` before claiming a total.
 /// [`Failed`](Self::Failed) means the view has no honest answer for its
-/// query and shows no rows.
+/// query and shows no rows, or that rows it asked for failed to load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LoadState {
@@ -84,6 +84,12 @@ pub enum LoadState {
     /// The view can't answer its current query: the master rejected a
     /// clause, or refused one the view has no complete set to evaluate
     /// over. The view holds no rows until the query changes.
+    ///
+    /// Also a view whose viewport misses rows because the window over them
+    /// failed to load. The rows it holds stay, and it still scrolls.
+    /// Declaring the viewport again, or a refresh, asks for the window once
+    /// more; nothing does so by itself. [`TableScenery::subscribe_view_stats`]
+    /// signals this failure, [`TableScenery::subscribe`] doesn't: no row moved.
     Failed(LoadFailure),
 }
 

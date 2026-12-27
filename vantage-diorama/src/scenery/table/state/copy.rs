@@ -103,6 +103,7 @@ impl SharedRows {
             total_ever_stated: AtomicBool::new(false),
             settled: AtomicBool::new(false),
             placed: AtomicBool::new(false),
+            copied: AtomicBool::new(false),
             unconfirmed_seed: AtomicBool::new(false),
             omits_failed_rows: AtomicBool::new(false),
             paged: init.paged,
@@ -110,11 +111,13 @@ impl SharedRows {
             two_pass,
             view_plan: RwLock::new(None),
             serving: RwLock::new(copy.map_or(Serving::Windows, SharedRows::serving)),
+            recopying: AtomicBool::new(false),
             titles_only: init.titles_only,
             index: RwLock::new(None),
             sweep_ticket,
             list_in_flight: Mutex::new(false),
             list_done: Notify::new(),
+            list_failed: AtomicBool::new(false),
             coalescer: Arc::default(),
             reseed_lock: tokio::sync::Mutex::new(()),
             debug_tap: dio.tap().clone(),
@@ -162,6 +165,7 @@ impl SharedRows {
         *self.rows.write().unwrap() = old.rows.read().unwrap().clone();
         let id_to_idx = old.id_to_idx.read().unwrap().clone();
         self.write_id_to_idx(|ids| *ids = id_to_idx);
+        self.copied.store(true, Ordering::SeqCst);
         // A two-pass total is what the source stated for the old query's
         // listing; the new query's listing states its own. Another order
         // holds the same set, so its total, counted or not, stands, and so

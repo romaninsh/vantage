@@ -32,6 +32,10 @@ impl TableView {
                 Placing::Unplaced(cap) => cap.shared_range(loaded, 0, shared.two_pass),
             };
             let before = self.fetching(&shared);
+            // A closing grid shows no rows: nobody waits for the copy.
+            if !shown.is_empty() {
+                shared.retry_copy();
+            }
             self.ask(&shared, range);
             if self.repull_on_viewport.swap(false, Ordering::SeqCst) {
                 shared.repull_for_attach(self.id);

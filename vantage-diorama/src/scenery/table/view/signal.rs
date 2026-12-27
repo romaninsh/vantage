@@ -16,6 +16,7 @@ use tokio::sync::watch;
 
 use crate::dio::Generation;
 use crate::dio::augment_scheduler::AugmentTicket;
+use crate::scenery::table::LoadFailure;
 
 /// One view's generation (rows moved) and view-stats (snapshot moved)
 /// channels.
@@ -69,6 +70,9 @@ pub(crate) struct ViewHook {
     /// queued or running: set when it is asked for, cleared once a request
     /// of the view covering it is served, whether it loaded or failed.
     pub(crate) fetching: bool,
+    /// The last window that failed to load over rows this view asked for.
+    /// Gone once the view asks again or changes its query, or the rows load.
+    pub(crate) failed: Option<Box<(Range<usize>, LoadFailure)>>,
     /// The view's place in the augment scheduler's round robin; a two-pass
     /// viewport hydrates under it. `None` off two-pass.
     pub(crate) ticket: Option<Arc<AugmentTicket>>,
@@ -87,6 +91,7 @@ impl ViewHook {
             signal: Arc::downgrade(signal),
             viewport: None,
             fetching: false,
+            failed: None,
             ticket,
             capped,
         }

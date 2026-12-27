@@ -1,6 +1,9 @@
 //! [`LoadFailure`]: why a view shows no rows for its query.
 
+use std::error::Error;
 use std::fmt;
+
+use vantage_core::VantageError;
 
 /// The clause a [`LoadFailure`] names: a condition or the order, on its
 /// column, or the search.
@@ -30,6 +33,10 @@ impl fmt::Display for Clause {
 /// has no complete set to evaluate over, the view withholds its rows rather
 /// than present a window as the filtered set. `clause` names the clause when
 /// it is known.
+///
+/// Rows that failed to load name no clause, and `message` is a fixed
+/// sentence with at most the source's status: the error itself may carry a
+/// query, an address or a password, so it only goes to the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LoadFailure {
@@ -48,10 +55,27 @@ impl LoadFailure {
         }
     }
 
+    /// The failure of a load that ended in `error`. The caller logs the
+    /// error.
+    pub(crate) fn caused(table: impl Into<String>, error: &VantageError) -> Self {
+        let status = status_of(error).map_or(String::new(), |s| format!(" (status {s})"));
+        Self::new(
+            table,
+            format!("Could not load these rows{status}. The app log has the reason."),
+        )
+    }
+
     pub(crate) fn naming(mut self, clause: Clause) -> Self {
         self.clause = Some(clause);
         self
     }
+}
+
+/// The `status` field of `error` or of the first source that has a numeric
+/// one.
+fn status_of(error: &VantageError) -> Option<u32> {
+    std::iter::successors(Some(error), |&e| e.source()?.downcast_ref::<VantageError>())
+        .find_map(|e| e.context.get("status")?.trim_matches('"').parse().ok())
 }
 
 impl fmt::Display for LoadFailure {

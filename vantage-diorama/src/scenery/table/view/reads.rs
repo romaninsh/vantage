@@ -81,6 +81,13 @@ impl TableView {
                 ..nothing
             };
         }
+        // Rows missing because their window failed; `Stale` while a refresh
+        // asks for them again. The view still scrolls, so `reachable` stands.
+        let window_failed =
+            stats.state != ViewState::Stale && shared.failure_for(self.id).is_some();
+        if window_failed {
+            stats.state = ViewState::Failed;
+        }
         match self.placing(&shared) {
             Placing::Whole => stats,
             Placing::Capped(cap, _) => stats.capped(cap.n()),
@@ -90,6 +97,7 @@ impl TableView {
                 total_exact: false,
                 state: match compute_load_state(&shared) {
                     LoadState::Failed(_) => ViewState::Failed,
+                    _ if window_failed => ViewState::Failed,
                     _ => ViewState::Loading,
                 },
                 ..nothing

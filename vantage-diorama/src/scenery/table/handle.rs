@@ -53,6 +53,11 @@ impl TableScenery for TableSceneryImpl {
         }
         let shared = self.view.shared();
         let state = compute_load_state(&shared);
+        if !matches!(state, LoadState::Failed(_))
+            && let Some(failure) = shared.failure_for(self.view.id)
+        {
+            return LoadState::Failed(failure);
+        }
         match self.view.placing(&shared) {
             Placing::Unplaced(_) if !matches!(state, LoadState::Failed(_)) => LoadState::Loading,
             Placing::Capped(cap, len)

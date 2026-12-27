@@ -9,7 +9,7 @@ use tokio::sync::Semaphore;
 use vantage_cmd::Cmd;
 use vantage_core::Result;
 use vantage_dataset::prelude::ReadableValueSet;
-use vantage_diorama::{Cache, Dio, Lens, Loader, RowStatus, TableScenery};
+use vantage_diorama::{Cache, Dio, Lens, LoadState, Loader, RowStatus, TableScenery, ViewState};
 use vantage_table::table::Table;
 use vantage_types::EmptyEntity;
 use vantage_vista::{Page, TableShell, Vista, forward_table_shell};
@@ -68,14 +68,19 @@ struct GatedList {
     inner: Box<dyn TableShell>,
     gate: Arc<Semaphore>,
     offsets: Offsets,
-    fails_from: Option<usize>,
+    fails_from: Arc<Mutex<Option<usize>>>,
 }
 
 forward_table_shell!(GatedList, inner, {
     async fn fetch_window(&self, offset: usize, limit: usize) -> Result<Page> {
         self.offsets.lock().unwrap().push(offset);
         self.gate.acquire().await.expect("gate").forget();
-        if self.fails_from.is_some_and(|from| offset >= from) {
+        if self
+            .fails_from
+            .lock()
+            .unwrap()
+            .is_some_and(|from| offset >= from)
+        {
             return Err(vantage_core::error!("the master failed the listing"));
         }
         self.inner.fetch_window(offset, limit).await
@@ -85,14 +90,14 @@ forward_table_shell!(GatedList, inner, {
 /// An `augment:` Dio over `n` rows that state their total, listed through
 /// `gate`, with the offsets its listing asked for.
 async fn augmented(n: usize, gate: Arc<Semaphore>) -> (Dio, Offsets) {
-    augmented_failing(n, gate, None).await
+    augmented_failing(n, gate, Arc::default()).await
 }
 
 /// [`augmented`], its listing failing from offset `fails_from`.
 async fn augmented_failing(
     n: usize,
     gate: Arc<Semaphore>,
-    fails_from: Option<usize>,
+    fails_from: Arc<Mutex<Option<usize>>>,
 ) -> (Dio, Offsets) {
     let ids: Vec<String> = (1..=n).map(|i| format!("r{i:02}")).collect();
     let rows: Vec<(&str, Option<i64>)> = ids.iter().map(|id| (id.as_str(), None)).collect();
@@ -186,7 +191,9 @@ async fn a_newer_viewport_keeps_the_running_page() {
 
 #[tokio::test]
 async fn a_failing_list_page_is_asked_once() {
-    let (dio, offsets) = augmented_failing(45, Arc::new(Semaphore::new(100)), Some(10)).await;
+    let fails_from = Arc::new(Mutex::new(Some(10)));
+    let gate = Arc::new(Semaphore::new(100));
+    let (dio, offsets) = augmented_failing(45, gate, fails_from.clone()).await;
     let scenery = support::open_listed(&dio, 10).await;
     let asked_10 = || offsets_of(&offsets).iter().filter(|o| **o == 10).count();
 
@@ -199,6 +206,90 @@ async fn a_failing_list_page_is_asked_once() {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(asked_10(), round, "{:?}", offsets_of(&offsets));
         assert!(!scenery.view_stats().fetching);
+        assert_eq!(failure(&scenery).as_deref(), Some(LISTING_FAILED));
+        assert_eq!(scenery.view_stats().state, ViewState::Failed);
+        assert!(scenery.row(9).is_some(), "the listed rows stay");
+    }
+
+    scenery.set_viewport(0..10, 0..10);
+    assert_eq!(failure(&scenery), None, "back on listed rows");
+    *fails_from.lock().unwrap() = None;
+    scenery.set_viewport(10..20, 10..20);
+    poll_until("rows 10-19 held", || scenery.row(19).is_some()).await;
+    assert_eq!(failure(&scenery), None);
+}
+
+/// `augment:` rows are re-listed only as deep as they were; the viewport then
+/// asks for the page that failed.
+#[tokio::test]
+async fn a_refresh_asks_for_a_failed_list_page_again() {
+    for viewport in [10..20, 5..15, 30..40] {
+        let fails_from = Arc::new(Mutex::new(Some(10)));
+        let gate = Arc::new(Semaphore::new(100));
+        let (dio, _offsets) = augmented_failing(45, gate, fails_from.clone()).await;
+        let scenery = support::open_listed(&dio, 10).await;
+        scenery.set_viewport(viewport.clone(), viewport.clone());
+        poll_until("the failure", || failure(&scenery).is_some()).await;
+
+        *fails_from.lock().unwrap() = None;
+        dio.refresh().await.unwrap();
+        let what = format!("rows 10-19 held for {viewport:?}");
+        poll_until(&what, || scenery.row(19).is_some()).await;
+    }
+}
+
+const LISTING_FAILED: &str = "Could not load these rows. The app log has the reason.";
+
+fn failure(scenery: &Arc<dyn TableScenery>) -> Option<String> {
+    match scenery.load_state() {
+        LoadState::Failed(failure) => Some(failure.message),
+        _ => None,
+    }
+}
+
+/// A listing that fails before the view has an answer (its first page, or a
+/// later page of a view that lists to the end to search) is a failure, not a
+/// view that loads for ever; asking again lists on. So is one after a search
+/// changed while the view's own request was still waiting.
+#[tokio::test]
+async fn a_failing_listing_without_an_answer_fails_the_view_until_asked_again() {
+    let cases = [
+        (None, 0, false),
+        (Some("r"), 0, false),
+        (Some("r"), 10, false),
+        (Some("r"), 10, true),
+    ];
+    for (search, from, ask_first) in cases {
+        let what = format!("search {search:?}, failing from {from}, asked first: {ask_first}");
+        let fails_from = Arc::new(Mutex::new(None));
+        if search.is_none() {
+            *fails_from.lock().unwrap() = Some(from);
+        }
+        let gate = Arc::new(Semaphore::new(100));
+        let (dio, offsets) = augmented_failing(45, gate, fails_from.clone()).await;
+        let scenery = dio.table_scenery().page_size(10).open().await.unwrap();
+        if let Some(text) = search {
+            poll_until("first page", || scenery.row(9).is_some()).await;
+            *fails_from.lock().unwrap() = Some(from);
+            if ask_first {
+                scenery.set_viewport(20..30, 20..30);
+            }
+            scenery.set_search(Some(text.into()));
+        }
+        poll_until(&what, || failure(&scenery).is_some()).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(failure(&scenery).as_deref(), Some(LISTING_FAILED), "{what}");
+        assert_eq!(scenery.view_stats().reachable, 0, "{what}");
+        assert!(scenery.row(0).is_none(), "{what}");
+        if !ask_first {
+            let asked = offsets_of(&offsets).len();
+            assert_eq!(asked, if search.is_some() { 2 } else { 1 }, "{what}");
+        }
+
+        *fails_from.lock().unwrap() = None;
+        scenery.set_viewport(0..0, 0..0);
+        poll_until("the rows", || scenery.row(9).is_some()).await;
+        assert_eq!(failure(&scenery), None, "{what}");
     }
 }
 

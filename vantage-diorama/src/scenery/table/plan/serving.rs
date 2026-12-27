@@ -8,6 +8,7 @@
 //! complete set, or it fails. It never shows a window as the filtered set.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use vantage_core::{Priority, VantageError};
 use vantage_vista::VistaQuery;
@@ -175,7 +176,13 @@ impl SharedRows {
             error: failure.to_string(),
         });
         self.note_state("query can't be answered");
-        self.bump_generation();
+        // A repeated copy that fails moved no row: a consumer that
+        // re-declares its viewport on each generation would copy for ever.
+        if self.recopying.swap(false, Ordering::SeqCst) {
+            self.publish_view_stats();
+        } else {
+            self.bump_generation();
+        }
     }
 
     /// Forget the rows and the total of the previous serving (or of the
@@ -183,14 +190,31 @@ impl SharedRows {
     /// loads again from scratch and reads as loading; the load that refills
     /// it bumps the generation.
     pub(crate) fn drop_rows(&self) {
-        self.settled
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.settled.store(false, Ordering::SeqCst);
         self.clear_rows();
     }
 
-    fn clear_rows(&self) {
-        self.placed
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+    /// Copy the whole set again when the last copy failed: the view asked
+    /// for its rows. A query that can't be answered stays failed.
+    pub(crate) fn retry_copy(&self) {
+        {
+            let mut serving = self.serving.write().unwrap();
+            let copy_failed = matches!(&*serving, Serving::Failed(f) if f.clause.is_none())
+                && self.view_plan().is_some();
+            if !copy_failed {
+                return;
+            }
+            *serving = Serving::Cache;
+        }
+        self.recopying.store(true, Ordering::SeqCst);
+        self.unsettle();
+        self.reload_notify.notify_one();
+    }
+
+    /// Forget the rows and the total.
+    pub(crate) fn clear_rows(&self) {
+        self.placed.store(false, Ordering::SeqCst);
+        self.copied.store(false, Ordering::SeqCst);
         self.rows.write().unwrap().clear();
         self.write_id_to_idx(|ids| ids.clear());
         self.set_total(None);

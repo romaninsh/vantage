@@ -49,6 +49,7 @@ impl TableView {
         // Leaving the old rows aborts their work when this was their last
         // view: a load in flight for the old query never lands anywhere.
         let mut hook = old.detach(self.id).unwrap_or_else(|| self.hook());
+        hook.failed = None;
         let viewport = hook.viewport.clone();
         if !self.sugared
             && let Some(live) = dio.shared_rows(&key)
@@ -178,6 +179,8 @@ impl TableView {
     /// its rows on the reactor: a cache reseed, or a two-pass resort.
     fn reload(&self, rows: &SharedRows, has_viewport: bool) {
         if !rows.is_chunk_loaded() {
+            // The old rows' request can't end the view's fetch here.
+            rows.stop_fetching(self.id);
             rows.reload_notify.notify_one();
         } else if has_viewport {
             rows.refresh_loaded_viewport(Priority::Essential);

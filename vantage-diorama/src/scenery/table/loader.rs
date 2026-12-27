@@ -265,10 +265,13 @@ pub(crate) async fn viewport_loop(
             }
         };
         if let Some(finished) = finished {
-            if let Some(finished) = finished {
-                finish_chunk_load(&state, finished).await;
+            let ended = match finished {
+                Some(finished) => finish_chunk_load(&state, &latest, finished).await,
+                None => false,
+            };
+            if !ended {
+                state.served(latest.view, &latest.range);
             }
-            state.served(latest.view, &latest.range);
         }
     }
 }

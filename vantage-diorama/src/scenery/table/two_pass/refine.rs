@@ -99,6 +99,10 @@ pub(crate) async fn reseed_filtered(state: &Arc<SharedRows>) {
     let Some(index) = state.index() else {
         return;
     };
+    // A changed row must not bring matches back on a view that failed.
+    if state.lists_short(&index) {
+        return;
+    }
     let ids = index.ids();
     let query = state.view_query();
     // A titles-only picker never hydrates: a clause on an augmented column
@@ -192,6 +196,10 @@ pub(crate) async fn resort(state: Arc<SharedRows>) {
     }
     if new_index.is_empty() || partial {
         list::run_list_page(state.clone()).await;
+        // Nothing to publish or hydrate; the next request lists again.
+        if state.lists_short(&new_index) {
+            return;
+        }
     }
 
     // 3. Rebuild the sparse map in one atomic swap, so the new order replaces
