@@ -89,10 +89,10 @@ pub enum DioEvent {
         error: String,
     },
 
-    /// A live follow failed to re-read the set after a dropped subscription
-    /// or a change that failed to apply. The cache may be out of step with
-    /// the master until a retry succeeds; the follow retries with backoff.
-    /// Sceneries keep the rows they show, as after any failed refresh.
+    /// A live follow failed to re-read the set after a dropped subscription,
+    /// a change that failed to apply or a pushed row that can't be read. The
+    /// cache may be out of step with the master until a retry succeeds; the
+    /// follow retries with backoff. Sceneries keep the rows they show, as after any failed refresh.
     RefreshFailed {
         error: String,
     },

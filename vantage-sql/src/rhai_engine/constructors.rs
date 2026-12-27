@@ -6,10 +6,13 @@
 use crate::primitives::concat::Concat;
 use crate::primitives::fx::Fx;
 use crate::primitives::identifier::{Identifier, ident as make_ident};
+use chrono::TimeDelta;
+use ciborium::Value as CborValue;
 use std::fmt::{Debug, Display};
 use vantage_expressions::{Expression, Expressive, ExpressiveEnum};
 use vantage_rhai::rhai;
 use vantage_rhai::rhai::Array;
+use vantage_types::temporal::duration;
 
 use super::{RhaiExpr, RhaiIdent};
 
@@ -98,14 +101,19 @@ where
     }
 }
 
+/// `sql::expr(template, args)`. A `Duration` is bound in its carrier form; the
+/// driver turns it into its own type or refuses it.
 pub fn make_expr<V>(template: &str, args: Array) -> Result<RhaiExpr<V>, Box<rhai::EvalAltResult>>
 where
-    V: Clone + From<i64> + From<f64> + From<bool> + From<String> + 'static,
+    V: Clone + From<i64> + From<f64> + From<bool> + From<String> + From<CborValue> + 'static,
     Identifier: Expressive<V>,
 {
     let params: Result<Vec<ExpressiveEnum<V>>, _> = args
         .iter()
         .map(|a| {
+            if let Some(length) = a.clone().try_cast::<TimeDelta>() {
+                return Ok(ExpressiveEnum::Scalar(V::from(duration(&length))));
+            }
             to_param(a).ok_or_else(|| {
                 super::convert::rhai_err(format!(
                     "expr: unsupported param type '{}'",

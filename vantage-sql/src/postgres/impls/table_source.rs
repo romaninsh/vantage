@@ -17,7 +17,7 @@ use vantage_types::{Entity, Record};
 use vantage_vista::Transaction;
 
 use crate::condition::null_safe;
-use crate::declared::{sql_coerce_fn, sql_declared_types};
+use crate::declared::{is_duration, sql_coerce_fn, sql_declared_types, without_option};
 use crate::postgres::PostgresDB;
 use crate::postgres::statements::PostgresSelect;
 use crate::postgres::types::{AnyPostgresType, PostgresType};
@@ -30,7 +30,13 @@ use crate::table_writes::{
 };
 use vantage_expressions::expr_any;
 
-sql_declared_types!(sql_coerce_fn!(PostgresDB, PostgresType, AnyPostgresType));
+sql_declared_types!(sql_coerce_fn!(
+    PostgresDB,
+    PostgresType,
+    AnyPostgresType,
+    chrono::TimeDelta as "the range Vantage writes to an `interval`, \
+                          a 64-bit number of microseconds (about ±106751991 days)"
+));
 
 /// Create an AnyPostgresType for an id value. If the id parses as an integer,
 /// use Int8 variant so PostgreSQL doesn't complain about `integer = text`.
@@ -59,6 +65,22 @@ where
     } else {
         id_value(id)
     }
+}
+
+/// `total`, an aggregate over `column`. One over a column declared a duration
+/// is one: a `BIGINT` would total to a number and text compare by its letters.
+fn declared_total<E: Entity<AnyPostgresType>>(
+    table: &Table<PostgresDB, E>,
+    column: &Column<AnyPostgresType>,
+    total: AnyPostgresType,
+) -> Result<AnyPostgresType> {
+    let declared = without_option(column.get_type());
+    if !is_duration(declared) {
+        return Ok(total);
+    }
+    let name = column.name();
+    crate::types::read_cell(table.table_name(), name, declared, total.into_value())
+        .map(AnyPostgresType::untyped)
 }
 
 /// Render a select for a read that returns rows: `FOR UPDATE` after the limit
@@ -143,7 +165,7 @@ fn parse_rows<E: Entity<AnyPostgresType>>(
                 };
             }
             let v = match table.columns().get(&key) {
-                Some(declared) => crate::types::read_json_cell(
+                Some(declared) => crate::types::read_cell(
                     table.table_name(),
                     &key,
                     crate::declared::without_option(declared.get_type()),
@@ -237,6 +259,21 @@ impl TableSource for PostgresDB {
 
     fn expression_condition(&self, expr: Expression<Self::Value>) -> Result<Self::Condition> {
         Ok(expr.into())
+    }
+
+    /// Of durations, over `INTERVAL`s: a number declared a duration has no
+    /// such cast, so Postgres refuses it instead of adding it up.
+    fn typed_aggregate(
+        &self,
+        duration: bool,
+        value: Expression<Self::Value>,
+        aggregate: impl FnOnce(Expression<Self::Value>) -> Expression<Self::Value>,
+    ) -> Expression<Self::Value> {
+        aggregate(if duration {
+            expr_any!("({})::interval", (value))
+        } else {
+            value
+        })
     }
 
     fn render_list_aggregate(
@@ -459,7 +496,12 @@ impl TableSource for PostgresDB {
         E: Entity<Self::Value>,
     {
         let value = table.try_column_expr_of(column)?;
-        self.aggregate(&table.select_empty(), "sum", value).await
+        let sum = self.aggregate(&table.select_empty(), "sum", value).await?;
+        // A driver's sum of no durations is a zero one; a numeric one stays NULL.
+        if *sum.value() == CborValue::Null && is_duration(column.get_type()) {
+            return Ok(AnyPostgresType::new(chrono::TimeDelta::zero()));
+        }
+        declared_total(table, column, sum)
     }
 
     async fn get_table_max<E>(
@@ -471,7 +513,8 @@ impl TableSource for PostgresDB {
         E: Entity<Self::Value>,
     {
         let value = table.try_column_expr_of(column)?;
-        self.aggregate(&table.select_empty(), "max", value).await
+        let max = self.aggregate(&table.select_empty(), "max", value).await?;
+        declared_total(table, column, max)
     }
 
     async fn get_table_min<E>(
@@ -483,7 +526,8 @@ impl TableSource for PostgresDB {
         E: Entity<Self::Value>,
     {
         let value = table.try_column_expr_of(column)?;
-        self.aggregate(&table.select_empty(), "min", value).await
+        let min = self.aggregate(&table.select_empty(), "min", value).await?;
+        declared_total(table, column, min)
     }
 
     async fn insert_table_value<E>(

@@ -15,6 +15,8 @@ use vantage_types::EmptyEntity;
 use vantage_vista::rhai::{RuleHandle, condition_arg, register_null};
 use vantage_vista::{FilterOp, ReferenceKind};
 
+use crate::duration::operands;
+use crate::typed::convert::duration_columns;
 use crate::{MemoryCondition, MemoryDB};
 
 type Typed = Table<MemoryDB, EmptyEntity>;
@@ -51,6 +53,7 @@ impl RuleRelation {
         let target = rel.build_target(self.parent.data_source().clone());
         // A record that declares no columns (one from YAML) takes any field.
         let declared = !target.columns().is_empty();
+        let durations = duration_columns(&target);
         let mut conditions = Vec::with_capacity(self.wheres.len());
         for (column, op, value) in &self.wheres {
             if declared && !target.columns().contains_key(column) {
@@ -60,7 +63,13 @@ impl RuleRelation {
                     column = column.clone()
                 )));
             }
-            conditions.push(MemoryCondition::cmp(column, *op, value.clone()));
+            let condition = refuse_blank(column, value, &durations).and_then(|()| {
+                operands(MemoryCondition::cmp(column, *op, value.clone()), &durations)
+            });
+            match condition {
+                Ok(condition) => conditions.push(condition),
+                Err(e) => return Some(Err(e)),
+            }
         }
         Some(Ok(MemoryCondition::Contains {
             path: rel.host_column().to_string(),
@@ -68,6 +77,22 @@ impl RuleRelation {
             conditions,
         }))
     }
+}
+
+/// Refuses empty text, also in a list, as a rule's value for one of `durations`: read as null it
+/// would match the rows without a length.
+fn refuse_blank(column: &str, value: &CborValue, durations: &[String]) -> Result<()> {
+    let is_blank = |value: &CborValue| value.as_text().is_some_and(str::is_empty);
+    let given = value
+        .as_array()
+        .map_or(std::slice::from_ref(value), Vec::as_slice);
+    if durations.iter().any(|d| d == column) && given.iter().any(is_blank) {
+        return Err(error!(format!(
+            "where({column}): the value is empty; use null() to match NULL"
+        ))
+        .mark_incorrect_usage());
+    }
+    Ok(())
 }
 
 /// `….exists()`, or its negation: what a closure returns.
@@ -123,6 +148,7 @@ impl RelationTest {
         }
         let mut child = parent.get_ref_target_erased(relation)?;
         let to = key.to.unwrap_or_else(|| child.id_field_name());
+        let durations = duration_columns(&child);
         let mut described = Vec::with_capacity(wheres.len());
         for (column, op, value) in wheres {
             if !child.columns().contains_key(column) && *column != child.id_field_name() {
@@ -135,6 +161,7 @@ impl RelationTest {
                     column = column.clone()
                 ));
             }
+            refuse_blank(column, value, &durations)?;
             let condition = MemoryCondition::cmp(column, *op, value.clone());
             described.push(condition.describe());
             child.add_condition(condition);

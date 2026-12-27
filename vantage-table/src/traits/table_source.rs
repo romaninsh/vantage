@@ -664,6 +664,19 @@ pub trait TableSource: DataSource + Clone + 'static {
             .render_aggregate(q, aggregate)
     }
 
+    /// `aggregate` (a sum, an average, a first row's value) over `value`,
+    /// which is one of a column declared a duration when `duration`. A
+    /// backend whose durations don't add up as they are stored overrides it.
+    fn typed_aggregate(
+        &self,
+        duration: bool,
+        value: Expression<Self::Value>,
+        aggregate: impl FnOnce(Expression<Self::Value>) -> Expression<Self::Value>,
+    ) -> Expression<Self::Value> {
+        let _ = duration;
+        aggregate(value)
+    }
+
     /// A list aggregate over `rows`, a select projecting the value as `v`
     /// and each ordering expression as `o0`, `o1`…, already in order:
     /// [`Aggregate::JoinConcat`] as text (`""` over no rows) and

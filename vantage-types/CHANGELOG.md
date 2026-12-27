@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0 — 2026-12-26
+
+- `temporal` has a form for a length of time: `temporal::duration(&TimeDelta)` writes CBOR tag 1002 (`TAG_DURATION`), and `as_duration` reads it back, exact to the nanosecond. `as_duration` also reads SurrealDB's duration tags and text; a number without a unit isn't a duration.
+- `temporal::parse_duration` reads `2h45m`, `1.5h`, `PT2H45M` and `02:45:00`. The error says what to write instead: `90` has no unit, `2:45` could be minutes or hours, and a month or a year has no fixed length. `format_duration` writes `2h45m`, and `format_duration_iso` writes `PT2H45M`.
+- `temporal::duration_cell(column, value)` turns whatever a source holds in a duration column into the tag 1002 form. Null and empty text become null, and an error names the column.
+- A `chrono::TimeDelta` field of an entity struct is read from any tagged duration in a CBOR record. It is written to one in serde's form, `[seconds, nanoseconds]`, which `duration_cell` turns into tag 1002 for a duration column. The field can't sit in a `#[serde(flatten)]` struct.
+- `duration_cell` also takes serde's form for a `std::time::Duration` field, `{secs, nanos}`, so a struct with one can be written to a duration column. Such a field can't be read from a tagged duration in a CBOR record; use `TimeDelta` for a struct that is read too.
+- **Breaking:** `PresentationDialect` and `BinaryDialect` render SurrealDB's duration tags 13 and 14 as ISO text, such as `PT2H45M`. Code that parsed the text or the `[seconds, nanoseconds]` list they gave before should call `parse_duration`. Tag 1002 is ISO text in every dialect.
+- `json_to_cbor_with_hint` over a duration turns text into a duration. Text for the same length keeps the hint's own form, and text that can't be read stays text.
+
 ## 1.3.0 — 2026-12-03
 
 - `BinaryDialect`: `PresentationDialect` with bytes as `{ "$binary": "<base64>" }` (standard alphabet, padded), the JSON form of bytes in fixtures and data scripts, bytes under a tag included. `PlainDialect` and `PresentationDialect` keep lowercase hex.

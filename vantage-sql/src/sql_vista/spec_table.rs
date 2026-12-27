@@ -5,9 +5,7 @@
 //! relations.
 
 use ciborium::Value as CborValue;
-use vantage_core::Result;
-#[cfg(not(feature = "rhai"))]
-use vantage_core::error;
+use vantage_core::{Result, error};
 use vantage_expressions::{Expression, Expressive, SelectableDataSource};
 use vantage_table::source::SelectSource;
 use vantage_table::table::spec::spec_references;
@@ -71,6 +69,26 @@ pub(crate) trait SqlSpecDialect:
     /// Key `key` of JSON column `host`, as text: a `nested_path` column's
     /// read.
     fn nested_read(host: &str, key: &str) -> Expression<<Self as TableSource>::Value>;
+
+    /// `select`, a transform of `base`'s, with each bare name of a base
+    /// column saying the unit it is held in.
+    fn with_base_units(
+        select: Self::Query,
+        _base: &Table<Self, EmptyEntity>,
+    ) -> Result<Self::Query> {
+        Ok(select)
+    }
+
+    /// `table`, which reads `select` made from `base`, with each column that
+    /// `select` holds in another unit than its type saying so. A dialect with
+    /// one unit for each type has none.
+    fn with_inherited_units(
+        table: Table<Self, EmptyEntity>,
+        _base: &Table<Self, EmptyEntity>,
+        _select: &Self::Query,
+    ) -> Result<Table<Self, EmptyEntity>> {
+        Ok(table)
+    }
 
     /// The Rhai script a reference builds its target with, for a dialect
     /// whose reference blocks declare one.
@@ -192,7 +210,9 @@ where
     for (name, col_spec) in spec.columns.iter().filter(|(n, _)| !n.contains('.')) {
         table.add_spec_column(name, col_spec, env.context(), T::spec_column)?;
     }
-    table.set_spec_id(&spec.resolve_id_column("id"), &spec.columns)?;
+    let id = spec.resolve_id_column("id");
+    refuse_misplaced_durations::<T>(spec, &id)?;
+    table.set_spec_id(&id, &spec.columns)?;
 
     let mut table = table.with_spec_references(spec, env, build_spec_table::<T>)?;
     for (name, col_spec) in &spec.columns {
@@ -224,6 +244,31 @@ where
     Ok(table)
 }
 
+/// A `duration` where the database can't treat it as one is an error: an id
+/// is matched as text, and a JSON key's text neither sorts nor adds up by
+/// length.
+fn refuse_misplaced_durations<T: SqlSpecDialect>(spec: &SpecOf<T>, id: &str) -> Result<()> {
+    for (name, column) in &spec.columns {
+        if column.col_type.as_deref() != Some("duration") {
+            continue;
+        }
+        let why = if name == id {
+            "the id column can't be a `duration`; declare it `string`"
+        } else if column.nested_path.is_some() {
+            "a `nested_path` column can't be a `duration`, since JSON holds text; declare `int` \
+             and store its seconds"
+        } else {
+            continue;
+        };
+        return Err(error!(
+            format!("`{name}`: {why}"),
+            vista = spec.name.as_str(),
+            column = name
+        ));
+    }
+    Ok(())
+}
+
 /// Build a derived table: resolve `base` eagerly, build its table (injected
 /// as [`BuildKind::Base`], so its conditions are in the select the derived
 /// table reads), run the optional `rhai:` transform over its `select()`
@@ -251,18 +296,23 @@ where
     let base_table = build_spec_table(&base_spec, db, &base_env)?;
 
     let select = match block.rhai {
-        Some(code) => rhai_select::<T>(code, Some(base_table.try_select()?), block.args)?,
+        Some(code) => {
+            let select = rhai_select::<T>(code, Some(base_table.try_select()?), block.args)?;
+            T::with_base_units(select, &base_table)?
+        }
         None => base_table.try_select()?,
     };
     let table = Table::derive_from_spec(
         &base_table,
         spec,
-        select,
+        select.clone(),
         block.inherit_columns,
         block.inherit_relations,
         env.context(),
         T::spec_column,
     )?;
+    refuse_misplaced_durations::<T>(spec, &table.id_field_name())?;
+    let table = T::with_inherited_units(table, &base_table, &select)?;
     let mut table = table.with_spec_references(spec, env, build_spec_table::<T>)?;
     for (name, col_spec) in &spec.columns {
         if let Some(code) = &col_spec.expr {

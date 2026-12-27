@@ -7,9 +7,11 @@ use futures_core::future::BoxFuture;
 use vantage_core::{Result, error};
 use vantage_expressions::traits::expressive::{DeferredFn, ExpressiveEnum};
 use vantage_types::Record;
+use vantage_types::temporal::{TAG_DURATION, as_duration};
 use vantage_vista::{FilterOp, operand_text};
 
-use super::compare::{cmp_values, like, lookup, text_of, values_eq};
+use super::compare::{cmp_values, like, lookup, text_of, typed_for, values_eq};
+use crate::duration::{compared_lengths, left_out, settle, unreadable};
 use crate::{AnyMemoryType, MemoryDB};
 
 /// Reads the values a [`MemoryCondition::DeferredIn`] matches, through the
@@ -105,12 +107,16 @@ impl MemoryCondition {
             Self::Search { text, columns } => search_matches(record, text, columns),
             Self::And(all) => all_match(all, record)?,
             Self::Or(any) => {
+                // One that holds decides, even after one that can't be told.
+                let mut in_doubt = None;
                 for c in any {
-                    if c.matches(record)? {
-                        return Ok(true);
+                    match c.matches(record) {
+                        Ok(true) => return Ok(true),
+                        Ok(false) => {}
+                        Err(e) => in_doubt = in_doubt.or(Some(e)),
                     }
                 }
-                false
+                in_doubt.map_or(Ok(false), Err)?
             }
             Self::Not(inner) => !inner.matches(record)?,
             Self::Column(c) => {
@@ -129,22 +135,37 @@ impl MemoryCondition {
                     (Some(one @ CborValue::Map(_)), false) => vec![one],
                     _ => Vec::new(),
                 };
+                let lengths = compared_lengths(conditions);
+                let mut in_doubt = None;
                 for item in held {
                     let CborValue::Map(entries) = item else {
                         continue;
                     };
-                    let element: Record<CborValue> = entries
+                    let mut element: Record<CborValue> = entries
                         .iter()
                         .filter_map(|(k, v)| match k {
                             CborValue::Text(k) => Some((k.clone(), v.clone())),
                             _ => None,
                         })
                         .collect();
-                    if all_match(conditions, &element)? {
+                    for column in &lengths {
+                        if let Some(v) = element.get(*column).and_then(|c| settle(column, c)) {
+                            element.insert(column.to_string(), v);
+                        }
+                    }
+                    if let Some(e) = unreadable(&lengths, &element) {
+                        if !left_out(conditions, &lengths, &element)? {
+                            in_doubt = Some(e);
+                        }
+                    } else if all_match(conditions, &element)? {
                         return Ok(true);
                     }
                 }
-                false
+                // Only now: another record may have met them.
+                match in_doubt {
+                    Some(e) => return Err(e),
+                    None => false,
+                }
             }
         })
     }
@@ -176,13 +197,20 @@ impl MemoryCondition {
     }
 }
 
-fn all_match(conditions: &[MemoryCondition], record: &Record<CborValue>) -> Result<bool> {
+/// One that doesn't hold decides, even after one that can't be told.
+pub(super) fn all_match(
+    conditions: &[MemoryCondition],
+    record: &Record<CborValue>,
+) -> Result<bool> {
+    let mut in_doubt = None;
     for c in conditions {
-        if !c.matches(record)? {
-            return Ok(false);
+        match c.matches(record) {
+            Ok(true) => {}
+            Ok(false) => return Ok(false),
+            Err(e) => in_doubt = in_doubt.or(Some(e)),
         }
     }
-    Ok(true)
+    in_doubt.map_or(Ok(true), Err)
 }
 
 async fn resolve_all(list: Vec<MemoryCondition>, db: &MemoryDB) -> Result<Vec<MemoryCondition>> {
@@ -211,8 +239,8 @@ async fn deferred_to_in_set(d: DeferredFn<AnyMemoryType>) -> Result<MemoryCondit
     }
 }
 
-/// A condition operand as a literal: text quoted, numbers and booleans bare,
-/// arrays bracketed.
+/// A condition operand as a literal: text quoted, numbers, booleans and
+/// durations (`2h45m`) bare, arrays bracketed.
 fn render_value(value: &CborValue) -> String {
     match value {
         CborValue::Text(s) => format!("{s:?}"),
@@ -220,6 +248,7 @@ fn render_value(value: &CborValue) -> String {
         CborValue::Float(f) => f.to_string(),
         CborValue::Bool(b) => b.to_string(),
         CborValue::Null => "null".to_string(),
+        CborValue::Tag(TAG_DURATION, _) => text_of(value).unwrap_or_else(|| format!("{value:?}")),
         CborValue::Array(items) => {
             let items: Vec<String> = items.iter().map(render_value).collect();
             format!("[{}]", items.join(", "))
@@ -246,16 +275,27 @@ fn cmp_matches(cell: Option<&CborValue>, op: FilterOp, value: &CborValue) -> boo
         FilterOp::IsNot => !values_eq(cell, value),
         FilterOp::InSet => in_set(cell, value),
         FilterOp::NotInSet => !in_set(cell, value),
-        FilterOp::Like => !null && text_of(cell).is_some_and(|t| like(&operand_text(value), &t)),
+        FilterOp::Like => {
+            let pattern = operand_text(value);
+            !null && text_of(cell).is_some_and(|t| like(&typed_for(cell, &pattern), &t))
+        }
+        // A sort places an unreadable length, but it is neither longer nor shorter than another.
+        _ if [cell, value].into_iter().any(is_unreadable_length) => false,
         ordered => !null && cmp_values(cell, value).is_some_and(|o| ordered.matches_ordering(o)),
     }
+}
+
+fn is_unreadable_length(value: &CborValue) -> bool {
+    matches!(value, CborValue::Tag(TAG_DURATION, _)) && as_duration(value).is_none()
 }
 
 /// Whether the text or number of a cell `columns` names (every cell when
 /// `columns` is empty) holds `text`, case-insensitively.
 pub(super) fn search_matches(record: &Record<CborValue>, text: &str, columns: &[String]) -> bool {
     let needle = text.to_lowercase();
-    let found = |v: &CborValue| text_of(v).is_some_and(|t| t.to_lowercase().contains(&needle));
+    let found = |v: &CborValue| {
+        text_of(v).is_some_and(|t| t.to_lowercase().contains(&*typed_for(v, &needle)))
+    };
     if columns.is_empty() {
         record.values().any(found)
     } else {

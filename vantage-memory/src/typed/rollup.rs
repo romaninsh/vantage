@@ -14,6 +14,7 @@ use vantage_table::table::{RollupOp, Table};
 use vantage_types::Entity;
 
 use super::MemoryDB;
+use super::convert::duration_columns;
 use crate::eval::{MemoryCondition, Query, reads_columns};
 use crate::types::AnyMemoryType;
 
@@ -32,6 +33,8 @@ pub struct MemoryRollup {
     pub conditions: Vec<MemoryCondition>,
     /// `(child, parent)` columns that must hold the same value.
     keys: Vec<(String, String)>,
+    /// The target's duration columns.
+    durations: Vec<String>,
 }
 
 impl MemoryRollup {
@@ -49,7 +52,19 @@ impl MemoryRollup {
             source: None,
             conditions: Vec::new(),
             keys: Vec::new(),
+            durations: Vec::new(),
         }
+    }
+
+    /// Aggregate the rows of `target`'s set, in place of the table named so
+    /// far: its conditions are added, and its duration columns are matched
+    /// and totalled by length, also by conditions added later. Without this a
+    /// roll-up knows no column types. Declare the roll-up's own column
+    /// `TimeDelta` too: a condition on it takes text only then.
+    pub fn with_target<E: Entity<AnyMemoryType>>(mut self, target: &Table<MemoryDB, E>) -> Self {
+        self.target = target.table_name().to_string();
+        self.durations = duration_columns(target);
+        self.with_conditions(target.conditions().cloned())
     }
 
     /// Join also by the child's `child` column holding the row's `parent`

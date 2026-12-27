@@ -28,6 +28,7 @@ Legend:
 
 - Format: `"2025-01-10 12:00:00"` (space separator, no T); `FixedOffset` appends `+05:30`
 - TIME/DATETIME/TIMESTAMP default to 0 fractional digits — use `(6)` for microseconds
+- A `duration` in a TIME narrower than `TIME(6)` is rounded by the database, not refused — declare `TIME(6)`
 - `DateTime<FixedOffset>`: VARCHAR preserves offset; DATETIME/TIMESTAMP normalize to UTC
 - MariaDB 11 rejects `DateTime<FixedOffset>` into DATETIME/TIMESTAMP (no offset literals) — use `DateTime<Utc>`
 - Cross-type coercions (e.g. NaiveTime → DATE) fail with variant mismatch
@@ -60,6 +61,26 @@ Legend:
 
 - All dates stored as TEXT — format: ISO 8601 with T separator (`"2025-01-10T12:00:00Z"`)
 - Subsecond precision and timezone offsets preserved as-is
+
+### Durations
+
+`chrono::TimeDelta` is a fixed length of time. It needs a type of its own because the same column
+can hold both: MySQL keeps a time of day and a length in one `TIME`, and only the declared Rust
+type says which it is.
+
+| Database | Column | `TimeDelta` | Limits |
+|---|---|---|---|
+| MySQL | TIME(6) | exact to µs, finer digits cut | ±838:59:59, a longer value is refused |
+| MySQL | TIME | rounded to whole seconds | as above |
+| PostgreSQL | INTERVAL | exact to µs, finer digits cut | an interval with months or years fails the read |
+| SQLite | — | refused | keep whole seconds in an `i64` column |
+
+- MySQL reads a `TIME` in a column that isn't declared `TimeDelta` as a time of day; a negative value,
+  or one of 24 hours and more, is an error that says to declare it
+- MySQL's own `SUM(TIME)` adds the digits, so `00:45` and `00:30` make `7500`. `get_sum` adds
+  microseconds instead, and a total may be longer than a `TIME` can hold
+- PostgreSQL counts a day as 24 hours, and a month has no fixed length, which is why it can't be read
+- Postgres and MySQL refuse a bare number for a duration column: nothing says what it counts
 
 ## Numeric Types
 

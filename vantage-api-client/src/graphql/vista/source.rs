@@ -25,7 +25,9 @@ use vantage_vista::{
     VistaCapabilities, VistaMetadata, direct, unsupported,
 };
 
+use crate::durations;
 use crate::graphql::api::GraphqlApi;
+use crate::graphql::impls::lengths::{duration_columns, with_iso_operands};
 use crate::graphql::types::AnyGraphqlType;
 use crate::graphql::vista::lowering::TargetSpecResolver;
 
@@ -71,10 +73,20 @@ impl GraphqlApiTableShell {
         self
     }
 
-    pub(crate) fn record_to_cbor(record: Record<AnyGraphqlType>) -> Record<CborValue> {
-        record
-            .into_iter()
-            .map(|(k, v)| (k, CborValue::from(v)))
+    /// `rows` as the vista answers them. A typed row holds its lengths as
+    /// ISO 8601 text; here they become the carrier value.
+    pub(crate) fn rows_to_cbor<R: FromIterator<(String, Record<CborValue>)>>(
+        &self,
+        rows: impl IntoIterator<Item = (String, Record<AnyGraphqlType>)>,
+    ) -> Result<R> {
+        let durations = duration_columns(&self.table);
+        rows.into_iter()
+            .map(|(id, row)| {
+                let mut row: Record<CborValue> =
+                    row.into_iter().map(|(k, v)| (k, v.into())).collect();
+                durations::to_carrier(&mut row, &durations)?;
+                Ok((id, row))
+            })
             .collect()
     }
 }
@@ -99,7 +111,14 @@ impl TableShell for GraphqlApiTableShell {
     /// in those deferred branches. The document is posted to the endpoint
     /// named on the first line.
     fn preview(&self) -> Preview {
-        match self.table.try_select() {
+        let durations = duration_columns(&self.table);
+        let select = self.table.try_select().and_then(|mut select| {
+            for condition in &mut select.conditions {
+                *condition = with_iso_operands(condition, &durations)?;
+            }
+            Ok(select)
+        });
+        match select {
             Ok(select) => Preview::new().with_query(format!(
                 "POST {}\n{}",
                 self.table.data_source().endpoint(),
@@ -110,15 +129,13 @@ impl TableShell for GraphqlApiTableShell {
     }
 
     async fn list(&self) -> Result<IndexMap<String, Record<CborValue>>> {
-        let raw = self.table.list_values().await?;
-        Ok(raw
-            .into_iter()
-            .map(|(id, rec)| (id, Self::record_to_cbor(rec)))
-            .collect())
+        self.rows_to_cbor(self.table.list_values().await?)
     }
 
     async fn get(&self, id: &str) -> Result<Option<Record<CborValue>>> {
-        Ok(self.table.get_value(id).await?.map(Self::record_to_cbor))
+        let row = self.table.get_value(id).await?;
+        let rows: Vec<_> = self.rows_to_cbor(row.map(|row| (id.to_string(), row)))?;
+        Ok(rows.into_iter().next().map(|(_, row)| row))
     }
 
     async fn count(&self) -> Result<i64> {

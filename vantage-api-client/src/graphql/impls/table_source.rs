@@ -25,8 +25,10 @@ use vantage_table::table::Table;
 use vantage_table::traits::table_source::TableSource;
 use vantage_types::{Entity, Record};
 
+use crate::durations;
 use crate::graphql::api::GraphqlApi;
 use crate::graphql::condition::{GraphqlCondition, GraphqlOp};
+use crate::graphql::impls::lengths::{duration_columns, with_iso_operands};
 use crate::graphql::impls::local_filter::{pluck, retain_matching};
 use crate::graphql::operation::GraphqlOperation;
 use crate::graphql::select::GraphqlSelect;
@@ -48,7 +50,7 @@ fn unsupported(method: &'static str) -> vantage_core::VantageError {
 /// arguments and response path come from the API.
 pub(crate) fn select_from_table<E: Entity<AnyGraphqlType>>(
     table: &Table<GraphqlApi, E>,
-) -> GraphqlSelect {
+) -> Result<GraphqlSelect> {
     let api = table.data_source();
     let mut select = GraphqlSelect::new()
         .with_root_field(table.table_name())
@@ -83,8 +85,9 @@ pub(crate) fn select_from_table<E: Entity<AnyGraphqlType>>(
     // field actually takes those arguments — otherwise they'd render a
     // query the server rejects, and the consumer applies them locally.
     if api.can_filter() {
+        let durations = duration_columns(table);
         for cond in table.conditions() {
-            select.conditions.push(cond.clone());
+            select.conditions.push(with_iso_operands(cond, &durations)?);
         }
     }
 
@@ -112,7 +115,7 @@ pub(crate) fn select_from_table<E: Entity<AnyGraphqlType>>(
         select.skip = Some(pagination.skip());
     }
 
-    select
+    Ok(select)
 }
 
 /// Walk `path` into the root field's value to reach the row array.
@@ -137,11 +140,13 @@ pub(crate) fn descend(value: &Value, path: &[String]) -> Value {
 }
 
 /// Convert a JSON row into `(Id, Record<AnyGraphqlType>)`. The id is
-/// stringified from whatever JSON shape the server returned.
+/// stringified from whatever JSON shape the server returned. The cells of
+/// `durations` become ISO 8601 text, or null when they hold no length.
 pub(crate) fn row_to_record(
     row: &Value,
     fields: &[String],
     id_field: Option<&str>,
+    durations: &[String],
 ) -> Result<(String, Record<AnyGraphqlType>)> {
     let obj = row
         .as_object()
@@ -171,6 +176,12 @@ pub(crate) fn row_to_record(
         }
     }
 
+    for column in durations {
+        if let Some(cell) = out.get_mut(column) {
+            *cell = AnyGraphqlType::untyped(durations::iso(column, cell.value())?);
+        }
+    }
+
     Ok((id, Record::from_indexmap(out)))
 }
 
@@ -192,7 +203,8 @@ pub(crate) async fn list_rows<E: Entity<AnyGraphqlType>>(
     if api.can_filter() {
         Ok(arr)
     } else {
-        retain_matching(arr, &table.conditions().cloned().collect::<Vec<_>>()).await
+        let conditions: Vec<_> = table.conditions().cloned().collect();
+        retain_matching(arr, &conditions, &duration_columns(table)).await
     }
 }
 
@@ -371,14 +383,15 @@ impl TableSource for GraphqlApi {
         E: Entity<Self::Value>,
         Self: Sized,
     {
-        let select = select_from_table(table);
+        let select = select_from_table(table)?;
         let arr = list_rows(table, &select).await?;
 
         let id_name = table.id_field().map(|c| c.name().to_string());
+        let durations = duration_columns(table);
         let offset = select.skip.unwrap_or(0).max(0) as usize;
         let mut out = IndexMap::with_capacity(arr.len());
         for (idx, row) in arr.iter().enumerate() {
-            let (id, rec) = row_to_record(row, &select.fields, id_name.as_deref())?;
+            let (id, rec) = row_to_record(row, &select.fields, id_name.as_deref(), &durations)?;
             insert_row(&mut out, Some(id), offset + idx, rec)?;
         }
         self.report_rows(out.len());

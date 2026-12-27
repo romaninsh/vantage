@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.0 — 2026-12-26
+
+- Scripts have a `Duration`: `seconds(90)`, `minutes(90)`, `hours(1.5)`, `days(2)` and `duration("2h45m")`. A date minus a date is one, and it can be added to or taken from a date. Durations add, subtract, compare, and multiply or divide by a number; one divided by another is a number. `.seconds` is the length in whole seconds.
+- A duration compares with text by length: `took > "2h"` and `took == "PT2H"`. Ordering it against a bare number is an error, because the number has no unit; `==` with a number is false.
+- A duration prints as `2h45m`. `to_json` gives ISO text, `PT2H45M`.
+- **Breaking:** `+` between a date or a duration and text that itself reads as a date or a duration is an error. `date + "2h"` used to join the two into text. Write `date + hours(2)` to add, or a template (`` `${date}2h` ``) to join. Other text joins as before.
+- Fix: `${…}` in a template prints a date, a duration or an IP address as a script does. It printed the name of the Rust type.
+
 ## 1.8.0 — 2026-12-21
 
 - A date has `unix`: its seconds since 1970-01-01 UTC, for token expiry (`exp`, `iat`) and other wire formats that count in seconds. `now().unix + 300` is five minutes from now.

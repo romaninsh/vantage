@@ -14,6 +14,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use chrono::TimeDelta;
 use ciborium::Value as CborValue;
 use fake::Fake;
 use fake::faker::address::en::{CityName, CountryName, StreetName};
@@ -24,7 +25,7 @@ use fake::faker::name::en::{FirstName, LastName, Name};
 use fake::faker::phone_number::en::PhoneNumber;
 use fake::rand::rngs::StdRng;
 use fake::rand::{RngExt as _, SeedableRng as _};
-use vantage_types::Record;
+use vantage_types::{Record, temporal};
 
 use crate::FakerColumn;
 use crate::generator::{self, Cell, Memo, column_salt, now_unix, rfc3339};
@@ -197,9 +198,16 @@ impl ValueGen {
         value
     }
 
-    /// Name guess, then type fallback. `now` anchors the fallback's
-    /// relative datetimes.
+    /// Name guess, then type fallback; a duration, whole minutes under a day,
+    /// goes by type alone. `now` anchors the fallback's relative datetimes.
     pub(crate) fn value_for_with(rng: &mut StdRng, col: &FakerColumn, now: i64) -> CborValue {
+        // Before the name: a `phone_call: duration` takes no phone number.
+        let ty = col.ty.trim().to_ascii_lowercase();
+        if matches!(ty.as_str(), "duration" | "interval") {
+            let minutes: i64 = (1..24 * 60).fake_with_rng(rng);
+            return temporal::duration(&TimeDelta::minutes(minutes));
+        }
+
         // Whole words of the column name, not substrings — see `name_words`.
         let words = name_words(&col.name);
         let is = |candidates: &[&str]| has_any(&words, candidates);
@@ -257,7 +265,9 @@ impl ValueGen {
                 let len: usize = (0..4).fake_with_rng(rng);
                 CborValue::Array(
                     (0..len)
-                        .map(|_| CborValue::Integer((1..100i64).fake_with_rng::<i64, _>(rng).into()))
+                        .map(|_| {
+                            CborValue::Integer((1..100i64).fake_with_rng::<i64, _>(rng).into())
+                        })
                         .collect(),
                 )
             }

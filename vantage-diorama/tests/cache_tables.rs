@@ -60,6 +60,34 @@ async fn memory_lists_and_drops_tables() -> Result<()> {
     exercise(&MemoryCache::new()).await
 }
 
+/// Written out to a file and read back by the next run, a duration is the
+/// same value.
+#[tokio::test]
+async fn redb_keeps_durations_across_a_reopen() -> Result<()> {
+    use vantage_types::temporal::duration;
+
+    let nanos = [0, 9_900_000_000_000, -2_500_000_000, -1, 1];
+    let lengths = nanos.map(|n| duration(&chrono::TimeDelta::nanoseconds(n)));
+    let row: Record<CborValue> = [
+        ("one".to_string(), lengths[2].clone()),
+        ("all".to_string(), CborValue::Array(lengths.to_vec())),
+    ]
+    .into_iter()
+    .collect();
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("cache.redb");
+    let first = RedbCache::open(&file)?;
+    first
+        .open_table("tasks")
+        .await?
+        .insert_value("a", &row)
+        .await?;
+    drop(first);
+    let reopened = RedbCache::open(&file)?.open_table("tasks").await?;
+    assert_eq!(reopened.get_value("a").await?, Some(row));
+    Ok(())
+}
+
 /// Dropping a table takes its meta with it, and meta never shows up as a
 /// table of its own.
 async fn drop_forgets_meta(backend: &dyn CacheBackend) -> Result<()> {

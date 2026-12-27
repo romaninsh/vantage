@@ -3,6 +3,7 @@
 //! Wires `GraphqlSelect` into the Vantage query pipeline so `table.select()`
 //! returns a usable builder. `execute_select` renders the query, posts it,
 //! and reshapes the response into a flat `Vec<AnyGraphqlType>` of row values.
+//! Such a select is raw: durations are sent and returned as given, unconverted.
 
 use serde_json::Value;
 use vantage_core::{Result, error};

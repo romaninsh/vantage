@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.5.0 — 2026-12-26
+
+- `Sum`, `Avg`, `Min` and `Max` over a duration column give durations. When a value can't be read, the aggregate gives the reason.
+- Filters on a duration column compare by length, on augmented columns too, and refuse a value that isn't a duration. Text compared with an augmented column whose type isn't known is refused.
+- A write or an import stores a duration in one form, whichever it was given in, and refuses one that can't be read.
+- `Dio::apply_change` refuses a row with an unreadable duration, naming the column and the id. When a followed source pushes such a row, the set is read again, with growing pauses, and later changes still arrive.
+- An aggregate's `where` that compares a duration column with something else gives the reason. It gave 0.
+- `GroupReducer::columns_in` tells a grouped view the types of its totals, so a summed duration is a `duration` column. It has a default; implement it if your reducer's totals depend on the source's columns.
+- After a successful save, a field sent as the text of a record id takes the stored link, so it follows upstream changes again.
+- Fix: a row with a null in a column is outside a set narrowed by `<`, `<=`, `>` or `>=` on that column, as in the databases. Such a row could stay in a list after a pushed change. A write through a Lens writer that would leave the null there is now refused as a conflict.
+- Fix: ordering groups whose keys mix dates and text can no longer panic. A group with no key comes last.
+
 ## 2.4.0 — 2026-12-26
 
 - `DioBuilder::row_shape(key)` names the definition a Dio's rows are read by. Give each its own when several definitions of one stored table (different columns, computed values or narrowing) share a hub. A row or a delete reported by a Dio of another shape is re-read through this Dio's own master. Before, the reported row was stored as it came, so a list lost its own computed columns or showed rows outside its definition, and a row that left one definition was removed from the others. Each shape has its own live subscription. Dios that set no shape exchange rows as before.

@@ -20,6 +20,11 @@ pub(crate) fn reads_columns(q: &Query, columns: &[&str]) -> bool {
         || (q.search.is_some() && searched(&q.search_columns))
 }
 
+/// Whether `c` compares `column`; a search doesn't.
+pub(crate) fn compares_column(c: &MemoryCondition, column: &str) -> bool {
+    reads(c, &|path: &str| path == column, &|_: &[String]| false)
+}
+
 fn reads(
     c: &MemoryCondition,
     named: &impl Fn(&str) -> bool,

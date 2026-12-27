@@ -112,16 +112,32 @@ where
     T::Condition: 'static,
 {
     fn where_value(&mut self, column: &str, op: FilterOp, value: CborValue) -> Result<String> {
-        let from_cbor = self.codec.from_cbor;
         let condition = {
             let table = self.table();
             let source = table.data_source();
+            // A database compares `2h` with a duration as text, or not at all.
+            let is_duration = table.holds_duration(column);
+            let typed = |value: CborValue| {
+                // Read as null it would widen the rule to the rows without a length.
+                if is_duration && value.as_text().is_some_and(str::is_empty) {
+                    return Err(error!(format!(
+                        "where({column}): the value is empty; use null() to match NULL"
+                    ))
+                    .mark_incorrect_usage());
+                }
+                let value = (self.codec.from_cbor)(value);
+                if is_duration {
+                    source.coerce_column_value(&table, column, value)
+                } else {
+                    Ok(value)
+                }
+            };
             // An expression column exists only as a SELECT alias, so the
             // condition compares its expression.
             let expression = table.try_expression_column(column)?;
             match (op, expression) {
                 (FilterOp::Eq, Some(expression)) => {
-                    let value = from_cbor(value);
+                    let value = typed(value)?;
                     source.expression_condition(expr_any!("({}) = {}", (expression), value))?
                 }
                 (FilterOp::InSet, Some(_)) => {
@@ -140,9 +156,9 @@ where
                     )
                     .mark_unsupported());
                 }
-                (FilterOp::Eq, None) => source.eq_value_condition(column, from_cbor(value))?,
+                (FilterOp::Eq, None) => source.eq_value_condition(column, typed(value)?)?,
                 (FilterOp::Is | FilterOp::IsNot, None) => {
-                    let value = (!value.is_null()).then(|| from_cbor(value));
+                    let value = (!value.is_null()).then(|| typed(value)).transpose()?;
                     source.is_value_condition(column, value, op == FilterOp::IsNot)?
                 }
                 (FilterOp::InSet, None) => {
@@ -152,8 +168,8 @@ where
                             column = column
                         ));
                     };
-                    source
-                        .in_values_condition(column, items.into_iter().map(from_cbor).collect())?
+                    let items = items.into_iter().map(typed).collect::<Result<_>>()?;
+                    source.in_values_condition(column, items)?
                 }
                 (other, _) => {
                     return Err(error!(

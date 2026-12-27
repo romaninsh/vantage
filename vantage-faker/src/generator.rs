@@ -48,7 +48,8 @@ pub(crate) use hash::column_salt;
 pub enum ColumnGen {
     /// One of `values`, uniformly or by `weights` (same length as `values`;
     /// otherwise ignored). Emitted as text, or as an integer / float / bool
-    /// when the column's declared type is one and the value parses as it.
+    /// / duration when the column's declared type is one and the value parses
+    /// as it.
     Pick {
         values: Vec<String>,
         weights: Option<Vec<f64>>,

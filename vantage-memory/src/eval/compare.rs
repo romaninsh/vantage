@@ -1,13 +1,15 @@
 //! Cell lookup and comparison shared by conditions, search and ordering.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use ciborium::Value as CborValue;
 use vantage_types::Record;
 use vantage_types::temporal::{
-    TAG_DATE, TAG_INSTANT, TAG_LEGACY_DATE, TAG_SURREAL_INSTANT, TAG_TIME, as_date, as_instant,
-    as_time,
+    TAG_DATE, TAG_DURATION, TAG_INSTANT, TAG_LEGACY_DATE, TAG_SURREAL_INSTANT, TAG_TIME, as_date,
+    as_duration, as_instant, as_time, format_duration,
 };
+use vantage_vista::eval::cbor_cmp;
 
 /// A cell by column name, or by dotted path into nested maps. A column whose
 /// name contains a dot wins over the path reading.
@@ -42,9 +44,12 @@ fn number(v: &CborValue) -> Option<f64> {
 /// time of day it stands for against any value that reads as the same kind
 /// (through `vantage_types::temporal`'s readers); otherwise a CBOR datetime (`Tag(0, Text)`), date
 /// (`Tag(1004 | 100, Text)`) or time of day (`Tag(101, Text)`) compares with
-/// text as text. `None` for other kind mixes.
+/// text as text. Two durations (`Tag(1002)`) compare by length, and one that
+/// can't be read is past every one that can, so that a sort places it.
+/// `None` for other kind mixes.
 pub fn cmp_values(a: &CborValue, b: &CborValue) -> Option<Ordering> {
     match (a, b) {
+        (CborValue::Tag(TAG_DURATION, _), CborValue::Tag(TAG_DURATION, _)) => Some(cbor_cmp(a, b)),
         (CborValue::Integer(x), CborValue::Integer(y)) => Some(i128::from(*x).cmp(&i128::from(*y))),
         (CborValue::Bool(x), CborValue::Bool(y)) => Some(x.cmp(y)),
         _ => temporal_cmp(a, b).or_else(|| match (text_or_datetime(a), text_or_datetime(b)) {
@@ -85,7 +90,7 @@ fn temporal_cmp(a: &CborValue, b: &CborValue) -> Option<Ordering> {
 /// (`Tag(101, Text)`), so such an operand orders against, and equals,
 /// dates and times a source stores as text. RFC 3339 strings with the same
 /// offset sort lexically. Twin: `vantage-vista/src/eval/compare.rs`.
-fn text_or_datetime(v: &CborValue) -> Option<&str> {
+pub(super) fn text_or_datetime(v: &CborValue) -> Option<&str> {
     match v {
         CborValue::Text(s) => Some(s),
         CborValue::Tag(TAG_INSTANT | TAG_LEGACY_DATE | TAG_TIME | TAG_DATE, inner) => {
@@ -108,17 +113,29 @@ pub fn values_eq(a: &CborValue, b: &CborValue) -> bool {
 }
 
 /// The text a cell offers to search and `Like`: text, a datetime's, date's
-/// or time's text, or a number's decimal form.
+/// or time's text, a duration as people see it (`2h45m`), or a number's
+/// decimal form.
 pub fn text_of(v: &CborValue) -> Option<String> {
     match v {
         CborValue::Text(_)
         | CborValue::Tag(TAG_INSTANT | TAG_LEGACY_DATE | TAG_TIME | TAG_DATE, _) => {
             text_or_datetime(v).map(str::to_string)
         }
+        CborValue::Tag(TAG_DURATION, _) => as_duration(v).map(|d| format_duration(&d)),
         CborValue::Integer(i) => Some(i128::from(*i).to_string()),
         CborValue::Float(f) => Some(f.to_string()),
         _ => None,
     }
+}
+
+/// `typed` as it reads against `cell`: a duration's text has no spaces, so
+/// `2h 45m` finds `2h45m`. Spaces alone, or among `%`, stay and find none.
+pub(super) fn typed_for<'a>(cell: &CborValue, typed: &'a str) -> Cow<'a, str> {
+    let blank = typed.chars().all(|c| c == '%' || c.is_whitespace());
+    if matches!(cell, CborValue::Tag(TAG_DURATION, _)) && !blank {
+        return typed.split_whitespace().collect::<String>().into();
+    }
+    typed.into()
 }
 
 /// SQL-style `LIKE`, case-insensitive: `%` matches any run, `_` one character.

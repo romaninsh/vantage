@@ -15,7 +15,7 @@ use std::sync::Arc;
 use ciborium::Value as CborValue;
 use vantage_core::Result;
 use vantage_types::Record;
-use vantage_vista::{Vista, VistaResolver};
+use vantage_vista::{Column, Vista, VistaResolver};
 
 /// Narrow a freshly resolved `base` detail Vista for one master `row`. Written
 /// by hand; a consumer wanting a scripted narrowing builds the closure itself.
@@ -183,6 +183,15 @@ impl Augmentation {
             }
         }
         Ok(())
+    }
+
+    /// `column` as the detail Vista declares it, `None` when it doesn't or
+    /// when this augmentation doesn't lift it.
+    pub(crate) fn declared(&self, column: &str) -> Result<Option<Column>> {
+        if !self.merge.wants(column) {
+            return Ok(None);
+        }
+        Ok(self.detail.base_vista()?.columns().get(column).cloned())
     }
 
     /// The row's augment key value, for log lines — the `Column` source's

@@ -1,5 +1,6 @@
 use vantage_expressions::{Expression, Expressive, ExpressiveEnum, expr_any};
 
+use crate::mysql::duration::stored;
 use crate::mysql::types::AnyMysqlType;
 use crate::primitives::identifier::ident;
 
@@ -32,7 +33,7 @@ impl Expressive<AnyMysqlType> for MysqlUpdate {
                     "{} = {}",
                     vec![
                         ExpressiveEnum::Nested(ident(k).expr()),
-                        ExpressiveEnum::Scalar(v.clone()),
+                        ExpressiveEnum::Scalar(stored(v)),
                     ],
                 )
             })

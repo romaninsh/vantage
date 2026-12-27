@@ -18,6 +18,7 @@ use crate::Expr;
 use crate::identifier::Identifier;
 use crate::operation::SurrealOperation;
 use crate::surreal_expr;
+use crate::surrealdb::declared::{is_absent, is_duration, sendable};
 use crate::surrealdb::impls::table_source::null_safe;
 use crate::thing::Thing;
 use crate::types::{AnySurrealType, SurrealType};
@@ -78,21 +79,29 @@ where
     /// `parse_id`).
     ///
     /// An `IN` list converts each element. No value (null, `""`) is compared
-    /// as given, and so is a value that doesn't fit the column (in the form
-    /// a write sends it, SurrealDB refusing a tag 0 datetime): it matches
-    /// nothing, as it did before typing.
+    /// as given; [`apply_condition`](Self::apply_condition) doesn't send one
+    /// that orders a `duration` column. A value that doesn't fit the column is
+    /// compared as given too (in the form a write sends it, SurrealDB refusing
+    /// a tag 0 datetime): it matches nothing, as it did before typing.
     ///
     /// An instant against a `date` column compares as its UTC date (stored as
     /// that date's midnight), which a write would refuse: a filter such as
     /// "due within 7 days of now" has no date of its own to give.
-    fn operand(&self, field: &str, value: &CborValue) -> CborValue {
-        match value {
+    ///
+    /// A `duration` column refuses a value that doesn't fit, as a write does:
+    /// SurrealDB orders every duration after any number or text, so
+    /// `len > 90` would match all of them.
+    fn operand(&self, field: &str, value: &CborValue) -> Result<CborValue> {
+        Ok(match value {
             CborValue::Text(id) if self.metadata.id_column.as_deref().unwrap_or("id") == field => {
                 self.parse_id(id).to_cbor()
             }
-            CborValue::Array(items) => {
-                CborValue::Array(items.iter().map(|v| self.operand(field, v)).collect())
-            }
+            CborValue::Array(items) => CborValue::Array(
+                items
+                    .iter()
+                    .map(|v| self.operand(field, v))
+                    .collect::<Result<_>>()?,
+            ),
             CborValue::Null | CborValue::Tag(6, _) => value.clone(),
             CborValue::Text(text) if text.is_empty() => value.clone(),
             // A tagged empty duration or decimal, which SurrealDB can't parse.
@@ -100,7 +109,8 @@ where
                 CborValue::Text(String::new())
             }
             _ => {
-                let value = match super::declared_kind(&self.table, field) {
+                let kind = super::declared_kind(&self.table, field);
+                let value = match kind {
                     Some("date") => instant_as_date(value),
                     _ => value.clone(),
                 };
@@ -108,12 +118,15 @@ where
                     .table
                     .data_source()
                     .coerce_column_value(&self.table, field, AnySurrealType::from(value.clone()))
-                    .map(AnySurrealType::into_value)
-                    .unwrap_or(value);
+                    .map(AnySurrealType::into_value);
+                let typed = match typed {
+                    Err(e) if kind == Some("duration") => return Err(e),
+                    typed => typed.unwrap_or(value),
+                };
                 // What the column left untyped is sent as a write sends it.
-                super::datetimes_as_tag12(typed)
+                sendable(field, super::datetimes_as_tag12(typed))?.into_value()
             }
-        }
+        })
     }
 
     /// `condition` with the operand [`apply_condition`](Self::apply_condition)
@@ -126,7 +139,10 @@ where
         }
         let mut typed = condition.clone();
         let kind = super::declared_kind(&self.table, &condition.column);
-        typed.value = super::comparable(kind, self.operand(&condition.column, &condition.value));
+        // A refused operand never reached the database; it stays as given.
+        if let Ok(operand) = self.operand(&condition.column, &condition.value) {
+            typed.value = super::comparable(kind, operand);
+        }
         typed
     }
 
@@ -136,18 +152,25 @@ where
             .condition_subject(field)?
             .ok_or_else(|| error!("Unknown column for condition", field = field))?;
         let value = &condition.value;
-        let operand = || AnySurrealType::from(self.operand(field, value));
+        let operand = || self.operand(field, value).map(AnySurrealType::from);
         let expr = match condition.op {
-            FilterOp::Eq => subject.eq(operand()),
-            FilterOp::Ne => subject.ne(operand()),
-            FilterOp::Gt => subject.gt(operand()),
-            FilterOp::Gte => subject.gte(operand()),
-            FilterOp::Lt => subject.lt(operand()),
-            FilterOp::Lte => subject.lte(operand()),
+            // SurrealDB orders every duration after null and text, so a
+            // cleared filter would match every row with a length.
+            FilterOp::Gt | FilterOp::Gte | FilterOp::Lt | FilterOp::Lte
+                if is_absent(value) && is_duration(&self.table, field) =>
+            {
+                surreal_expr!("false")
+            }
+            FilterOp::Eq => subject.eq(operand()?),
+            FilterOp::Ne => subject.ne(operand()?),
+            FilterOp::Gt => subject.gt(operand()?),
+            FilterOp::Gte => subject.gte(operand()?),
+            FilterOp::Lt => subject.lt(operand()?),
+            FilterOp::Lte => subject.lte(operand()?),
             // `value` is a CBOR array → a SurrealDB array literal; `field IN [ … ]`.
-            FilterOp::InSet => subject.in_(operand()),
+            FilterOp::InSet => subject.in_(operand()?),
             FilterOp::Is | FilterOp::IsNot => {
-                let value = (!value.is_null()).then(operand);
+                let value = (!value.is_null()).then(operand).transpose()?;
                 null_safe(subject, value, condition.op == FilterOp::IsNot)
             }
             // A lowercased `CONTAINS`: a case-insensitive substring match.

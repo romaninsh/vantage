@@ -27,6 +27,7 @@ use vantage_vista::{Capability, ColumnFlag, VistaQuery, forbidden, forbidden_col
 
 use super::worker::QueuedFlash;
 use super::{Dio, DioEvent, DioInner, DioShell};
+use crate::duration::canonical_record;
 use crate::lens::CacheStatus;
 use crate::ops::{ChangeFlash, FlashKind, FlashOutcome};
 use confine::SetRule;
@@ -46,7 +47,9 @@ impl Dio {
     ///    of a row neither the cache nor the master holds. A patch of a denied
     ///    column is `Forbidden`; a `Replace` or `Upsert` keeps a denied
     ///    column's stored value and drops a denied calculated one, so neither
-    ///    the write route nor the cache sees the caller's value.
+    ///    the write route nor the cache sees the caller's value. A value for a
+    ///    duration column that isn't a duration is refused too, and one given
+    ///    as text goes on in the carrier form.
     /// 1. **Confinement.** The write must stay inside the Dio's set, the
     ///    master's narrowing plus the [`residual`](Self::residual): a record gets the set's
     ///    equality conditions filled in, and a record or patch result outside
@@ -90,8 +93,9 @@ impl Dio {
         }
         flash.ensure_context();
         inner.refuse(&flash)?;
+        flash.set_patch(canonical_record(flash.patch().clone(), &inner.metadata)?);
         let set = inner.write_set();
-        let rule = SetRule::new(set, inner);
+        let rule = SetRule::new(set, inner)?;
         if *flash.kind() == FlashKind::Clear && rule.narrows() {
             return self.clear_set(flash.context()).await;
         }

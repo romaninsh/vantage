@@ -1,17 +1,26 @@
-//! The carrier forms of dates, times and instants.
+//! The carrier forms of dates, times, instants and durations.
 //!
 //! Every driver emits these and nothing else: an instant is `Tag(0)` RFC 3339 text in UTC with
 //! six fraction digits and `Z`, a date is `Tag(1004)` full-date text, a time of day is `Tag(101)`
 //! text with six fraction digits. Fixed width keeps text order equal to time order wherever a
 //! value is compared as text. No naive value travels between layers: a driver reading naive
-//! storage treats it as UTC.
+//! storage treats it as UTC. A duration is `Tag(1002)`, a map of seconds and nanoseconds, because
+//! no duration text sorts by length.
 //!
 //! The `as_*` readers are lenient, for input from forms, scripts and old fixtures: they also
-//! accept offsets, naive text, `HH:MM`, the legacy `Tag(100)` date and SurrealDB's `Tag(12)`
-//! epoch pair. Only the canonical forms go out.
+//! accept offsets, naive text, `HH:MM`, the legacy `Tag(100)` date, SurrealDB's `Tag(12)`
+//! epoch pair and its `Tag(13)` and `Tag(14)` durations. Only the canonical forms go out.
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeZone as _, Utc};
 use ciborium::Value as CborValue;
+
+pub use duration::{
+    TAG_DURATION, as_duration, duration, duration_cell, format_duration, format_duration_iso,
+    parse_duration,
+};
+use duration::{TAG_SURREAL_DURATION, TAG_SURREAL_DURATION_TEXT};
+
+pub(crate) mod duration;
 
 /// RFC 8949 standard date/time string.
 pub const TAG_INSTANT: u64 = 0;
@@ -96,6 +105,7 @@ pub fn as_instant(value: &CborValue) -> Option<DateTime<Utc>> {
     match value {
         CborValue::Tag(TAG_SURREAL_INSTANT, inner) => epoch_pair(inner),
         CborValue::Tag(TAG_DATE | TAG_LEGACY_DATE | TAG_TIME, _) => None,
+        CborValue::Tag(TAG_DURATION | TAG_SURREAL_DURATION | TAG_SURREAL_DURATION_TEXT, _) => None,
         CborValue::Tag(_, inner) => as_instant(inner),
         CborValue::Text(s) => parse_instant(s),
         _ => None,
@@ -117,6 +127,7 @@ pub fn as_date(value: &CborValue) -> Option<NaiveDate> {
             _ => None,
         },
         CborValue::Tag(TAG_INSTANT | TAG_SURREAL_INSTANT | TAG_TIME, _) => None,
+        CborValue::Tag(TAG_DURATION | TAG_SURREAL_DURATION | TAG_SURREAL_DURATION_TEXT, _) => None,
         CborValue::Tag(_, inner) => as_date(inner),
         CborValue::Text(s) => parse_date(s),
         _ => None,
@@ -132,6 +143,8 @@ pub fn midnight_date(value: &CborValue) -> Option<NaiveDate> {
 
 pub fn as_time(value: &CborValue) -> Option<NaiveTime> {
     match value {
+        // `02:45:00` as a length would read as a quarter to three.
+        CborValue::Tag(TAG_DURATION | TAG_SURREAL_DURATION | TAG_SURREAL_DURATION_TEXT, _) => None,
         CborValue::Tag(_, inner) => as_time(inner),
         CborValue::Text(s) => parse_time(s),
         _ => None,

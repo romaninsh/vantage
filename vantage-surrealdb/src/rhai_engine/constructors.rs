@@ -9,9 +9,11 @@ use crate::Expr;
 use crate::identifier::Identifier;
 use crate::primitives;
 use crate::sum::Fx;
+use chrono::TimeDelta;
 use vantage_expressions::{Expression, Expressive, ExpressiveEnum};
 use vantage_rhai::rhai;
 use vantage_rhai::rhai::{Array, FnPtr, NativeCallContext};
+use vantage_types::temporal::duration;
 
 use super::operators::to_expr;
 use super::types::RhaiCase;
@@ -102,10 +104,17 @@ fn to_param(a: &rhai::Dynamic) -> Option<ExpressiveEnum<AnySurrealType>> {
     }
 }
 
+/// `surreal::expr(template, args)`. A `Duration` is bound in its carrier form;
+/// the driver turns it into its own type.
 pub fn make_expr(template: &str, args: Array) -> Result<RhaiExpr, Box<rhai::EvalAltResult>> {
     let params: Result<Vec<ExpressiveEnum<AnySurrealType>>, _> = args
         .iter()
         .map(|a| {
+            if let Some(length) = a.clone().try_cast::<TimeDelta>() {
+                return Ok(ExpressiveEnum::Scalar(AnySurrealType::from(duration(
+                    &length,
+                ))));
+            }
             to_param(a).ok_or_else(|| {
                 super::convert::rhai_err(format!(
                     "expr: unsupported param type '{}'",

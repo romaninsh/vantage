@@ -22,12 +22,13 @@ use vantage_types::Record;
 use vantage_vista::{ColumnFamily, FilterOp, VistaMetadata, VistaQuery};
 
 use crate::dio::DioInner;
+use crate::duration::canonical_record;
 
 /// A query read as the set a write must stay inside.
 #[derive(Clone)]
 pub(crate) struct SetRule<'a> {
     /// What a held row is judged by.
-    query: &'a VistaQuery,
+    query: VistaQuery,
     /// What a written record is judged by: `query` without the clauses on
     /// augmented values.
     written: VistaQuery,
@@ -37,22 +38,27 @@ pub(crate) struct SetRule<'a> {
 }
 
 impl<'a> SetRule<'a> {
-    /// `query` as a set over `dio`'s rows.
-    pub(crate) fn new(query: &'a VistaQuery, dio: &'a DioInner) -> Self {
-        Self {
+    /// `query` as a set over `dio`'s rows, its durations in the carrier form
+    /// the rows hold and an invariant fills in. The clauses the master took
+    /// come as they were given, since they name the cache; those on an
+    /// augmented column are the Dio's own, converted when it was derived.
+    pub(crate) fn new(query: &VistaQuery, dio: &'a DioInner) -> Result<Self> {
+        let metadata = &dio.metadata;
+        let query = dio.canonical_accepted(query)?;
+        Ok(Self {
+            written: dio.without_augmented(&query),
             query,
-            written: dio.without_augmented(query),
             dio,
-            metadata: &dio.metadata,
+            metadata,
             table: &dio.cache_table_name,
-        }
+        })
     }
 
     /// Whether a held row must carry its augmented values before this rule
     /// judges it: hydrated from the cache, or, for the master's row on a
     /// cache miss, augmented in memory.
     pub(crate) fn needs_hydration(&self) -> bool {
-        self.dio.augmented_clause(self.query).is_some()
+        self.dio.augmented_clause(&self.query).is_some()
     }
 
     /// Whether the set leaves rows out: it has a condition, a native
@@ -129,7 +135,7 @@ impl<'a> SetRule<'a> {
     /// is still outside the set (or contradicts an invariant). It is judged
     /// by the clauses a written record can carry.
     pub(crate) fn conform(&self, record: &Record<CborValue>) -> Result<Record<CborValue>> {
-        let mut out = record.clone();
+        let mut out = canonical_record(record.clone(), self.metadata)?;
         vantage_dataset::invariants::conform(&mut out, &self.invariants())
             .map_err(|e| self.in_set(e))?;
         if !self.written.matches(&out, self.metadata)? {
@@ -152,10 +158,11 @@ impl<'a> SetRule<'a> {
         before: &Record<CborValue>,
         fields: &Record<CborValue>,
     ) -> Result<()> {
-        vantage_dataset::invariants::validate(fields, &self.invariants())
+        let fields = canonical_record(fields.clone(), self.metadata)?;
+        vantage_dataset::invariants::validate(&fields, &self.invariants())
             .map_err(|e| self.in_set(e))?;
         let mut merged = before.clone();
-        merged.extend(fields.iter().map(|(k, v)| (k.clone(), v.clone())));
+        merged.extend(fields);
         if !self.admits(&merged)? {
             return Err(error!(
                 "patch would move the row out of the set",

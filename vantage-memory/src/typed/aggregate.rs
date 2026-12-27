@@ -1,18 +1,23 @@
 //! Sum, max and min over the rows a table's conditions select (window
 //! ignored), and the aggregate a roll-up computes over its child cells.
 
+use std::any::type_name;
 use std::cmp::Ordering;
 use std::str::FromStr;
+use std::time::Duration;
 
+use chrono::TimeDelta;
 use ciborium::Value as CborValue;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use vantage_core::Result;
 use vantage_table::column::core::Column;
 use vantage_table::table::{RollupOp, Table};
+use vantage_table::traits::column_like::ColumnLike;
 use vantage_types::Entity;
 
 use super::{Fill, MemoryDB};
+use crate::duration;
 use crate::eval::compare::cmp_values;
 use crate::types::AnyMemoryType;
 
@@ -20,26 +25,16 @@ use crate::types::AnyMemoryType;
 const DECIMAL_TAG: u64 = 10;
 
 impl MemoryDB {
-    /// Summed as [`sum`] does; an empty set sums to `0`.
-    pub(super) async fn sum<E: Entity<AnyMemoryType>>(
+    /// `op` over the cells of `column`, as [`rollup_value`] computes it.
+    pub(super) async fn aggregate<E: Entity<AnyMemoryType>>(
         &self,
         table: &Table<Self, E>,
         column: &Column<AnyMemoryType>,
-    ) -> Result<AnyMemoryType> {
-        Ok(AnyMemoryType::untyped(sum(&self
-            .column_cells(table, column)
-            .await?)))
-    }
-
-    /// The greatest (`Greater`) or least (`Less`) non-null cell; `Null` when none.
-    pub(super) async fn extreme<E: Entity<AnyMemoryType>>(
-        &self,
-        table: &Table<Self, E>,
-        column: &Column<AnyMemoryType>,
-        keep: Ordering,
+        op: RollupOp,
     ) -> Result<AnyMemoryType> {
         let cells = self.column_cells(table, column).await?;
-        Ok(AnyMemoryType::untyped(best_of(cells, keep)))
+        let value = rollup_value(op, column.name(), is_duration(column), &cells)?;
+        Ok(AnyMemoryType::untyped(value))
     }
 
     async fn column_cells<E: Entity<AnyMemoryType>>(
@@ -56,17 +51,36 @@ impl MemoryDB {
     }
 }
 
-/// `op` over a roll-up's child cells. Over no rows `Count` and `Sum` are 0,
-/// the others null.
-pub(super) fn rollup_value(op: RollupOp, cells: &[CborValue]) -> CborValue {
+/// Whether `column` is declared a duration. Every read and write asks it of
+/// every column, so by the type's name alone.
+pub(super) fn is_duration(column: &Column<AnyMemoryType>) -> bool {
+    let ty = column.get_type();
+    ty == type_name::<TimeDelta>()
+        || ty == type_name::<Option<TimeDelta>>()
+        || ty == type_name::<Duration>()
+        || ty == type_name::<Option<Duration>>()
+}
+
+/// `op` over the `cells` of `column`. Over no rows `Count` and `Sum` are 0,
+/// the others null. Durations, by the cells or as the result is `declared`,
+/// total to a duration.
+pub(super) fn rollup_value(
+    op: RollupOp,
+    column: &str,
+    declared: bool,
+    cells: &[CborValue],
+) -> Result<CborValue> {
+    if op != RollupOp::Count && (declared || duration::any_tagged(cells)) {
+        return op.total_durations(column, cells);
+    }
     let present = || cells.iter().filter(|c| !c.is_null()).cloned().collect();
-    match op {
+    Ok(match op {
         RollupOp::Count => CborValue::Integer((cells.len() as u64).into()),
         RollupOp::Sum => sum(cells),
         RollupOp::Min => best_of(present(), Ordering::Less),
         RollupOp::Max => best_of(present(), Ordering::Greater),
         RollupOp::Avg => average(cells),
-    }
+    })
 }
 
 /// A float makes the average a float; otherwise a decimal makes it a

@@ -27,6 +27,7 @@ use vantage_types::{Entity, Record};
 
 use crate::cluster::KubernetesCluster;
 use crate::condition::{KubeCondition, eq_pairs};
+use crate::durations;
 
 impl KubernetesCluster {
     /// Materialise any `Deferred` condition into an `Eq` by running its
@@ -147,11 +148,15 @@ impl TableSource for KubernetesCluster {
         let api_path = table.table_name();
         let conditions: Vec<KubeCondition> = table.conditions().cloned().collect();
         let resolved = self.resolve_conditions(&conditions).await?;
+        let duration_columns: Vec<&str> = table.duration_columns().collect();
+        let mut pairs = eq_pairs(&resolved)?;
+        durations::operands(&duration_columns, &mut pairs)?;
 
         let items = self.list_items(api_path).await?;
         let mut records: IndexMap<String, Record<CborValue>> = IndexMap::new();
         for item in &items {
-            if let Some((id, record)) = crate::models::project_for(api_path, item) {
+            if let Some((id, mut record)) = crate::models::project_for(api_path, item) {
+                durations::read_row(&duration_columns, &mut record)?;
                 records.insert(id, record);
             }
         }
@@ -161,7 +166,6 @@ impl TableSource for KubernetesCluster {
         // condition names a projected field, so a record missing that field
         // genuinely doesn't match — exclude it. This is what makes relation
         // drilling narrow instead of over-showing.
-        let pairs = eq_pairs(&resolved)?;
         if !pairs.is_empty() {
             records.retain(|_id, record| {
                 pairs

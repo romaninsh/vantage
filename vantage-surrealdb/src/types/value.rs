@@ -2,12 +2,16 @@
 //!
 //! AnySurrealType passthrough and conversions.
 
+use std::time::Duration;
+
 use crate::types::{AnySurrealType, SurrealType, SurrealTypeNoneMarker};
 use base64::Engine as _;
+use chrono::TimeDelta;
 use ciborium::Value as CborValue;
 use serde_json::Value as JsonValue;
 use vantage_expressions::{Expression, Expressive};
 use vantage_types::cbor_json::{CborDialect, cbor_to_json, cbor_to_string, json_to_cbor};
+use vantage_types::temporal;
 
 /// AnySurrealType implements SurrealType as a passthrough — it already holds
 /// a ciborium::Value internally, so to_cbor/from_cbor just clone the inner value.
@@ -38,7 +42,7 @@ macro_rules! impl_from_for_any {
 }
 
 impl_from_for_any!(
-    i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, f32, f64, bool, String
+    i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, f32, f64, bool, String, TimeDelta, Duration
 );
 
 impl From<&str> for AnySurrealType {
@@ -81,9 +85,9 @@ impl CborDialect for SurrealDialect {
 
     fn tag_to_json(&self, tag: u64, inner: CborValue) -> JsonValue {
         match (tag, inner) {
-            // RFC 3339 datetime (0), UUID (9), Decimal (10) and
-            // Duration (13), all carried as their displayable text.
-            (0 | 9 | 10 | 13, CborValue::Text(s)) => JsonValue::String(s),
+            // RFC 3339 datetime (0), UUID (9) and Decimal (10), all carried
+            // as their displayable text.
+            (0 | 9 | 10, CborValue::Text(s)) => JsonValue::String(s),
             // NONE.
             (6, _) => JsonValue::Null,
             // Record id: Tag(8, [table, id]) -> "table:id". Non-text id
@@ -102,8 +106,14 @@ impl CborDialect for SurrealDialect {
             }
             // Compact datetime: Tag(12, [seconds, nanos]) -> RFC 3339 string.
             (12, inner) => compact_datetime_to_json(inner),
-            // Compact duration: Tag(14, [seconds, nanos]) -> ISO 8601 duration.
-            (14, inner) => compact_duration_to_json(inner),
+            // Duration text (13) and compact duration (14) -> ISO 8601, as a
+            // carrier duration renders. An unreadable one stays visible.
+            (13 | 14, inner) => {
+                match temporal::as_duration(&CborValue::Tag(tag, Box::new(inner.clone()))) {
+                    Some(length) => JsonValue::String(temporal::format_duration_iso(&length)),
+                    None => cbor_to_json(self, inner),
+                }
+            }
             // UUID, carried as 16 raw bytes.
             (37, CborValue::Bytes(b)) if b.len() == 16 => uuid::Uuid::from_slice(&b)
                 .map(|u| JsonValue::String(u.to_string()))
@@ -147,32 +157,6 @@ fn compact_datetime_to_json(inner: CborValue) -> JsonValue {
         .unwrap_or_else(|| fallback(inner))
 }
 
-/// `[seconds, nanos]` → an ISO 8601 duration string (`PT1H30M`), falling
-/// back to the raw array on an unexpected shape.
-fn compact_duration_to_json(inner: CborValue) -> JsonValue {
-    let fallback = |inner| cbor_to_json(&SurrealDialect, inner);
-    let Some((secs, nanos)) = compact_secs_nanos(&inner) else {
-        return fallback(inner);
-    };
-    let mut out = String::from("PT");
-    let (h, rem) = (secs / 3600, secs % 3600);
-    let (m, s) = (rem / 60, rem % 60);
-    if h != 0 {
-        out.push_str(&format!("{h}H"));
-    }
-    if m != 0 {
-        out.push_str(&format!("{m}M"));
-    }
-    if s != 0 || nanos != 0 || (h == 0 && m == 0) {
-        if nanos == 0 {
-            out.push_str(&format!("{s}S"));
-        } else {
-            out.push_str(&format!("{s}.{nanos:09}S"));
-        }
-    }
-    JsonValue::String(out)
-}
-
 /// Macro for explicit `Expressive<AnySurrealType>` impls on scalar types.
 /// Lets you pass `25i64`, `true`, `"hello"` directly to RefOperation methods.
 macro_rules! impl_expressive_for_scalar {
@@ -193,7 +177,7 @@ macro_rules! impl_expressive_for_scalar {
 }
 
 impl_expressive_for_scalar!(
-    i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, f32, f64, bool, String
+    i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, f32, f64, bool, String, TimeDelta, Duration
 );
 
 impl Expressive<AnySurrealType> for &str {

@@ -3,13 +3,19 @@
 
 mod support;
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
+use chrono::TimeDelta;
 use ciborium::Value as CborValue;
 use serde_json::{Value, json};
+use support::durations::{Tasks, filtered, length, sort};
 use vantage_api_client::{
-    OrderingParams, PaginationParams, ResponseShape, RestApi, RestApiVistaFactory,
+    FilterStrategy, OrderingParams, PaginationParams, ResponseShape, RestApi, RestApiVistaFactory,
 };
-use vantage_vista::contract::{self, TxFixture, TxTables};
+use vantage_core::{Result, error};
+use vantage_vista::contract::{self, DurationFixture, Foreign, Stored, TxFixture, TxTables};
+use vantage_vista::{Capability, Vista};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -141,6 +147,117 @@ async fn rest_contract_clone() {
     let server = serve().await;
     let orders = factory(&server).build("order").unwrap();
     contract::check_clone(&orders, "client_id", CborValue::Text("c1".into())).await;
+}
+
+/// Tasks read from an API that filters, sorts and pages by length, or, when `filters_here`, from
+/// one that only lists.
+struct Durations {
+    server: MockServer,
+    tasks: Arc<Tasks>,
+    filters_here: bool,
+}
+
+impl Durations {
+    async fn new(filters_here: bool) -> Self {
+        let server = MockServer::start().await;
+        let tasks = Arc::new(Tasks::default());
+        let held = tasks.clone();
+        Mock::given(method("GET"))
+            .and(path("/task"))
+            .respond_with(move |request: &Request| {
+                let mut rows = held.rows();
+                for (key, value) in request.url.query_pairs() {
+                    match (key.as_ref(), value.as_ref()) {
+                        ("len", len) => match filtered(len) {
+                            Ok(len) => rows.retain(|r| length(&r["len"]) == Some(len)),
+                            Err(e) => return ResponseTemplate::new(400).set_body_string(e),
+                        },
+                        ("ordering", "len") => sort(&mut rows, false),
+                        ("ordering", "-len") => sort(&mut rows, true),
+                        _ => {}
+                    }
+                }
+                paged(json!(rows))(request)
+            })
+            .mount(&server)
+            .await;
+        Self {
+            server,
+            tasks,
+            filters_here,
+        }
+    }
+}
+
+#[async_trait]
+impl DurationFixture for Durations {
+    async fn fresh(&self) -> Vista {
+        self.tasks.clear();
+        let mut api = RestApi::builder(self.server.uri())
+            .response_shape(ResponseShape::Wrapped {
+                array_key: "results".into(),
+            })
+            .http_client(support::test_client());
+        api = if self.filters_here {
+            api.no_pagination().filter_strategy(FilterStrategy::Client)
+        } else {
+            api.total_key("count")
+                .pagination_params(PaginationParams::skip_limit("offset", "limit"))
+                .ordering(OrderingParams::new("ordering", "-"))
+        };
+        let mut factory = RestApiVistaFactory::new(api.build());
+        factory
+            .register_yaml(
+                "
+name: task
+columns:
+  id: { type: string, flags: [id] }
+  len: { type: duration }
+",
+            )
+            .unwrap();
+        factory.build("task").unwrap()
+    }
+
+    fn smallest(&self) -> TimeDelta {
+        TimeDelta::nanoseconds(1)
+    }
+
+    fn largest(&self) -> TimeDelta {
+        TimeDelta::MAX
+    }
+
+    async fn stored(&self, _vista: &Vista, _id: &str) -> Result<Stored> {
+        Err(error!("the API takes no writes"))
+    }
+
+    async fn seed_foreign(&self, _vista: &Vista) -> Result<Vec<Foreign>> {
+        Ok(self.tasks.seed())
+    }
+
+    async fn seed_unreadable(&self, _vista: &Vista) -> Result<Option<String>> {
+        Ok(Some(self.tasks.seed_number()))
+    }
+
+    /// The driver refuses every aggregate as `Unsupported`.
+    async fn total(&self, _vista: &Vista, _op: &str) -> Result<Option<CborValue>> {
+        Ok(None)
+    }
+}
+
+#[tokio::test]
+async fn rest_durations_contract() {
+    let api = Durations::new(false).await;
+    let vista = api.fresh().await;
+    for can in [Capability::Order, Capability::Window] {
+        assert!(vista.capabilities().has(can), "{can:?}");
+    }
+    contract::check_durations(&api).await;
+}
+
+#[tokio::test]
+async fn rest_durations_contract_filtering_here() {
+    contract::check_durations(&Durations::new(true).await).await;
 }
 
 /// A REST API has no transactions, and the backend takes no writes.

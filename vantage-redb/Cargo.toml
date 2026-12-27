@@ -1,6 +1,6 @@
 [package]
 name = "vantage-redb"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["Romans Malinovskis <me@nearly.guru>"]
@@ -12,9 +12,9 @@ readme = "README.md"
 
 [dependencies]
 vantage-core = { version = "1.1.0", path = "../vantage-core" }
-vantage-types = { version = "1.0.0", path = "../vantage-types" }
+vantage-types = { version = "1.4.0", path = "../vantage-types" }
 vantage-expressions = { version = "1.2.0", path = "../vantage-expressions" }
-vantage-table = { version = "6.0.0", path = "../vantage-table" }
+vantage-table = { version = "6.4.0", path = "../vantage-table" }
 vantage-dataset = { version = "2.0.0", path = "../vantage-dataset" }
 
 redb = "2.6"
@@ -32,3 +32,4 @@ tokio = { version = "1", features = ["full"] }
 pretty_assertions = "1"
 vantage-dataset = { version = "2.0.0", path = "../vantage-dataset", features = ["contract"] }
 tempfile = "3"
+chrono = { version = "0.4", default-features = false, features = ["std"] }

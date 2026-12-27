@@ -9,13 +9,15 @@
 use std::error::Error;
 
 use bson::oid::ObjectId;
+use chrono::TimeDelta;
 use ciborium::Value as CborValue;
 use vantage_dataset::prelude::*;
 use vantage_mongodb::vista::{MongoBlock, MongoColumnBlock, MongoVistaSpec};
 use vantage_mongodb::{AnyMongoType, MongoDB, MongoId};
-use vantage_table::table::Table;
+use vantage_table::table::{Hook, Phase, Table, before_hook_sync};
+use vantage_types::temporal::duration;
 use vantage_types::{EmptyEntity, Record};
-use vantage_vista::{Capability, FilterOp, SortDirection, VistaFactory};
+use vantage_vista::{Capability, FilterOp, SortDirection, Vista, VistaFactory};
 
 /// Tests share `Box<dyn Error>` so `?` accepts both `mongodb::error::Error`
 /// (raw driver setup) and `vantage_core::Error` (vista calls) uniformly.
@@ -281,6 +283,138 @@ mongo:
     );
     assert_eq!(spec.columns["_id"].col_type.as_deref(), Some("object_id"));
     assert!(spec.columns["name"].has_flag(vantage_vista::ColumnFlag::Title));
+}
+
+/// A vista of `runs` on a server that isn't there: whatever gets as far as a
+/// query fails with an error of its own.
+async fn offline_runs(columns: &str) -> vantage_core::Result<Vista> {
+    let client =
+        mongodb::Client::with_uri_str("mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=50")
+            .await
+            .unwrap();
+    MongoDB::new(client, "offline")
+        .vista_factory()
+        .with_change_streams(true)
+        .from_yaml(&format!(
+            "name: runs\ncolumns:\n  _id: {{ flags: [id] }}\n{columns}"
+        ))
+}
+
+#[tokio::test]
+async fn a_duration_column_is_refused_for_want_of_a_store_type() {
+    let err = offline_runs("  took: { type: duration }\n")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("MongoDB has no duration type"), "{err}");
+    assert!(err.contains("took"), "{err}");
+}
+
+#[tokio::test]
+async fn a_duration_value_is_refused_by_every_write_and_condition() {
+    let columns = "  took: {}\n  size: { type: int }\n  at: { type: time }\n  extra: { type: json }\n  more: {}\n";
+    let runs = offline_runs(columns).await.unwrap();
+    let refused = |column: &str, err: vantage_core::VantageError| {
+        let err = err.to_string();
+        assert!(err.contains("MongoDB has no duration type"), "{err}");
+        assert!(err.contains(&format!("`{column}`")), "{column}: {err}");
+    };
+
+    let length = duration(&TimeDelta::minutes(165));
+    let list = CborValue::Array(vec![1.into(), length.clone()]);
+    let map = CborValue::Map(vec![("steps".into(), list.clone())]);
+    let unreadable = CborValue::Tag(1002, Box::new("x".into()));
+    for (column, value) in [
+        ("took", &length),
+        ("took", &unreadable),
+        ("size", &length),
+        ("at", &length),
+        ("extra", &map),
+        ("more", &list),
+        ("more", &map),
+    ] {
+        let row: Record<CborValue> = [(column.to_string(), value.clone())].into_iter().collect();
+        refused(column, runs.insert_value("r1", &row).await.unwrap_err());
+        refused(column, runs.insert_return_id_value(&row).await.unwrap_err());
+        refused(column, runs.replace_value("r1", &row).await.unwrap_err());
+        refused(column, runs.upsert_value("r1", &row).await.unwrap_err());
+        refused(column, runs.patch_value("r1", &row).await.unwrap_err());
+        let rows = [("r1".to_string(), row)].into_iter().collect();
+        refused(column, runs.import_values(&rows).await.unwrap_err());
+    }
+
+    let narrowed = |op, value| runs.clone().with_condition("took", op, value);
+    refused("took", narrowed(FilterOp::Gt, length).unwrap_err());
+    refused("took", narrowed(FilterOp::InSet, list).unwrap_err());
+    refused("took", narrowed(FilterOp::Eq, unreadable).unwrap_err());
+
+    // Text, numbers, other tags and a user's own `$duration` key are the
+    // store's to hold.
+    let own = |value: CborValue| CborValue::Map(vec![("$duration".into(), value)]);
+    let instant = CborValue::Tag(0, Box::new("2026-01-02T03:04:05Z".into()));
+    for value in [
+        "2h45m".into(),
+        CborValue::from(9900),
+        instant,
+        own("whatever".into()),
+        own("120m".into()),
+        own(5.into()),
+    ] {
+        narrowed(FilterOp::Eq, value.clone()).unwrap();
+        let row: Record<CborValue> = [("took".to_string(), value)].into_iter().collect();
+        let err = runs.insert_value("r1", &row).await.unwrap_err().to_string();
+        assert!(!err.contains("duration"), "{err}");
+    }
+}
+
+/// A hook runs after the row is converted, so what it sets is checked by the
+/// write itself.
+#[tokio::test]
+async fn a_duration_a_hook_sets_is_refused() -> TestResult {
+    let length = duration(&TimeDelta::minutes(165));
+    let map = CborValue::Map(vec![(
+        "steps".into(),
+        CborValue::Array(vec![length.clone()]),
+    )]);
+    let unreadable = CborValue::Tag(1002, Box::new("x".into()));
+    for value in [length, map, unreadable] {
+        let hook = before_hook_sync::<MongoDB>(move |record, _| {
+            record.insert("took".to_string(), AnyMongoType::from(value.clone()));
+            Ok(())
+        });
+        let (db, name) = setup().await;
+        let stored = bson::doc! { "_id": "r1", "name": "x" };
+        let coll = db.doc_collection("runs");
+        coll.insert_one(&stored).await?;
+        let table = Table::<MongoDB, EmptyEntity>::new("runs", db.clone())
+            .with_column_of::<String>("name")
+            .with_column_of::<String>("took")
+            .with_hook(Hook::BeforeInsert(Phase::Populate, hook.clone()))
+            .with_hook(Hook::BeforeUpdate(Phase::Populate, hook));
+        let runs = db.vista_factory().from_table(table)?;
+        let row: Record<CborValue> = [("name".to_string(), "y".into())].into_iter().collect();
+        let rows = [("r2".to_string(), row.clone())].into_iter().collect();
+        for err in [
+            runs.insert_value("r2", &row).await.unwrap_err(),
+            runs.insert_return_id_value(&row).await.unwrap_err(),
+            runs.replace_value("r1", &row).await.unwrap_err(),
+            runs.patch_value("r1", &row).await.unwrap_err(),
+            runs.import_values(&rows).await.unwrap_err(),
+        ] {
+            let err = err.to_string();
+            assert!(
+                err.contains(
+                    "`took`: MongoDB has no duration type; declare the column `int` and store \
+                     its whole seconds"
+                ),
+                "{err}"
+            );
+        }
+        assert_eq!(coll.find_one(bson::doc! {}).await?, Some(stored));
+        assert_eq!(coll.count_documents(bson::doc! {}).await?, 1);
+        teardown(&db, &name).await;
+    }
+    Ok(())
 }
 
 #[test]
@@ -1305,6 +1439,16 @@ async fn contained_array_round_trips_on_mongo() -> TestResult {
         lines3.get_value("0").await?.unwrap().get("qty"),
         Some(&CborValue::Integer(99i64.into()))
     );
+
+    // A line's length has no BSON form either.
+    let length = duration(&TimeDelta::minutes(5));
+    let patch = Record::from_iter([("qty".to_string(), length)]);
+    let refused = lines3.patch_value("0", &patch).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("MongoDB has no duration type"),
+        "{refused}"
+    );
+    assert_eq!(vista.get_value("o1").await?.unwrap(), doc3);
 
     teardown(&db, &name).await;
     Ok(())

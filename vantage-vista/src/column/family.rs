@@ -19,6 +19,10 @@ pub enum ColumnFamily {
     Decimal,
     Text,
     Bool,
+    /// Lengths of time (`duration`, `interval`, Rust
+    /// `chrono::TimeDelta`), carried as
+    /// [`TAG_DURATION`](vantage_types::temporal::TAG_DURATION).
+    Duration,
     /// Bytes (`binary`, `bytea`, `blob`, Rust `Vec<u8>`). Not `bytes`, which
     /// is a byte count.
     Binary,
@@ -37,6 +41,7 @@ impl Column {
             "decimal" | "numeric" => ColumnFamily::Decimal,
             "string" | "str" | "text" | "varchar" | "char" => ColumnFamily::Text,
             "bool" | "boolean" => ColumnFamily::Bool,
+            "duration" | "interval" | "timedelta" => ColumnFamily::Duration,
             "binary" | "bytea" | "blob" | "vec<u8>" => ColumnFamily::Binary,
             _ => return None,
         };

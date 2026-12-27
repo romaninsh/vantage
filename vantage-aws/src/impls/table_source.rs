@@ -31,6 +31,7 @@ use vantage_types::{Entity, Record};
 
 use crate::account::AwsAccount;
 use crate::condition::AwsCondition;
+use crate::durations;
 
 /// Apply `Eq` conditions naming record fields to fetched rows.
 ///
@@ -133,9 +134,10 @@ impl TableSource for AwsAccount {
         Self: Sized,
     {
         let id_field = table.id_field().map(|c| c.name().to_string());
-        let conditions: Vec<AwsCondition> = table.conditions().cloned().collect();
+        let conditions = durations::conditions(table)?;
         let resp = self.execute_rpc(table.table_name(), &conditions).await?;
         let mut records = self.parse_records(table.table_name(), resp, id_field.as_deref())?;
+        durations::read_rows(table, &mut records)?;
         retain_eq_conditions(&mut records, &conditions, &table.row_fields());
         Ok(records)
     }

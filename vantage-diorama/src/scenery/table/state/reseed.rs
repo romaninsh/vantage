@@ -45,7 +45,7 @@ impl SharedRows {
         }
         let all = self.reader(&dio_inner).list_values_with_status().await?;
 
-        let query = dio_inner.master.comparable(&self.view_query());
+        let query = dio_inner.comparable(&self.view_query());
         let mut unconfirmed = HashSet::new();
         let mut filtered: Vec<(String, Record<CborValue>)> = all
             .into_iter()

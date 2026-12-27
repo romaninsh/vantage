@@ -53,6 +53,18 @@ fn binary_family_takes_spec_sql_and_rust_byte_names() {
 }
 
 #[test]
+fn duration_family_takes_spec_sql_and_rust_names() {
+    for t in [
+        "duration",
+        "interval",
+        "INTERVAL(6)",
+        "chrono::time_delta::TimeDelta",
+    ] {
+        assert_eq!(family(t), Some(ColumnFamily::Duration), "{t}");
+    }
+}
+
+#[test]
 fn an_untyped_column_serializes_without_a_type() {
     let json = serde_json::to_value(Column::untyped("note")).unwrap();
     assert_eq!(json, serde_json::json!({ "name": "note" }));

@@ -50,6 +50,7 @@
 
 mod cmd;
 mod condition;
+mod durations;
 mod exec;
 mod expr_data_source;
 mod operation;

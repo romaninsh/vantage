@@ -7,6 +7,7 @@ use vantage_core::{Result, error};
 use vantage_types::{Record, cbor_id_to_string};
 
 use super::{IdStrategy, Servo, ServoStatus, mint_generated, tracking};
+use crate::duration::{canonical, is_duration};
 use crate::ops::{ChangeFlash, FlashOutcome, FlashRejection};
 
 impl Servo {
@@ -56,6 +57,11 @@ impl Servo {
         {
             *self.state.id.write().unwrap() = Some(settled.clone());
         }
+        if outcome.is_ok() {
+            let texts = flash.patch().iter().filter(|(_, v)| v.is_text());
+            let texts = texts.map(|(k, v)| (k.clone(), v.clone()));
+            self.state.sent.write().unwrap().extend(texts);
+        }
         // One deliberate measurement now that the write resolved — but only
         // for the LAST in-flight resolver: an earlier one would read a
         // sibling flash's still-staged value as an upstream measurement,
@@ -90,6 +96,7 @@ impl Servo {
     /// The flash the current error signal makes, or `None` when there is
     /// nothing to write.
     fn freeze(&self) -> Result<Option<ChangeFlash>> {
+        self.settle_durations();
         let baseline = self.state.baseline.read().unwrap();
         let data = self.state.data.read().unwrap();
         if let Some(base) = baseline.as_ref() {
@@ -151,6 +158,32 @@ impl Servo {
         Ok(Some(flash))
     }
 
+    /// Put duration setpoints given as text in the form the stored row will
+    /// have, or the confirmed value would never converge on them. Only when
+    /// saving: a form field may hold a half-typed text until then. One that
+    /// doesn't read stays, for the write to refuse by name. A field nobody
+    /// edited is left alone whatever its form, or it would read as an edit.
+    fn settle_durations(&self) {
+        let columns = &self.dio.inner.metadata.columns;
+        let mut moved = false;
+        {
+            let baseline = self.state.baseline.read().unwrap();
+            let mut data = self.state.data.write().unwrap();
+            for (field, value) in tracking::error_of(baseline.as_ref(), &data) {
+                if is_duration(columns.get(&field))
+                    && let Ok(settled) = canonical(&field, &value)
+                    && settled != value
+                {
+                    data.insert(field, settled);
+                    moved = true;
+                }
+            }
+        }
+        if moved {
+            self.state.bump_generation();
+        }
+    }
+
     /// Take a measurement from the cache right now — the deliberate
     /// post-resolution read `flash` performs (the bus task holds absorbs off
     /// while our own write is in flight). `stored`, the row the write
@@ -182,6 +215,47 @@ impl Servo {
             )
         })
     }
+}
+
+/// Let go of the links that were `sent` as text: `user:7` is stored as a link,
+/// which never converges on the text, and the field would be sent again with
+/// every save. The link can take a few measurements to arrive, with another
+/// write staged over this one. A field is forgotten once it converges or its
+/// setpoint is no longer what was sent.
+pub(super) fn settle_links(
+    sent: &mut Record<CborValue>,
+    stored: &Record<CborValue>,
+    data: &mut Record<CborValue>,
+) {
+    sent.retain(|field, text| {
+        let measured = stored.get(field);
+        if data.get(field) != Some(&*text) || measured == Some(&*text) {
+            return false;
+        }
+        let link = measured.filter(|v| text.as_text().is_some_and(|id| is_link_to(v, id)));
+        if let Some(link) = link {
+            data.insert(field.clone(), link.clone());
+        }
+        link.is_none()
+    });
+}
+
+/// Whether `stored` is the record link a driver makes of the text `id`. The
+/// text `user:7` stands for the number 7, so a link to the text key `7`, which
+/// reads the same, is another record.
+fn is_link_to(stored: &CborValue, id: &str) -> bool {
+    let CborValue::Tag(8, parts) = stored else {
+        return false;
+    };
+    let Some([_, key]) = parts.as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    let same_kind = match key {
+        CborValue::Integer(_) => true,
+        CborValue::Text(key) => !key.parse::<i64>().is_ok_and(|n| n.to_string() == *key),
+        _ => false,
+    };
+    same_kind && cbor_id_to_string(stored).as_deref() == Some(id)
 }
 
 /// `flash` as it settled: re-bound to the id its row settled under, and for

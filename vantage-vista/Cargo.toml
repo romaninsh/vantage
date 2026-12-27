@@ -1,6 +1,6 @@
 [package]
 name = "vantage-vista"
-version = "3.6.2"
+version = "3.7.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Universal, schema-bearing data handle for the Vantage data framework"
@@ -11,7 +11,7 @@ doctest = false
 
 [dependencies]
 vantage-core = { version = "1.4.0", path = "../vantage-core" }
-vantage-types = { version = "1.0.0", path = "../vantage-types" }
+vantage-types = { version = "1.4.0", path = "../vantage-types" }
 vantage-dataset = { version = "2.0.0", path = "../vantage-dataset" }
 ciborium = { version = "0.2", features = ["std"] }
 indexmap = { version = "2.14", features = ["serde"] }
@@ -22,7 +22,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_yaml_ng = "0.10"
 thiserror = "2.0"
 tracing = "0.1"
-vantage-rhai = { version = "1.7.0", path = "../vantage-rhai", optional = true }
+vantage-rhai = { version = "1.9.0", path = "../vantage-rhai", optional = true }
 # The agent-tool runners (`run_script`, `preview_script`) answer in JSON, and
 # a failed commit names the tables that landed as a JSON array.
 serde_json = "1"
@@ -51,8 +51,9 @@ rhai = [
 ]
 # Driver-facing checks (`vantage_vista::contract`) that every backend's test
 # suite runs against its own fixture. Enable from `[dev-dependencies]` only.
-# `time` and `macros` for the transaction probes' deadlines and concurrent calls.
-contract = ["tokio/time", "tokio/macros"]
+# `time` and `macros` for the transaction probes' deadlines and concurrent calls,
+# `chrono` for the duration fixture's `TimeDelta`.
+contract = ["tokio/time", "tokio/macros", "dep:chrono"]
 # `vantage_vista::mocks`: an in-memory `TableShell` for tests and examples.
 # Enable from `[dev-dependencies]` only.
 mocks = []

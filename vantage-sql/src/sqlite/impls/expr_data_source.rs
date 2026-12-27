@@ -37,8 +37,8 @@ impl SqlDialect for SqliteDB {
         result.rows_affected()
     }
 
-    fn row_to_record(row: &SqliteRow) -> Record<AnySqliteType> {
-        row_to_record(row)
+    fn row_to_record(row: &SqliteRow) -> vantage_core::Result<Record<AnySqliteType>> {
+        Ok(row_to_record(row))
     }
 
     fn into_cbor(value: AnySqliteType) -> CborValue {

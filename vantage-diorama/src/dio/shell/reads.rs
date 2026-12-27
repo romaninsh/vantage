@@ -88,7 +88,7 @@ impl TableShell for DioShell {
     /// Takes any operator on a facade column, an augmented column, or a
     /// dotted path into a facade column; any other column is an error. A
     /// facade over a master with no declared columns can't check, and takes
-    /// any.
+    /// any. A value compared with a duration column must be a duration.
     fn add_condition(&mut self, condition: &Condition) -> Result<()> {
         let column = condition.column.as_str();
         let root = column.split('.').next().unwrap_or(column);
@@ -104,13 +104,16 @@ impl TableShell for DioShell {
                 table = self.dio.cache_table_name
             ));
         }
-        self.query.conditions.push(condition.clone());
+        let condition = self.dio.canonical_condition(condition)?;
+        self.query.conditions.push(condition);
         Ok(())
     }
 
     /// The facade's rows are the master's, so a value compares as the
-    /// master compares it.
+    /// master compares it, and a duration by length.
     fn comparable_condition(&self, condition: &Condition) -> Condition {
+        let canonical = self.dio.canonical_condition(condition);
+        let condition = canonical.as_ref().unwrap_or(condition);
         self.dio.master.comparable_condition(condition)
     }
 

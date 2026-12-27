@@ -2,8 +2,7 @@
 
 use ciborium::Value as CborValue;
 use vantage_types::Record;
-use vantage_vista::eval::cbor_cmp;
-use vantage_vista::{Column, ColumnFlag, VistaMetadata};
+use vantage_vista::{Column, ColumnFlag, SortDirection, VistaMetadata, VistaQuery};
 
 use crate::aggregate::aggregation::{Aggregation, DerivedRows, Reads, Rows};
 use crate::aggregate::cmp;
@@ -16,6 +15,12 @@ pub trait GroupReducer: Send + Sync + 'static {
     /// Columns this reducer emits, *excluding* the group key — [`GroupBy`]
     /// prepends that. These become real columns on the derived table.
     fn columns(&self) -> Vec<Column>;
+
+    /// [`columns`](Self::columns) over source rows that `schema` describes,
+    /// for a reducer whose column types follow the source's.
+    fn columns_in(&self, _schema: &VistaMetadata) -> Vec<Column> {
+        self.columns()
+    }
 
     /// Reduce one group. `rows` is never empty, and arrives in the source's
     /// order. `schema` describes the source rows, as it does for
@@ -89,7 +94,8 @@ where
 /// Group rows by a column, then reduce each group.
 ///
 /// Rows whose key column is absent are skipped — a missing key is not a group.
-/// Output is ordered by key, so the same input always produces the same table.
+/// Output is ordered by key, a null key last, so the same input always
+/// produces the same table.
 pub struct GroupBy<R> {
     key_column: String,
     reducer: R,
@@ -127,7 +133,12 @@ impl<R: GroupReducer> Aggregation for GroupBy<R> {
             }
         }
 
-        groups.sort_by(|(a, _), (b, _)| cbor_cmp(a, b));
+        // Every member of a group carries its key, so the first stands for it.
+        // One id for both sides keeps equal keys (`3`, `3.0`) in first-seen
+        // order.
+        let mut by_key = VistaQuery::new();
+        by_key.order = Some((self.key_column.clone(), SortDirection::Ascending));
+        groups.sort_by(|(_, a), (_, b)| by_key.cmp_rows(("", a[0]), ("", b[0]), schema));
 
         let derived = groups
             .into_iter()
@@ -141,7 +152,7 @@ impl<R: GroupReducer> Aggregation for GroupBy<R> {
             .collect();
 
         let mut columns = vec![self.key_column_in(schema).with_flag(ColumnFlag::Id)];
-        columns.extend(self.reducer.columns());
+        columns.extend(self.reducer.columns_in(schema));
 
         DerivedRows::new(derived, columns)
     }

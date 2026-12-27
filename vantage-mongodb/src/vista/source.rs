@@ -31,7 +31,7 @@ use crate::id::MongoId;
 use crate::mongodb::MongoDB;
 use crate::types::AnyMongoType;
 use crate::vista::factory::MongoVistaFactory;
-use coerce::BsonKind;
+use coerce::{BsonKind, refuse_durations};
 use project::{project_record, walk_bson_path};
 
 mod coerce;
@@ -261,6 +261,7 @@ impl TableShell for MongoTableShell {
         id: Option<&str>,
         record: &Record<CborValue>,
     ) -> Result<(String, Inserted<CborValue>)> {
+        refuse_durations(record)?;
         let mongo_record = self.flatten_for_write(record, None)?;
         let Some(id) = id else {
             let id = self.table.insert_return_id_value(&mongo_record).await?;
@@ -281,6 +282,7 @@ impl TableShell for MongoTableShell {
     }
 
     async fn replace(&self, id: &str, record: &Record<CborValue>) -> Result<Record<CborValue>> {
+        refuse_durations(record)?;
         let mongo_id = self.parse_id(id);
         let stored = self.stored_row(&mongo_id).await?;
         let mongo_record = self.flatten_for_write(record, stored.as_ref())?;
@@ -292,6 +294,7 @@ impl TableShell for MongoTableShell {
     /// own hooks. Without them it is the driver's replace, which creates a
     /// missing row (inside the set's confinement).
     async fn upsert(&self, id: &str, record: &Record<CborValue>) -> Result<Record<CborValue>> {
+        refuse_durations(record)?;
         let mongo_id = self.parse_id(id);
         let stored = self.stored_row(&mongo_id).await?;
         let mongo_record = self.flatten_for_write(record, stored.as_ref())?;
@@ -300,6 +303,7 @@ impl TableShell for MongoTableShell {
     }
 
     async fn patch(&self, id: &str, partial: &Record<CborValue>) -> Result<Record<CborValue>> {
+        refuse_durations(partial)?;
         let mongo_id = self.parse_id(id);
         let stored = self.stored_row(&mongo_id).await?;
         let mongo_partial = self.flatten_for_write(partial, stored.as_ref())?;

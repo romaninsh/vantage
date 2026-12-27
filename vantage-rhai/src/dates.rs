@@ -4,8 +4,10 @@
 //! A date is a `DateTime` at midnight UTC, so one value type serves both a
 //! `type: date` column and a datetime field. Reads arrive as text; `date(x)`
 //! turns that text back into a value and comparisons accept it directly.
+//! What two of them differ by is a [`duration`].
 
 mod clock;
+pub(crate) mod duration;
 
 use std::fmt::Write as _;
 
@@ -104,7 +106,9 @@ impl Dates {
             Ok::<_, Box<EvalAltResult>>(out)
         });
 
-        register_comparisons(engine);
+        register_comparisons(engine, parse);
+        register_joins(engine, Instant::to_rfc3339, duration::reads_as_duration);
+        duration::register(engine);
     }
 }
 
@@ -180,25 +184,66 @@ fn add_months(dt: &Instant, func: &str, n: i64, months: Option<i64>) -> Fallible
         .ok_or_else(|| out_of_range(func, n))
 }
 
-/// `==` `!=` `<` `<=` `>` `>=` between two DateTimes and between a DateTime and
-/// text `date()` accepts (a stored value reads back as text). Text that is not
-/// a date compares unequal and never orders.
-fn register_comparisons(engine: &mut Engine) {
+/// `+` and `+=` of a `T` and text join them as text, except where the text
+/// `reads_as` a value of its own: `row.starts_at + row.length` with either
+/// still text is meant as a sum, so it's an error naming the function that
+/// makes the value. Text with whitespace at an end joins, though the parsers
+/// would trim it: a loop adding `d` and then `" "` is building a line.
+fn register_joins<T>(
+    engine: &mut Engine,
+    show: fn(&T) -> String,
+    reads_as: fn(&str) -> Option<&'static str>,
+) where
+    T: Clone + Send + Sync + 'static,
+{
+    // No duration or date is longer, and parsing a growing text on every join
+    // would be quadratic.
+    const LONGEST_VALUE: usize = 64;
+    let check = move |text: &str| -> Fallible<()> {
+        if text.len() > LONGEST_VALUE || text.trim() != text {
+            return Ok(());
+        }
+        match reads_as(text) {
+            None => Ok(()),
+            Some(make) => Err(format!(
+                "`+` would join \"{text}\" as text; to add it, write `{make}(\"{text}\")`, or join with `${{…}}`"
+            )
+            .into()),
+        }
+    };
+    engine.register_fn("+", move |a: T, b: ImmutableString| {
+        check(&b).map(|()| format!("{}{b}", show(&a)))
+    });
+    engine.register_fn("+", move |a: ImmutableString, b: T| {
+        check(&a).map(|()| format!("{a}{}", show(&b)))
+    });
+    engine.register_fn("+=", move |a: &mut ImmutableString, b: T| {
+        check(a).map(|()| *a += show(&b))
+    });
+}
+
+/// `==` `!=` `<` `<=` `>` `>=` between two `T`s and between a `T` and text
+/// `parse` reads (a stored value may read back as text). Other text compares
+/// unequal and never orders.
+fn register_comparisons<T>(engine: &mut Engine, parse: fn(&str) -> Option<T>)
+where
+    T: Ord + Clone + Send + Sync + 'static,
+{
     macro_rules! compare {
         ($op:literal, $cmp:expr, $on_bad_text:expr) => {
-            engine.register_fn($op, |a: Instant, b: Instant| $cmp(&a, &b));
-            engine.register_fn($op, |a: ImmutableString, b: Instant| {
+            engine.register_fn($op, |a: T, b: T| $cmp(&a, &b));
+            engine.register_fn($op, move |a: ImmutableString, b: T| {
                 parse(&a).map_or($on_bad_text, |a| $cmp(&a, &b))
             });
-            engine.register_fn($op, |a: Instant, b: ImmutableString| {
+            engine.register_fn($op, move |a: T, b: ImmutableString| {
                 parse(&b).map_or($on_bad_text, |b| $cmp(&a, &b))
             });
         };
     }
-    compare!("==", |a: &Instant, b: &Instant| a == b, false);
-    compare!("!=", |a: &Instant, b: &Instant| a != b, true);
-    compare!("<", |a: &Instant, b: &Instant| a < b, false);
-    compare!("<=", |a: &Instant, b: &Instant| a <= b, false);
-    compare!(">", |a: &Instant, b: &Instant| a > b, false);
-    compare!(">=", |a: &Instant, b: &Instant| a >= b, false);
+    compare!("==", |a: &T, b: &T| a == b, false);
+    compare!("!=", |a: &T, b: &T| a != b, true);
+    compare!("<", |a: &T, b: &T| a < b, false);
+    compare!("<=", |a: &T, b: &T| a <= b, false);
+    compare!(">", |a: &T, b: &T| a > b, false);
+    compare!(">=", |a: &T, b: &T| a >= b, false);
 }

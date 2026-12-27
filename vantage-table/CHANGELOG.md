@@ -1,5 +1,12 @@
 # Changelog
 
+## 6.4.0 — 2026-12-26
+
+- Sums and averages of a duration column are durations. `TableSource::typed_aggregate` lets a driver total a column by its declared type; the default does what `get_sum_query` and the others did before, so an existing driver needs no change.
+- The sum of a duration column over no rows is a zero duration, not the number 0.
+- `Table::duration_columns` lists the table's columns declared as durations, and `RollupOp::total_durations` totals duration values for a driver that aggregates in memory.
+- In a rule script, `where("length", "2h")` compares by length on a column declared as a duration. A rule's `where` takes no `>`; a filter does. Empty text in a rule is refused with "the value is empty; use null() to match NULL".
+
 ## 6.3.0 — 2026-12-19
 
 - `RequestContext::with_country` and `country()` carry the country a host's trusted proxy reported for the request's address, trimmed and upper-cased. An empty value is no country.

@@ -97,7 +97,7 @@ impl MemoryDB {
                 merged.insert(k, v);
             }
         }
-        if !self.in_set(table, &merged).await? {
+        if !self.in_set(table, &Row::new(merged)).await? {
             return Err(error!(
                 "patch would move the row out of this set",
                 table = table.table_name(),
@@ -149,7 +149,7 @@ impl MemoryDB {
         table: &Table<Self, E>,
         record: &Record<AnyMemoryType>,
     ) -> Result<String> {
-        let row = to_cbor_record(record);
+        let row = Row::new(to_cbor_record(record));
         if !self.in_set(table, &row).await? {
             // The id is assigned by the store after this check, so none is known yet.
             return Err(error!(
@@ -159,6 +159,7 @@ impl MemoryDB {
             )
             .mark_conflict());
         }
+        let row = Row::unwrap_or_clone(row);
         let int_id = Self::int_id(table);
         self.write(table, |store| store.insert_new(row, int_id))
             .await

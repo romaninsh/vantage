@@ -35,8 +35,9 @@
 //! relative to the sim clock; returns RFC 3339).
 //!
 //! **Time** — durations are sim seconds (floats): `seconds(n)`,
-//! `minutes(n)`, `hours(n)`, `days(n)`. `sleep(d)` and `wait_until(t)` (sim
-//! unix seconds, or a date string as above) block the sim. `now()` is the
+//! `minutes(n)`, `hours(n)`, `days(n)`. A `d` below is that, or a
+//! `Duration` read from a row. `sleep(d)` and `wait_until(t)` (sim unix
+//! seconds, or a date string as above) block the sim. `now()` is the
 //! sim clock and `wall_now()` the wall clock, both RFC 3339; `wall_in(d)` is
 //! the wall-clock instant the sim clock reaches `now + d`, so a row can show
 //! honest real-time ETAs. `now_secs()` is the sim clock as unix seconds,

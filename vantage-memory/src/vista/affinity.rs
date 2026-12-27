@@ -4,16 +4,20 @@
 //! carrier form of [`vantage_types::temporal`] from any form its readers
 //! accept; a date column also takes an instant at exactly midnight UTC (what
 //! `today()` and `add_months` return, and what SurrealDB keeps a date as). A
-//! value that isn't one is refused. A binary column (`binary`, `bytea`, `blob`,
-//! `Vec<u8>`) takes CBOR bytes only: text is refused, not stored as its UTF-8,
-//! except empty text, which clears the cell as SQL drivers read a cleared form
-//! field. Anything else, including cells of an undeclared or
+//! value that isn't one is refused. A `duration` column does the same with
+//! lengths of time, and refuses a bare number, which doesn't say what it
+//! counts. A binary column (`binary`, `bytea`, `blob`, `Vec<u8>`) takes CBOR
+//! bytes only: text is refused, not stored as its UTF-8. Empty text clears a
+//! duration or binary cell, as SQL drivers read a cleared form field. Anything
+//! else, including cells of an undeclared or
 //! [untyped](vantage_vista::Column::untyped) column, is left as is.
 
 use ciborium::Value as CborValue;
 use vantage_core::{Result, VantageError, error};
 use vantage_types::{Record, temporal};
 use vantage_vista::{Column, ColumnFamily, VistaMetadata};
+
+use crate::duration;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Affinity {
@@ -22,6 +26,7 @@ pub(crate) enum Affinity {
     Date,
     Time,
     Instant,
+    Duration,
     /// Bytes: CBOR bytes only. Text is refused, except empty text, which
     /// clears the cell.
     Binary,
@@ -51,13 +56,17 @@ impl Affinity {
             Some("date") => Affinity::Date,
             Some("time") => Affinity::Time,
             Some("timestamp" | "datetime") => Affinity::Instant,
+            Some("duration" | "interval") => Affinity::Duration,
             Some("binary") => Affinity::Binary,
             _ => Affinity::None,
         }
     }
 
     fn is_temporal(self) -> bool {
-        matches!(self, Affinity::Date | Affinity::Time | Affinity::Instant)
+        matches!(
+            self,
+            Affinity::Date | Affinity::Time | Affinity::Instant | Affinity::Duration
+        )
     }
 
     /// `value` of `column` in the stored form for this affinity. Null stays
@@ -80,6 +89,7 @@ impl Affinity {
             (Affinity::Instant, _) => temporal::as_instant(value)
                 .map(|at| temporal::instant(&at))
                 .ok_or_else(|| not_a(column, "timestamp", value))?,
+            (Affinity::Duration, _) => duration::canonical(column, value)?,
             (Affinity::Binary, CborValue::Bytes(_)) => value.clone(),
             // A cleared form field, as SQL drivers read it.
             (Affinity::Binary, CborValue::Text(s)) if s.is_empty() => CborValue::Null,
@@ -97,11 +107,12 @@ impl Affinity {
 
     /// A stored `value` of `column` as a read returns it: a temporal cell in
     /// its carrier form, whatever form a write past the vista left; others as
-    /// stored.
+    /// stored. One that doesn't read isn't the caller's invalid value.
     pub(crate) fn read(self, column: &str, value: &CborValue) -> Result<CborValue> {
-        match self.is_temporal() {
-            true => self.conform(column, value),
-            false => Ok(value.clone()),
+        match self {
+            Affinity::Duration => temporal::duration_cell(column, value),
+            _ if self.is_temporal() => self.conform(column, value),
+            _ => Ok(value.clone()),
         }
     }
 }
@@ -156,10 +167,11 @@ pub(crate) fn read_record(
 /// untyped, so the affinity rules read it as they read a spec's.
 pub(crate) fn declared_types(mut metadata: VistaMetadata) -> VistaMetadata {
     for column in metadata.columns.values_mut() {
-        let binary = column.family() == Some(ColumnFamily::Binary);
+        let family = column.family();
         column.original_type = match column.original_type.as_deref() {
             Some(ty) if ty.ends_with("AnyMemoryType") => None,
-            Some(_) if binary => Some("binary".to_string()),
+            Some(_) if family == Some(ColumnFamily::Binary) => Some("binary".to_string()),
+            Some(_) if family == Some(ColumnFamily::Duration) => Some("duration".to_string()),
             Some(ty) => Some(ty.rsplit("::").next().unwrap_or(ty).to_string()),
             None => None,
         };

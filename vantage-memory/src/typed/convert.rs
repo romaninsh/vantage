@@ -5,10 +5,13 @@ use ciborium::Value as CborValue;
 use vantage_core::{Result, error};
 use vantage_table::sorting::SortDirection as TableSort;
 use vantage_table::table::Table;
+use vantage_table::traits::column_like::ColumnLike;
 use vantage_types::{Entity, Record};
 use vantage_vista::SortDirection;
 
 use super::MemoryDB;
+use super::aggregate::is_duration;
+use crate::duration::operands;
 use crate::eval::{MemoryCondition, Query};
 use crate::store::Row;
 use crate::store::ids::{id_forms, supplied_id};
@@ -81,5 +84,32 @@ where
     if let Some(p) = table.pagination() {
         q = q.window(p.skip().max(0) as usize, Some(p.limit().max(0) as usize));
     }
-    q.resolve(db).await
+    resolved(db, q, &duration_columns(table)).await
+}
+
+/// `q` with its deferred conditions read through `db`, then the values it
+/// compares the duration columns `durations` with canonical.
+pub(crate) async fn resolved(db: &MemoryDB, q: Query, durations: &[String]) -> Result<Query> {
+    let mut q = q.resolve(db).await?;
+    if !durations.is_empty() {
+        let conditions = q.conditions.into_iter();
+        q.conditions = conditions
+            .map(|c| operands(c, durations))
+            .collect::<Result<_>>()?;
+    }
+    Ok(q)
+}
+
+/// The columns `table` declares as durations. An id column holds text.
+pub(crate) fn duration_columns<E>(table: &Table<MemoryDB, E>) -> Vec<String>
+where
+    E: Entity<AnyMemoryType>,
+{
+    let id = table.id_field().map(ColumnLike::name);
+    table
+        .columns()
+        .iter()
+        .filter(|(name, column)| id != Some(name.as_str()) && is_duration(column))
+        .map(|(name, _)| name.clone())
+        .collect()
 }

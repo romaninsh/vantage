@@ -32,7 +32,7 @@ pub struct Committed {
     /// Tables written through the transaction, in first-written order.
     pub written: Vec<String>,
     /// Tables written directly, outside the transaction, by shells over a
-    /// datasource without transactions ([`direct`]). Their writes landed
+    /// datasource without transactions ([`direct()`]). Their writes landed
     /// when made and no rollback undoes them.
     pub unprotected: Vec<String>,
 }

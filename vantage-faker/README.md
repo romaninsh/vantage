@@ -112,7 +112,8 @@ first rule that applies:
    0..10 000, decimals (`decimal`, `float`, `double`, `money`, `amount`, `f64`) two-place
    numbers below 10 000, `bool` a boolean, `date` / `datetime` / `timestamp` a random time in
    the 90 days before the generator's `now` (pin it with `ValueGen::with_now` for repeatable
-   output). Anything else gets a lorem word.
+   output). Anything else gets a lorem word. A `duration` column skips the name rule and gets
+   whole minutes under a day.
 
 The generators, shown in their YAML form:
 

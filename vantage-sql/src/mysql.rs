@@ -1,5 +1,6 @@
 #[macro_use]
 mod macros;
+pub(crate) mod duration;
 pub mod operation;
 pub(crate) mod row;
 mod set_writes;
@@ -10,12 +11,19 @@ pub mod types;
 #[cfg(feature = "vista")]
 pub mod vista;
 
+use std::any::Any;
 use std::sync::Arc;
 
+use chrono::TimeDelta;
+use ciborium::Value as CborValue;
 use sqlx::Connection as _;
 use sqlx::mysql::{MySqlConnection, MySqlPool, MySqlPoolOptions};
+use vantage_table::column::core::Column;
+use vantage_table::traits::column_like::ColumnLike as _;
 use vantage_vista::{Transaction, TxKey};
 
+use crate::declared::is_duration;
+use crate::mysql::duration::Unit;
 use crate::sql_tx::{SqlBegin, SqlTx};
 
 pub use types::{AnyMysqlType, MysqlType};
@@ -90,17 +98,36 @@ impl MysqlDB {
         TxKey::of(&self.key)
     }
 
-    /// Execute an aggregate query (COUNT, SUM, MAX, MIN etc.) and return the scalar result.
+    /// Execute an aggregate query (COUNT, SUM, MAX, MIN etc.) and return the
+    /// scalar result: a duration over a `Column` declared one, zero for the
+    /// sum of none.
     pub async fn aggregate(
         &self,
         select: &statements::MysqlSelect,
         func: &str,
-        column: impl vantage_expressions::Expressive<AnyMysqlType>,
+        column: impl vantage_expressions::Expressive<AnyMysqlType> + 'static,
     ) -> vantage_core::Result<AnyMysqlType> {
         use vantage_expressions::ExprDataSource;
-        let expr = select.as_aggregate(func, column);
-        let result = self.execute(&expr).await?;
-        Ok(crate::sql_exec::first_cell::<Self>(result))
+        let any: &dyn Any = &column;
+        let declared = any
+            .downcast_ref::<Column<AnyMysqlType>>()
+            .is_some_and(|c| is_duration(c.get_type()));
+        let mut value = column.expr();
+        if declared {
+            value = duration::length(value);
+        }
+        let expr = select.as_aggregate(func, value);
+        let unit = duration::unit(&expr);
+        let result = crate::sql_exec::first_cell::<Self>(self.execute(&expr).await?);
+        if unit == Unit::Plain {
+            return Ok(result);
+        }
+        if *result.value() == CborValue::Null && func.eq_ignore_ascii_case("sum") {
+            return Ok(AnyMysqlType::new(TimeDelta::zero()));
+        }
+        let table = "the aggregated rows";
+        let cell = duration::cell(table, func, unit, true, result.into_value())?;
+        Ok(AnyMysqlType::untyped(cell))
     }
 }
 

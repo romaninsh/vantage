@@ -37,7 +37,7 @@ impl SqlDialect for PostgresDB {
         result.rows_affected()
     }
 
-    fn row_to_record(row: &PgRow) -> Record<AnyPostgresType> {
+    fn row_to_record(row: &PgRow) -> vantage_core::Result<Record<AnyPostgresType>> {
         row_to_record(row)
     }
 

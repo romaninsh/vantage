@@ -17,6 +17,7 @@ use vantage_rhai::{Block, Compiled, Env, Host, Limits, Vocab};
 
 use crate::condition::CmdCondition;
 use crate::exec::{CmdExecutor, run_command};
+use crate::types::cbor_to_json;
 
 /// Everything the script needs about the current read, seeded as scope
 /// variables before evaluation.
@@ -176,7 +177,7 @@ impl CompiledScript {
             .var("offset", opt_int(ctx.offset))
             .var("id_column", opt_string(ctx.id_column))
             .var("id", opt_string(ctx.id))
-            .var("row", to_dynamic(&ctx.row)?);
+            .var("row", to_dynamic(&cbor_to_json(&ctx.row))?);
 
         let result: Dynamic = self
             .script

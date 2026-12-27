@@ -50,8 +50,9 @@ use bson::{Bson, DateTime, Decimal128, Document};
 use chrono::{NaiveDate, NaiveTime, Timelike, Utc};
 use ciborium::Value as CborValue;
 use vantage_core::{Result, error};
-use vantage_types::temporal;
+use vantage_types::{Record, temporal};
 
+use crate::types::cbor::no_duration_type;
 use crate::vista::cbor::{bson_to_cbor, cbor_to_bson};
 
 /// The column types a write parses values into: the BSON types the CBOR
@@ -331,6 +332,33 @@ fn epoch_millis(value: &CborValue) -> Option<i64> {
         }
         _ => None,
     }
+}
+
+/// Refuses a duration anywhere in `value`, before it is parsed as the column's
+/// type, which would refuse it for another reason.
+pub(crate) fn refuse_duration(column: &str, value: &CborValue) -> Result<()> {
+    match value {
+        CborValue::Tag(tag, _)
+            if *tag == temporal::TAG_DURATION || temporal::as_duration(value).is_some() =>
+        {
+            Err(no_duration_type(column))
+        }
+        CborValue::Tag(_, inner) => refuse_duration(column, inner),
+        CborValue::Array(items) => items
+            .iter()
+            .try_for_each(|item| refuse_duration(column, item)),
+        CborValue::Map(entries) => entries
+            .iter()
+            .try_for_each(|(_, item)| refuse_duration(column, item)),
+        _ => Ok(()),
+    }
+}
+
+/// [`refuse_duration`] over a record about to be written.
+pub(crate) fn refuse_durations(record: &Record<CborValue>) -> Result<()> {
+    record
+        .iter()
+        .try_for_each(|(column, value)| refuse_duration(column, value))
 }
 
 /// `value` for a column declared as `kind`.

@@ -6,6 +6,9 @@ use ciborium::Value as CborValue;
 use tracing::field::{Field, Visit};
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::{Context, SubscriberExt};
+use vantage_types::temporal::{
+    TAG_DATE, TAG_DURATION, TAG_INSTANT, TAG_LEGACY_DATE, TAG_SURREAL_INSTANT, TAG_TIME,
+};
 use vantage_vista::eval::{cbor_cmp, cell_get};
 use vantage_vista::{
     Column, ColumnFlag, Condition, FilterOp, SortDirection, VistaMetadata, VistaQuery,
@@ -156,7 +159,17 @@ fn a_datetime_is_taken_as_its_text() {
 
 #[test]
 fn a_date_tag_orders_against_text_and_datetime() {
-    let date = |s: &str| CborValue::Tag(100, Box::new(t(s)));
+    date_orders_against_text_and_datetime(TAG_LEGACY_DATE);
+    date_orders_against_text_and_datetime(TAG_DATE);
+    let day = |tag| CborValue::Tag(tag, Box::new(t("2026-01-01")));
+    assert_eq!(
+        cbor_cmp(&day(TAG_DATE), &day(TAG_LEGACY_DATE)),
+        Ordering::Equal
+    );
+}
+
+fn date_orders_against_text_and_datetime(tag: u64) {
+    let date = |s: &str| CborValue::Tag(tag, Box::new(t(s)));
     let at = |s: &str| CborValue::Tag(0, Box::new(t(s)));
     assert_eq!(
         cbor_cmp(&date("2026-01-01"), &t("2026-01-01")),
@@ -208,6 +221,221 @@ fn a_time_tag_orders_against_text_and_time() {
     assert!(!cond("opens", FilterOp::Gt, t("09:30:00")).matches(&row, &meta));
 }
 
+/// `Tag(1002)` over a map of these entries, canonical or not.
+fn length(entries: &[(i64, i64)]) -> CborValue {
+    let entries = entries.iter().map(|(k, v)| (i(*k), i(*v))).collect();
+    CborValue::Tag(TAG_DURATION, Box::new(CborValue::Map(entries)))
+}
+
+#[test]
+fn durations_order_by_length_and_text_never_does() {
+    let (two_hours, ten_hours) = (length(&[(1, 7_200)]), length(&[(1, 36_000)]));
+    assert_eq!(cbor_cmp(&two_hours, &ten_hours), Ordering::Less);
+    // The fraction adds, so -3 s and half a second is -2.5 s.
+    assert_eq!(
+        cbor_cmp(&length(&[(1, -3), (-9, 500_000_000)]), &length(&[(1, -3)])),
+        Ordering::Greater
+    );
+    let half = length(&[(1, 0), (-9, 500_000_000)]);
+    let millis = length(&[(-3, 500), (1, 0)]);
+    assert_eq!(cbor_cmp(&half, &millis), Ordering::Equal);
+
+    let meta = VistaMetadata::new();
+    let row = rec(&[("len", ten_hours), ("half", half)]);
+    let set = |v: CborValue| CborValue::Array(vec![v]);
+    assert!(cond("len", FilterOp::Gt, two_hours).matches(&row, &meta));
+    assert!(cond("half", FilterOp::Eq, millis.clone()).matches(&row, &meta));
+    assert!(!cond("half", FilterOp::Ne, millis.clone()).matches(&row, &meta));
+    assert!(cond("half", FilterOp::InSet, set(millis)).matches(&row, &meta));
+    assert!(!cond("len", FilterOp::Eq, t("10h")).matches(&row, &meta));
+    assert!(!cond("len", FilterOp::InSet, set(t("10h"))).matches(&row, &meta));
+    // Text sorts after every duration, whatever length it spells.
+    assert!(cond("len", FilterOp::Lt, t("2h")).matches(&row, &meta));
+}
+
+#[test]
+fn an_unreadable_duration_is_neither_longer_nor_shorter_than_any() {
+    let meta = VistaMetadata::new();
+    let unreadable = CborValue::Tag(TAG_DURATION, Box::new(t("too long")));
+    let hour = length(&[(1, 3_600)]);
+    for op in [FilterOp::Gt, FilterOp::Gte, FilterOp::Lt, FilterOp::Lte] {
+        for (cell, operand) in [
+            (&unreadable, &hour),
+            (&hour, &unreadable),
+            (&unreadable, &unreadable),
+        ] {
+            let row = rec(&[("len", cell.clone())]);
+            let condition = cond("len", op, operand.clone());
+            assert!(!condition.matches(&row, &meta), "{cell:?}: {condition:?}");
+        }
+    }
+}
+
+/// Every pair compares as its places in this list do, which makes the order
+/// antisymmetric and transitive over all of them.
+#[test]
+fn a_column_mixing_durations_with_other_values_has_one_order() {
+    let unreadable = |inner| CborValue::Tag(TAG_DURATION, Box::new(inner));
+    let nan_seconds = CborValue::Map(vec![(i(1), CborValue::Float(f64::NAN))]);
+    let places: Vec<Vec<CborValue>> = vec![
+        vec![CborValue::Array(vec![i(1)])],
+        vec![CborValue::Bool(true)],
+        vec![i(-1)],
+        vec![i(3), CborValue::Float(3.0)],
+        vec![CborValue::Float(7_200.5)],
+        vec![CborValue::Null],
+        vec![length(&[(1, -300)])],
+        vec![length(&[(1, 0)]), length(&[(1, 0), (-9, 0)])],
+        vec![length(&[(1, 7_200)])],
+        vec![
+            length(&[(1, 9_900), (-9, 500_000_000)]),
+            length(&[(-3, 500), (1, 9_900)]),
+        ],
+        vec![length(&[(1, 36_000)])],
+        vec![unreadable(nan_seconds)],
+        // Its debug text falls between those of ten hours and two hours.
+        vec![length(&[(1, 5_000), (-9, -1)])],
+        vec![length(&[])],
+        vec![unreadable(t("2h"))],
+        vec![CborValue::Tag(12, Box::new(CborValue::Array(vec![i(1)])))],
+        vec![t("10h")],
+        vec![t("2h")],
+        vec![t("Tag(1002")],
+        vec![t("zebra")],
+    ];
+    let cells: Vec<(usize, CborValue)> = places
+        .into_iter()
+        .enumerate()
+        .flat_map(|(place, equal)| equal.into_iter().map(move |v| (place, v)))
+        .collect();
+    let meta = VistaMetadata::new();
+    for (a_place, a) in &cells {
+        let row = rec(&[("v", a.clone())]);
+        for (b_place, b) in &cells {
+            assert_eq!(cbor_cmp(a, b), a_place.cmp(b_place), "{a:?} vs {b:?}");
+            let equal = a_place == b_place;
+            let set = CborValue::Array(vec![b.clone()]);
+            for condition in [
+                cond("v", FilterOp::Is, b.clone()),
+                cond("v", FilterOp::InSet, set),
+            ] {
+                assert_eq!(
+                    condition.matches(&row, &meta),
+                    equal,
+                    "{a:?}: {condition:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A date equals both its text and its midnight instant, which differ from
+/// each other, so sorting by the comparison filters use has no answer and
+/// Rust's sort panics.
+#[test]
+fn a_sort_over_mixed_kinds_has_one_order_whatever_it_starts_from() {
+    let tagged = |tag, s: String| CborValue::Tag(tag, Box::new(CborValue::Text(s)));
+    let mut cells = vec![
+        CborValue::Null,
+        t("zebra"),
+        t("10h"),
+        CborValue::Bool(true),
+        CborValue::Float(2.5),
+        // Both integers round to this float, and differ from each other.
+        CborValue::Float(9_007_199_254_740_992.0),
+        i(9_007_199_254_740_992),
+        i(9_007_199_254_740_993),
+        tagged(TAG_DATE, "soon".into()),
+        tagged(TAG_TIME, "09:30:00.000000".into()),
+        length(&[(1, 5_000), (-9, -1)]),
+    ];
+    for day in 1..=12 {
+        let text = format!("2026-01-{day:02}");
+        let midnight = 1_767_225_600 + (day - 1) * 86_400;
+        cells.extend([
+            CborValue::Text(text.clone()),
+            CborValue::Text(format!("{text}T00:00:00.000000Z")),
+            tagged(TAG_DATE, text.clone()),
+            tagged(TAG_LEGACY_DATE, text.clone()),
+            tagged(TAG_INSTANT, format!("{text}T00:00:00.000000Z")),
+            tagged(TAG_INSTANT, format!("{text}T01:00:00+02:00")),
+            CborValue::Tag(
+                TAG_SURREAL_INSTANT,
+                Box::new(CborValue::Array(vec![i(midnight), i(5)])),
+            ),
+            length(&[(1, day * 3_600)]),
+            i(day),
+        ]);
+    }
+    let rows: Vec<_> = cells
+        .into_iter()
+        .enumerate()
+        .map(|(n, cell)| (format!("r{n:03}"), rec(&[("v", cell)])))
+        .collect();
+    assert!(rows.len() > 100);
+
+    let meta = VistaMetadata::new();
+    for direction in [SortDirection::Ascending, SortDirection::Descending] {
+        let query = VistaQuery::new().with_order("v", direction);
+        let mut expected = rows.clone();
+        query.sort_rows(&mut expected, &meta);
+        // Each step shares no factor with the 119 rows, so it visits every one.
+        for step in [2, 5, 11, 29, 47, 118] {
+            let mut shuffled: Vec<_> = (0..rows.len())
+                .map(|n| rows[n * step % rows.len()].clone())
+                .collect();
+            query.sort_rows(&mut shuffled, &meta);
+            assert_eq!(ids(&shuffled), ids(&expected), "{direction:?}, step {step}");
+        }
+        for (n, (a_id, a)) in expected.iter().enumerate() {
+            for (b_id, b) in &expected[n + 1..] {
+                assert_eq!(
+                    query.cmp_rows((a_id, a), (b_id, b), &meta),
+                    Ordering::Less,
+                    "{a:?} before {b:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn dates_and_instants_sort_by_moment() {
+    let at = |s: &str| CborValue::Tag(TAG_INSTANT, Box::new(t(s)));
+    let mut rows = vec![
+        (
+            "noon".to_string(),
+            rec(&[("v", at("2026-01-02T12:00:00Z"))]),
+        ),
+        (
+            "next".into(),
+            rec(&[("v", CborValue::Tag(TAG_DATE, Box::new(t("2026-01-03"))))]),
+        ),
+        (
+            "epoch".into(),
+            rec(&[(
+                "v",
+                CborValue::Tag(
+                    TAG_SURREAL_INSTANT,
+                    Box::new(CborValue::Array(vec![i(1_767_225_600)])),
+                ),
+            )]),
+        ),
+        (
+            "day".into(),
+            rec(&[("v", CborValue::Tag(TAG_DATE, Box::new(t("2026-01-02"))))]),
+        ),
+        (
+            "offset".into(),
+            rec(&[("v", at("2026-01-02T01:00:00+02:00"))]),
+        ),
+    ];
+    VistaQuery::new()
+        .with_order("v", SortDirection::Ascending)
+        .sort_rows(&mut rows, &VistaMetadata::new());
+    assert_eq!(ids(&rows), ["epoch", "offset", "day", "noon", "next"]);
+}
+
 #[test]
 fn mixed_types_compare_deterministically() {
     let pairs = [
@@ -242,6 +470,30 @@ fn an_absent_cell_matches_only_the_negative_operators() {
         assert!(!cond("n", op, i(1)).matches(&row, &meta));
     }
     assert!(!cond("n", FilterOp::InSet, set).matches(&row, &meta));
+
+    // A null on either side is neither above nor below anything.
+    let null = CborValue::Null;
+    let values = [
+        i(1),
+        CborValue::Float(1.5),
+        CborValue::Bool(true),
+        t("a"),
+        length(&[(1, 7_200)]),
+        CborValue::Tag(TAG_DATE, Box::new(t("2026-01-01"))),
+        CborValue::Array(vec![i(1)]),
+        null.clone(),
+    ];
+    for op in [FilterOp::Gt, FilterOp::Gte, FilterOp::Lt, FilterOp::Lte] {
+        for value in &values {
+            for (cell, operand) in [(&null, value), (value, &null)] {
+                let row = rec(&[("n", cell.clone())]);
+                let condition = cond("n", op, operand.clone());
+                assert!(!condition.matches(&row, &meta), "{cell:?}: {condition:?}");
+            }
+        }
+        let absent = cond("n", op, null.clone());
+        assert!(!absent.matches(&rec(&[]), &meta), "{absent:?}");
+    }
 }
 
 #[test]
@@ -421,6 +673,37 @@ fn search_reads_numbers_bools_tags_and_nested_values_as_text() {
     assert!(!found("null"));
     assert!(!found("secret"));
     assert!(!found("list"));
+}
+
+#[test]
+fn search_and_like_read_a_duration_as_people_see_it() {
+    let meta = VistaMetadata::new();
+    let row = rec(&[("len", length(&[(1, 9_900)]))]);
+    let found = |needle: &str| {
+        let searched = VistaQuery::new()
+            .with_search(needle)
+            .matches(&row, &meta)
+            .unwrap();
+        let like = cond("len", FilterOp::Like, t(needle)).matches(&row, &meta);
+        assert_eq!(searched, like, "search and like differ on {needle:?}");
+        searched
+    };
+    for needle in ["2h45m", "2h 45m", "2H", "45m", ""] {
+        assert!(found(needle), "{needle:?}");
+    }
+    for needle in ["9900", "3h", "map", " "] {
+        assert!(!found(needle), "{needle:?}");
+    }
+    assert!(cond("len", FilterOp::Like, length(&[(1, 9_900)])).matches(&row, &meta));
+
+    let nested = rec(&[("laps", CborValue::Array(vec![length(&[(1, 9_900)])]))]);
+    let search = |needle| {
+        VistaQuery::new()
+            .with_search(needle)
+            .matches(&nested, &meta)
+    };
+    assert!(search("2h 45m").unwrap());
+    assert!(!search("9900").unwrap());
 }
 
 #[test]

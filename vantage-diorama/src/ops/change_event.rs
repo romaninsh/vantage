@@ -29,3 +29,15 @@ pub enum ChangeEvent {
     },
     Invalidated,
 }
+
+impl ChangeEvent {
+    /// The id and the row of a change that carries one.
+    pub(crate) fn row_mut(&mut self) -> Option<(&str, &mut Record<CborValue>)> {
+        match self {
+            Self::Inserted { id, new: Some(row) } | Self::Updated { id, new: Some(row) } => {
+                Some((id, row))
+            }
+            _ => None,
+        }
+    }
+}

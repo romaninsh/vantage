@@ -196,7 +196,7 @@ fn build_column(
 
 /// Map YAML scalar names to typed columns under `AnyGraphqlType`.
 fn column_for_type(name: &str, ty: &str) -> Result<TableColumn<AnyGraphqlType>> {
-    use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+    use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
     use uuid::Uuid;
 
     let col: TableColumn<AnyGraphqlType> = match ty {
@@ -216,6 +216,7 @@ fn column_for_type(name: &str, ty: &str) -> Result<TableColumn<AnyGraphqlType>> 
         }
         "date" => TableColumn::from_column(TableColumn::<NaiveDate>::new(name)),
         "time" => TableColumn::from_column(TableColumn::<NaiveTime>::new(name)),
+        "duration" => TableColumn::from_column(TableColumn::<TimeDelta>::new(name)),
         "uuid" => TableColumn::from_column(TableColumn::<Uuid>::new(name)),
         "json" => TableColumn::from_column(TableColumn::<serde_json::Value>::new(name)),
         other => {

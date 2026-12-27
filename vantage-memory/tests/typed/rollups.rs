@@ -4,12 +4,14 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use chrono::TimeDelta;
 use ciborium::Value as CborValue;
 use vantage_dataset::WritableValueSet;
 use vantage_memory::prelude::*;
 use vantage_memory::{MemoryDB, MemoryRollup, MemoryVistaFactory};
 use vantage_table::prelude::*;
 use vantage_table::table::RollupOp;
+use vantage_types::temporal::duration;
 use vantage_types::{EmptyEntity, Record};
 use vantage_vista::{FilterOp, Transaction};
 
@@ -103,6 +105,42 @@ async fn a_rollup_with_conditions_filters_children() {
     let t = investors(&db).with_memory_rollup(deposits);
     assert_eq!(cell(&t, "v1", "deposits").await, int(100));
     assert_eq!(cell(&t, "v1", "cash").await, int(70));
+
+    // A target's durations match and total by length, in whatever form a child or a condition
+    // has them. The roll-up's own column isn't declared one.
+    let text = |s: &str| CborValue::Text(s.into());
+    let hours = |n| duration(&TimeDelta::hours(n));
+    let canonical = [1, 3, 5].map(hours);
+    let written = ["1h", "PT3H", "300m"].map(text);
+    let mut found = Vec::new();
+    for (children, condition) in [
+        (&canonical, Some((FilterOp::Gt, text("2h")))),
+        (&canonical, Some((FilterOp::Eq, text("3h")))),
+        (&written, Some((FilterOp::Gt, hours(2)))),
+        (&written, None),
+    ] {
+        let db = MemoryDB::new();
+        db.store().table("investor").upsert("v1", Record::new());
+        for (i, len) in children.iter().enumerate() {
+            let row = [("investor", text("v1")), ("len", len.clone())];
+            let row = row.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+            db.store().table("txn").upsert(&i.to_string(), row);
+        }
+        let all = ledger(&db).with_column_of::<TimeDelta>("len");
+        let condition = condition.map(|(op, v)| MemoryCondition::cmp("len", op, v));
+        let mut narrowed = all.clone();
+        if let Some(c) = condition.clone() {
+            narrowed.add_condition(c);
+        }
+        let of = |column| over_ledger(column, RollupOp::Sum, Some("len"));
+        let t = investors(&db)
+            .with_memory_rollup(of("target").with_target(&narrowed))
+            .with_memory_rollup(of("later").with_target(&all).with_conditions(condition));
+        for column in ["target", "later"] {
+            found.push(cell(&t, "v1", column).await);
+        }
+    }
+    assert_eq!(found, [8, 8, 3, 3, 8, 8, 9, 9].map(hours));
 }
 
 #[tokio::test]

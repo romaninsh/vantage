@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.0 — 2026-12-26
+
+- `type: duration` is a column type. A duration is written to the log as ISO text, `PT2H45M`, whichever form it was given in. A value that isn't one is refused with the column's name, and nothing is written.
+
 ## 0.8.1 — 2026-11-26
 
 - `build_from_spec_in(spec, cx)`: `lazy:` columns compile on the context's script host. Requires vantage-table 6.0.0.

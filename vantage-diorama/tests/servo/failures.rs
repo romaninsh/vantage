@@ -14,17 +14,19 @@ use vantage_vista::{Capability, Condition, FilterOp};
 
 use crate::support::chunk::wait_for_gen;
 use crate::support::text;
-use crate::{dio_over, int, product_shell, routed_dio, saving_writer};
+use crate::{dio_over, int, link, product_shell, routed_dio, saving_writer};
 
 // ---- failure surfaces, never silently --------------------------------------
 
 #[tokio::test]
 async fn rejected_flash_reverts_and_reports_failed() -> Result<()> {
     let shell = product_shell();
+    shell.set_field("p1", "owner", link("user", "ab"));
     let dio = routed_dio(&shell, saving_writer(Arc::new(AtomicBool::new(true)))).await?;
     let servo = dio.servo("p1").await?;
 
     servo.set("name", text("Tea"));
+    servo.set("owner", text("user:ab"));
     let result = servo.flash().await;
     assert!(result.is_err(), "the rejection surfaces to the caller");
 
@@ -43,6 +45,11 @@ async fn rejected_flash_reverts_and_reports_failed() -> Result<()> {
     );
     assert!(servo.dirty("name"), "and still reads dirty");
     assert_eq!(
+        servo.get("owner"),
+        Some(text("user:ab")),
+        "the link already stored isn't the one that failed to save"
+    );
+    assert_eq!(
         servo.baseline().unwrap().get("name"),
         Some(&text("Coffee")),
         "baseline is the restored measurement"
@@ -58,11 +65,13 @@ async fn draft_holds_through_pending() -> Result<()> {
     let shell = product_shell();
     let gate = Arc::new(tokio::sync::Notify::new());
     let release = gate.clone();
-    let dio = routed_dio(&shell, move |_cx, _flash| {
+    let dio = routed_dio(&shell, move |_cx, flash| {
         let gate = gate.clone();
         async move {
             gate.notified().await;
-            Ok(FlashOutcome::applied())
+            let mut stored = flash.patch().clone();
+            stored.insert("owner".into(), link("user", 7));
+            Ok(FlashOutcome::applied().with_record(stored))
         }
     })
     .await?;
@@ -70,6 +79,7 @@ async fn draft_holds_through_pending() -> Result<()> {
     let mut bus = dio.subscribe_events();
 
     servo.set("name", text("Tea"));
+    servo.set("owner", text("user:7"));
     let in_flight = {
         let servo = servo.clone();
         tokio::spawn(async move { servo.flash().await })
@@ -89,10 +99,17 @@ async fn draft_holds_through_pending() -> Result<()> {
         "baseline hasn't moved on hope"
     );
 
+    // Another pick while the first is being saved.
+    servo.set("owner", text("user:ab"));
     release.notify_one();
     in_flight.await.expect("join")?;
 
-    assert!(!servo.is_dirty(), "confirmation converged the draft clean");
+    assert!(!servo.dirty("name"), "confirmation converged the name");
+    assert_eq!(servo.get("owner"), Some(text("user:ab")), "still an edit");
+    assert_eq!(
+        servo.baseline().unwrap().get("owner"),
+        Some(&link("user", 7))
+    );
     assert!(matches!(servo.status(), ServoStatus::Tracking));
     Ok(())
 }

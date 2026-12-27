@@ -3,6 +3,7 @@
 
 use crate::AnySurrealType;
 use crate::Expr;
+use chrono::TimeDelta;
 use vantage_expressions::{Expression, Expressive, ExpressiveEnum};
 use vantage_rhai::rhai;
 use vantage_rhai::rhai::Dynamic;
@@ -122,6 +123,8 @@ pub fn to_expr(val: Dynamic) -> Result<Expr, Box<rhai::EvalAltResult>> {
             entries.push((k.to_string(), to_expr(v)?));
         }
         Ok(crate::primitives::object_literal(entries))
+    } else if let Some(v) = val.clone().try_cast::<TimeDelta>() {
+        Ok(scalar(AnySurrealType::from(v)))
     } else {
         Err(super::convert::rhai_err(format!(
             "operator: unsupported type '{}'",

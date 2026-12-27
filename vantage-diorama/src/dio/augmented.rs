@@ -13,7 +13,7 @@ use ciborium::Value as CborValue;
 use indexmap::IndexMap;
 use vantage_core::Result;
 use vantage_types::Record;
-use vantage_vista::VistaQuery;
+use vantage_vista::{Column, VistaQuery};
 
 use super::{DetailState, Dio, DioInner};
 use crate::lens::CacheStatus;
@@ -43,6 +43,29 @@ impl DioInner {
     pub(crate) fn may_be_augmented(&self, column: &str) -> bool {
         self.has_dio_augment()
             && (self.augmented_columns.is_empty() || self.is_declared_augmented(column))
+    }
+
+    /// `name` as the detail vista that fills it declares it, `None` when no
+    /// detail does. The last augmentation wins, as its value does. An answer
+    /// is kept: a view planned with it must go on comparing the same way
+    /// should the detail stop resolving. The lock isn't held while a detail
+    /// resolves: its resolver may use this Dio.
+    pub(crate) fn detail_column(&self, name: &str) -> Result<Option<Column>> {
+        let Some(augmentations) = &self.augmentations else {
+            return Ok(None);
+        };
+        if let Some(column) = self.detail_columns.lock().unwrap().get(name) {
+            return Ok(column.clone());
+        }
+        let mut found = None;
+        for aug in augmentations.iter().rev() {
+            if let Some(column) = aug.declared(name)? {
+                found = Some(column);
+                break;
+            }
+        }
+        let mut known = self.detail_columns.lock().unwrap();
+        Ok(known.entry(name.to_string()).or_insert(found).clone())
     }
 
     /// The first clause of `query` that can only be judged over rows carrying

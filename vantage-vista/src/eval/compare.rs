@@ -1,10 +1,20 @@
-//! One total order over CBOR cells, shared by every in-memory evaluation.
+//! Comparing CBOR cells: pair by pair for conditions, in one total order for
+//! sorts.
 
 use std::cmp::Ordering;
 
 use ciborium::Value as CborValue;
+use vantage_types::temporal::{
+    TAG_DATE, TAG_DURATION, TAG_INSTANT, TAG_LEGACY_DATE, TAG_SURREAL_INSTANT, TAG_TIME,
+    as_duration,
+};
 
-/// A total order over the CBOR values rows carry.
+/// How two of the CBOR values rows carry compare, for a condition.
+///
+/// Each pair has an answer, but the answers don't chain: a date equals both
+/// its text and its midnight instant, and those two differ. Sorting a column
+/// that mixes such kinds by this function can panic; sort rows by
+/// [`VistaQuery::cmp_rows`], which places each kind apart.
 ///
 /// - Integers compare exactly. An integer and a float, or two floats,
 ///   compare numerically through `f64::total_cmp`, so `3` sorts below
@@ -18,22 +28,22 @@ use ciborium::Value as CborValue;
 /// - Two datetimes compare by instant: a SurrealDB epoch pair (`Tag(12)`)
 ///   or a CBOR standard datetime (`Tag(0, Text)`, RFC 3339), in any mix and
 ///   any offset.
-/// - A CBOR date (`Tag(100, Text)`, `YYYY-MM-DD`) is midnight UTC of that day
-///   against another datetime, and its text otherwise.
+/// - A CBOR date (`Tag(1004 | 100, Text)`, `YYYY-MM-DD`) is midnight UTC of
+///   that day against another datetime, and its text otherwise.
 /// - A CBOR time of day (`Tag(101, Text)`, `HH:MM:SS[.fraction]`) is taken
 ///   as its text, so it orders against another time and against text.
 /// - A CBOR standard datetime against anything else is taken as its text,
 ///   so it orders against, and equals, dates a source stores as text.
 ///   RFC 3339 strings with the same offset sort lexically.
+/// - Two durations (`Tag(1002)`) compare by length, and one that can't be
+///   read sorts after every one that can. A duration never compares by
+///   length with text, not even text that spells one.
 /// - Any other pair, of mixed or compound types, compares by its debug
-///   text. That claims no meaning, but keeps sorting deterministic.
+///   text. That claims no meaning, but is deterministic.
 ///
-/// An absent cell is the caller's to place; [`VistaQuery::sort_rows`]
-/// sorts it, and a null, last in both directions.
-///
-/// [`VistaQuery::sort_rows`]: crate::VistaQuery::sort_rows
+/// [`VistaQuery::cmp_rows`]: crate::VistaQuery::cmp_rows
 pub fn cbor_cmp(a: &CborValue, b: &CborValue) -> Ordering {
-    if let Some(order) = instant_cmp(a, b) {
+    if let Some(order) = instant_cmp(a, b).or_else(|| duration_cmp(a, b)) {
         return order;
     }
     let (a, b) = (datetime_as_text(a), datetime_as_text(b));
@@ -43,9 +53,72 @@ pub fn cbor_cmp(a: &CborValue, b: &CborValue) -> Ordering {
         (CborValue::Bool(l), CborValue::Bool(r)) => l.cmp(r),
         _ => match (number(a), number(b)) {
             (Some(l), Some(r)) => l.total_cmp(&r),
-            _ => format!("{a:?}").cmp(&format!("{b:?}")),
+            _ => debug_cmp(a, b),
         },
     }
+}
+
+/// The total order a sort needs. Dates and instants go by moment and sort
+/// before all text; within one kind the order is [`cbor_cmp`]'s.
+pub(super) fn sort_cmp(a: &CborValue, b: &CborValue) -> Ordering {
+    instant_cmp(a, b).unwrap_or_else(|| {
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| cbor_cmp(a, b))
+            .then_with(|| whole(a).cmp(&whole(b)))
+    })
+}
+
+/// The place of a value's kind among the others.
+fn rank(value: &CborValue) -> u8 {
+    match datetime_as_text(value) {
+        _ if instant(value).is_some() => 7,
+        CborValue::Array(_) => 0,
+        CborValue::Bool(_) => 1,
+        CborValue::Bytes(_) => 2,
+        CborValue::Integer(_) | CborValue::Float(_) => 3,
+        CborValue::Map(_) => 4,
+        CborValue::Null => 5,
+        CborValue::Text(_) => 8,
+        _ => 6,
+    }
+}
+
+/// A number as a whole one, to separate integers past 2^53 that round to the
+/// same float.
+fn whole(value: &CborValue) -> Option<i128> {
+    match value {
+        CborValue::Integer(i) => Some(i128::from(*i)),
+        CborValue::Float(f) => Some(*f as i128),
+        _ => None,
+    }
+}
+
+fn debug_cmp(a: &CborValue, b: &CborValue) -> Ordering {
+    format!("{a:?}").cmp(&format!("{b:?}"))
+}
+
+/// The order of two `Tag(1002)` values; `None` for any other pair. All of
+/// them are placed here, unreadable ones too: debug text would put an
+/// unreadable one between two lengths it can't be compared with, and the
+/// order would go in a circle. Against other kinds the shared `Tag(1002, `
+/// prefix of their debug text keeps durations together.
+pub(super) fn duration_cmp(a: &CborValue, b: &CborValue) -> Option<Ordering> {
+    let (CborValue::Tag(TAG_DURATION, _), CborValue::Tag(TAG_DURATION, _)) = (a, b) else {
+        return None;
+    };
+    Some(match (as_duration(a), as_duration(b)) {
+        (Some(l), Some(r)) => l.cmp(&r),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => debug_cmp(a, b),
+    })
+}
+
+/// Whether `value` is a duration whose length can't be read. A sort places
+/// it, but it is neither longer nor shorter than anything.
+pub(super) fn unreadable_duration(value: &CborValue) -> bool {
+    matches!(value, CborValue::Tag(TAG_DURATION, _)) && as_duration(value).is_none()
 }
 
 /// The order of two datetime values by the moment each stands for; `None`
@@ -55,11 +128,13 @@ pub(super) fn instant_cmp(a: &CborValue, b: &CborValue) -> Option<Ordering> {
 }
 
 /// The text inside a CBOR standard datetime (`Tag(0, Text)`), date
-/// (`Tag(100, Text)`) or time of day (`Tag(101, Text)`), or `value` itself.
-/// Twin: `vantage-memory/src/eval/compare.rs`.
+/// (`Tag(1004 | 100, Text)`) or time of day (`Tag(101, Text)`), or `value`
+/// itself. Twin: `vantage-memory/src/eval/compare.rs`.
 pub(super) fn datetime_as_text(value: &CborValue) -> &CborValue {
     match value {
-        CborValue::Tag(0 | 100 | 101, inner) if matches!(inner.as_ref(), CborValue::Text(_)) => {
+        CborValue::Tag(TAG_INSTANT | TAG_DATE | TAG_LEGACY_DATE | TAG_TIME, inner)
+            if matches!(inner.as_ref(), CborValue::Text(_)) =>
+        {
             inner
         }
         _ => value,
@@ -71,7 +146,7 @@ pub(super) fn datetime_as_text(value: &CborValue) -> &CborValue {
 /// is not RFC 3339.
 fn instant(value: &CborValue) -> Option<(i64, u32)> {
     match value {
-        CborValue::Tag(12, inner) => {
+        CborValue::Tag(TAG_SURREAL_INSTANT, inner) => {
             let CborValue::Array(parts) = inner.as_ref() else {
                 return None;
             };
@@ -82,11 +157,11 @@ fn instant(value: &CborValue) -> Option<(i64, u32)> {
             let nanos = if parts.len() > 1 { part(1)? } else { 0 };
             Some((part(0)?, u32::try_from(nanos).ok()?))
         }
-        CborValue::Tag(0, inner) => match inner.as_ref() {
+        CborValue::Tag(TAG_INSTANT, inner) => match inner.as_ref() {
             CborValue::Text(text) => rfc3339(text),
             _ => None,
         },
-        CborValue::Tag(100, inner) => match inner.as_ref() {
+        CborValue::Tag(TAG_DATE | TAG_LEGACY_DATE, inner) => match inner.as_ref() {
             CborValue::Text(date) if date.len() == 10 => rfc3339(&format!("{date}T00:00:00Z")),
             _ => None,
         },

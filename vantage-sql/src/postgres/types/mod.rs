@@ -2,8 +2,8 @@
 //!
 //! Uses `ciborium::Value` as the underlying value type for lossless storage.
 //! CBOR tags:
-//!   Tag(0)    = DateTime, Tag(1004) = Date, Tag(101) = Time, in the carrier forms of
-//!               `vantage_types::temporal` (Tag(100) dates are still read)
+//!   Tag(0)    = DateTime, Tag(1004) = Date, Tag(101) = Time, Tag(1002) = Duration, in the
+//!               carrier forms of `vantage_types::temporal` (Tag(100) dates are still read)
 //!   Tag(10)   = Decimal (string representation)
 //!   Tag(9)    = UUID (string representation)
 //!
@@ -30,6 +30,7 @@ vantage_type_system! {
         DateTime,   // TIMESTAMPTZ, TIMESTAMP
         Date,       // DATE
         Time,       // TIME
+        Duration,   // INTERVAL
         Uuid,       // UUID
         Blob,       // BYTEA
         Json        // JSONB, JSON (and TEXT, through the assignment cast)
@@ -53,6 +54,7 @@ impl PostgresTypeVariants {
             Tag(10, _) => Some(Self::Decimal),
             Tag(100 | 1004, _) => Some(Self::Date),
             Tag(101, _) => Some(Self::Time),
+            Tag(1002, _) => Some(Self::Duration),
             Tag(_, inner) => Self::from_cbor(inner),
             _ => None,
         }

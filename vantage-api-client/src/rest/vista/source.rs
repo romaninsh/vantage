@@ -107,6 +107,7 @@ impl TableShell for RestApiTableShell {
         let window = self.table.pagination().map(|p| (p.skip(), p.limit()));
         self.table.data_source().preview_request(
             self.table.table_name(),
+            &crate::rest::row_fields(&self.table).durations,
             window,
             self.order(),
             self.table.conditions(),
@@ -120,6 +121,7 @@ impl TableShell for RestApiTableShell {
             Some(limit) if self.capabilities.has(Capability::Window) => {
                 self.table.data_source().preview_request(
                     self.table.table_name(),
+                    &crate::rest::row_fields(&self.table).durations,
                     Some((offset as i64, limit as i64)),
                     self.order(),
                     self.table.conditions(),
@@ -156,7 +158,11 @@ impl TableShell for RestApiTableShell {
         // reflects the active conditions. Falls back to counting fetched rows
         // when no `total_key` is configured.
         if let Some(total) = api
-            .fetch_total(self.table.table_name(), self.table.conditions())
+            .fetch_total(
+                self.table.table_name(),
+                &crate::rest::row_fields(&self.table).durations,
+                self.table.conditions(),
+            )
             .await?
         {
             return Ok(total);
@@ -212,10 +218,16 @@ impl TableShell for RestApiTableShell {
         if !known {
             return Err(condition_column_error(&self.metadata, field));
         }
-        if condition.op != FilterOp::Eq || crate::cbor_to_query_string(&condition.value).is_none() {
+        if condition.op != FilterOp::Eq {
             return unsupported(Capability::FilterOps);
         }
-        let condition = crate::eq_condition(field, condition.value.clone());
+        let condition = crate::rest::with_carrier_operand(
+            &crate::eq_condition(field, condition.value.clone()),
+            &crate::rest::row_fields(&self.table).durations,
+        )?;
+        if crate::condition_to_query_param(&condition).is_none() {
+            return unsupported(Capability::FilterOps);
+        }
         self.table.add_condition(condition);
         Ok(())
     }

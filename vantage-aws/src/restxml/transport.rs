@@ -23,7 +23,7 @@ use std::time::SystemTime;
 use vantage_core::{Result, VantageError, error};
 
 use crate::account::AwsAccount;
-use crate::condition::AwsCondition;
+use crate::condition::{AwsCondition, cbor_to_string};
 use crate::sign::sign_v4;
 use crate::unavailable::{classify_send, classify_status};
 
@@ -63,10 +63,10 @@ pub(crate) fn build_request(
     for cond in resolved {
         match cond {
             AwsCondition::Eq { field, value } => {
-                params.push((field.clone(), cbor_scalar_to_string(value)));
+                params.push((field.clone(), cbor_to_string(value)));
             }
             AwsCondition::In { field, values } => match values.as_slice() {
-                [single] => params.push((field.clone(), cbor_scalar_to_string(single))),
+                [single] => params.push((field.clone(), cbor_to_string(single))),
                 [] => {
                     return Err(error!(
                         "AwsCondition::In with zero values is not representable",
@@ -355,13 +355,6 @@ fn query_part_encode(s: &str) -> String {
     out
 }
 
-/// Render a CBOR scalar for use in a path / query string: scalars bare,
-/// compound values (which shouldn't reach here for REST APIs) as their
-/// JSON rendering so we don't drop data silently.
-fn cbor_scalar_to_string(v: &ciborium::Value) -> String {
-    vantage_types::cbor_to_string(&vantage_types::PlainDialect, v)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,6 +396,18 @@ mod tests {
                 ("prefix".to_string(), "logs/".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn build_request_sends_a_duration_as_iso() {
+        let took = vantage_types::temporal::duration(&chrono::TimeDelta::minutes(165));
+        let conds = [
+            AwsCondition::eq("Took", took.clone()),
+            AwsCondition::eq("max-age", took),
+        ];
+        let (_m, p, q) = build_request("GET /runs/{Took}", &conds).unwrap();
+        assert_eq!(p, "/runs/PT2H45M");
+        assert_eq!(q, vec![("max-age".to_string(), "PT2H45M".to_string())]);
     }
 
     #[test]

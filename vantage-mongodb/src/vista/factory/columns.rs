@@ -52,6 +52,12 @@ fn column_for_type(name: &str, ty: &str) -> Result<TableColumn<AnyMongoType>> {
         "decimal" => TableColumn::from_column(TableColumn::<bson::Decimal128>::new(name)),
         "json" => TableColumn::from_column(TableColumn::<serde_json::Value>::new(name)),
         "binary" => TableColumn::from_column(TableColumn::<Vec<u8>>::new(name)),
+        "duration" => {
+            return Err(error!(
+                "MongoDB has no duration type, so a column can't be declared `duration`",
+                column = name
+            ));
+        }
         other => {
             return Err(error!(
                 "Unknown YAML column type",

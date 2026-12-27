@@ -5,6 +5,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use chrono::TimeDelta;
 use ciborium::Value as CborValue;
 use serde_json::json;
 use support::{mount, requests, test_client};
@@ -13,6 +14,7 @@ use vantage_core::Priority;
 use vantage_dataset::Inserted;
 use vantage_dataset::traits::{InsertableValueSet, ReadableValueSet, WritableValueSet};
 use vantage_types::Record;
+use vantage_types::temporal::duration;
 use vantage_vista::{Capability, TableShell, Vista, VistaFactory};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -59,6 +61,43 @@ async fn rest_insert_posts_the_record_as_json() {
     assert_eq!(received.len(), 1);
     let body: serde_json::Value = serde_json::from_slice(&received[0].body).unwrap();
     assert_eq!(body, json!({"name": "x"}));
+}
+
+/// The body carries ISO 8601 whatever form was given, and the outcome the carrier.
+#[tokio::test]
+async fn rest_insert_sends_a_duration_as_iso() {
+    let server = MockServer::start().await;
+    mount(&server, "POST", 201, "").await;
+    let yaml = EVENTS.replace("name: { type: string }", "len: { type: duration }");
+    let events = build(&server, &yaml).unwrap();
+    let len = |v: CborValue| Record::from_iter([("len".to_string(), v)]);
+    let given = duration(&TimeDelta::minutes(165));
+
+    for (value, body, kept) in [
+        (given.clone(), json!("PT2H45M"), given.clone()),
+        (CborValue::from("02:45:00"), json!("PT2H45M"), given),
+        (CborValue::from(""), json!(null), CborValue::Null),
+    ] {
+        let inserted = events.insert_value("1", &len(value)).await.unwrap();
+        assert_eq!(inserted, Inserted::Created(len(kept)));
+        let sent = server.received_requests().await.unwrap().pop().unwrap();
+        let sent: serde_json::Value = sent.body_json().unwrap();
+        assert_eq!(sent, json!({ "len": body }));
+    }
+
+    let sent = requests(&server).await;
+    let row = len(CborValue::from(90));
+    for refused in [
+        events.insert_value("1", &row).await.unwrap_err(),
+        events.insert_return_id_value(&row).await.unwrap_err(),
+    ] {
+        let refused = refused.to_string();
+        assert!(
+            refused.contains("`len`") && refused.contains("90"),
+            "{refused}"
+        );
+    }
+    assert_eq!(requests(&server).await, sent);
 }
 
 #[tokio::test]

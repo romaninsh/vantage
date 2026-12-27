@@ -144,12 +144,17 @@ impl Indexes {
 
     /// Candidate ids from the first top-level `Eq` / `InSet` condition on an
     /// indexed column, or `None` when no index applies. Ids are unordered and
-    /// may repeat; the caller still evaluates every condition on them.
-    pub fn candidates(&self, q: &Query) -> Option<Vec<&str>> {
+    /// may repeat; the caller still evaluates every condition on them. An
+    /// index on one of `durations` is left out: it keys a length by the form
+    /// it was stored in.
+    pub fn candidates(&self, q: &Query, durations: &[String]) -> Option<Vec<&str>> {
         q.conditions.iter().find_map(|c| {
             let MemoryCondition::Cmp { path, op, value } = c else {
                 return None;
             };
+            if durations.contains(path) {
+                return None;
+            }
             let ix = self.columns.get(path)?;
             let values: Vec<&CborValue> = match (op, value) {
                 (FilterOp::Eq, v) => vec![v],

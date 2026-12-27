@@ -271,9 +271,16 @@ where
             // refuse a scalar sub-select that returns more than one.
             Aggregate::Field(column) | Aggregate::First(column) => {
                 let mut select = self.ordered_rows(q)?;
-                select.add_expression(self.child_column(relation, column)?);
                 select.set_limit(Some(q.limit.map_or(1, |limit| limit.min(1))), None);
-                Ok(expr_any!("({})", (select.expr())))
+                let value = self.child_column(relation, column)?;
+                Ok(self.data_source().typed_aggregate(
+                    self.holds_duration(column),
+                    value,
+                    |value| {
+                        select.add_expression(value);
+                        expr_any!("({})", (select.expr()))
+                    },
+                ))
             }
             Aggregate::JoinConcat { column, .. } | Aggregate::JoinJson(column) => {
                 let mut select = self.ordered_rows(q)?;
@@ -298,22 +305,30 @@ where
                     .rollup_op()
                     .expect("the other aggregates are matched above");
                 let mut select = self.ordered_rows(q)?;
-                let value = match aggregate.column() {
-                    Some(column) => self.child_column(relation, column)?,
-                    None => self.data_source().expr("1", vec![]),
+                let source = self.data_source();
+                let (value, duration) = match aggregate.column() {
+                    Some(column) => (
+                        self.child_column(relation, column)?,
+                        self.holds_duration(column),
+                    ),
+                    None => (source.expr("1", vec![]), false),
                 };
-                self.data_source()
-                    .add_select_column(&mut select, value, Some("v"));
-                let rows = select.expr();
-                Ok(match op {
-                    RollupOp::Count => expr_any!("(SELECT COUNT(*) FROM ({}) AS r)", (rows)),
+                let outer = match op {
+                    RollupOp::Count => "COUNT(*)".to_string(),
                     RollupOp::Sum => {
-                        expr_any!("(SELECT COALESCE(SUM(v), 0) FROM ({}) AS r)", (rows))
+                        format!("COALESCE(SUM(v), {})", self.sum_of_none(aggregate.column()))
                     }
-                    RollupOp::Min => expr_any!("(SELECT MIN(v) FROM ({}) AS r)", (rows)),
-                    RollupOp::Max => expr_any!("(SELECT MAX(v) FROM ({}) AS r)", (rows)),
-                    RollupOp::Avg => expr_any!("(SELECT AVG(v) FROM ({}) AS r)", (rows)),
-                })
+                    RollupOp::Min => "MIN(v)".to_string(),
+                    RollupOp::Max => "MAX(v)".to_string(),
+                    RollupOp::Avg => "AVG(v)".to_string(),
+                };
+                Ok(source.typed_aggregate(duration, value, |value| {
+                    source.add_select_column(&mut select, value, Some("v"));
+                    expr_any!(
+                        &format!("(SELECT {outer} FROM ({{}}) AS r)"),
+                        (select.expr())
+                    )
+                }))
             }
         }
     }

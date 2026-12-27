@@ -5793,7 +5793,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-api-client"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5838,7 +5838,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-aws"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5894,9 +5894,10 @@ dependencies = [
 
 [[package]]
 name = "vantage-cmd"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "ciborium",
  "indexmap 2.14.0",
  "serde",
@@ -5927,7 +5928,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-csv"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5968,7 +5969,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-diorama"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5990,6 +5991,7 @@ dependencies = [
  "vantage-core",
  "vantage-csv",
  "vantage-dataset",
+ "vantage-memory",
  "vantage-rhai",
  "vantage-sql",
  "vantage-table",
@@ -6062,7 +6064,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-kafka"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6083,9 +6085,10 @@ dependencies = [
 
 [[package]]
 name = "vantage-log-writer"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "ciborium",
  "indexmap 2.14.0",
  "paste",
@@ -6106,10 +6109,11 @@ dependencies = [
 
 [[package]]
 name = "vantage-memory"
-version = "5.6.0"
+version = "5.7.0"
 dependencies = [
  "async-stream",
  "async-trait",
+ "chrono",
  "ciborium",
  "futures-core",
  "futures-util",
@@ -6134,7 +6138,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-mongodb"
-version = "5.2.1"
+version = "5.3.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -6161,7 +6165,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-object-store"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6184,9 +6188,10 @@ dependencies = [
 
 [[package]]
 name = "vantage-redb"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "ciborium",
  "futures-util",
  "indexmap 2.14.0",
@@ -6206,7 +6211,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-rhai"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "chrono",
  "rhai",
@@ -6215,11 +6220,12 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "thiserror 2.0.18",
+ "vantage-types",
 ]
 
 [[package]]
 name = "vantage-sql"
-version = "0.21.6"
+version = "0.22.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -6249,7 +6255,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-surrealdb"
-version = "3.9.0"
+version = "3.10.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -6282,7 +6288,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-table"
-version = "6.3.0"
+version = "6.4.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -6320,7 +6326,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-types"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "base64",
  "chrono",
@@ -6348,7 +6354,7 @@ dependencies = [
 
 [[package]]
 name = "vantage-vista"
-version = "3.6.2"
+version = "3.7.0"
 dependencies = [
  "async-stream",
  "async-trait",

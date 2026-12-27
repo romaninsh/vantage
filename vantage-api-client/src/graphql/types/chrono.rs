@@ -1,9 +1,13 @@
 //! Chrono integration — most GraphQL servers expose datetime custom
-//! scalars as RFC 3339 strings.
+//! scalars as RFC 3339 strings. A duration is ISO 8601 text.
 
-use super::{GraphqlType, GraphqlTypeDateMarker, GraphqlTypeDateTimeMarker, GraphqlTypeTimeMarker};
-use chrono::{DateTime, FixedOffset, NaiveDate, NaiveTime, Utc};
+use super::{
+    GraphqlType, GraphqlTypeDateMarker, GraphqlTypeDateTimeMarker, GraphqlTypeStringMarker,
+    GraphqlTypeTimeMarker,
+};
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveTime, TimeDelta, Utc};
 use serde_json::Value;
+use vantage_types::temporal::{format_duration_iso, parse_duration};
 
 impl GraphqlType for DateTime<Utc> {
     type Target = GraphqlTypeDateTimeMarker;
@@ -64,6 +68,21 @@ impl GraphqlType for NaiveTime {
             Value::String(s) => NaiveTime::parse_from_str(&s, "%H:%M:%S")
                 .or_else(|_| NaiveTime::parse_from_str(&s, "%H:%M:%S%.f"))
                 .ok(),
+            _ => None,
+        }
+    }
+}
+
+impl GraphqlType for TimeDelta {
+    type Target = GraphqlTypeStringMarker;
+
+    fn to_json(&self) -> Value {
+        Value::String(format_duration_iso(self))
+    }
+
+    fn from_json(value: Value) -> Option<Self> {
+        match value {
+            Value::String(s) => parse_duration(&s).ok(),
             _ => None,
         }
     }

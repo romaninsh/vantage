@@ -158,3 +158,47 @@ async fn rule_with_condition_narrows_the_table() -> TestResult {
     ));
     Ok(())
 }
+
+/// MongoDB has nothing to compare a length with, so the rule's filter is
+/// refused by the read it narrows. The client never connects.
+#[tokio::test]
+async fn a_rule_comparing_with_a_duration_is_refused() -> TestResult {
+    use vantage_mongodb::types::cbor::{bson_to_cbor, cbor_to_bson};
+    use vantage_mongodb::{AnyMongoType, MongoDB, MongoId};
+    use vantage_rhai::{Dates, Env, Host, Limits};
+    use vantage_table::rule::{RuleCodec, TableRuleTarget};
+    use vantage_table::table::Table;
+    use vantage_types::EmptyEntity;
+    use vantage_vista::rhai::{RuleHandle, eval_rule_script, register_rule_vocab};
+
+    let client = mongodb::Client::with_uri_str("mongodb://127.0.0.1:1").await?;
+    let db = MongoDB::new(client, "offline");
+    let host = Host::builder(Limits::background())
+        .vocab(Dates)
+        .vocab_fn(register_rule_vocab)
+        .build();
+    for script in [
+        r#"table.where("took", duration("165m"))"#,
+        r#"table.where("took", "in", [1, duration("165m")])"#,
+    ] {
+        let table = Table::<MongoDB, EmptyEntity>::new("runs", db.clone())
+            .with_id_column("_id")
+            .with_column_of::<String>("took");
+        let codec = RuleCodec {
+            to_cbor: |v: AnyMongoType| bson_to_cbor(v.value()),
+            from_cbor: |v: CborValue| AnyMongoType::untyped(cbor_to_bson(&v)),
+            id_cbor: |id: &MongoId| bson_to_cbor(&bson::Bson::from(id.clone())),
+        };
+        let target = TableRuleTarget::new(table, codec);
+        let handle = RuleHandle::new(Box::new(target.clone()));
+        eval_rule_script(&host, script, Env::new(), &handle)?;
+        let table = target.into_table();
+        let refused = table.select().build_filter(&db).await.unwrap_err();
+        let refused = refused.to_string();
+        assert!(
+            refused.contains("`took`: MongoDB has no duration type"),
+            "{refused}"
+        );
+    }
+    Ok(())
+}

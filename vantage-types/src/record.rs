@@ -1,3 +1,5 @@
+#[cfg(feature = "serde")]
+use chrono::TimeDelta;
 use indexmap::IndexMap;
 use std::ops::{Deref, DerefMut};
 
@@ -326,7 +328,8 @@ where
     fn try_into_record(self) -> Result<Record<ciborium::Value>, Self::Error> {
         use serde::ser::Error as _;
 
-        let cbor_value = ciborium::Value::serialized(&self)?;
+        let mut cbor_value = ciborium::Value::serialized(&self)?;
+        rewrite_durations(&mut cbor_value, crate::temporal::duration);
 
         Ok(match cbor_value {
             ciborium::Value::Map(pairs) => {
@@ -355,6 +358,47 @@ where
     }
 }
 
+/// Writes every tagged duration in `value`, nested ones too, in the form `form` gives it.
+#[cfg(feature = "serde")]
+fn rewrite_durations(value: &mut ciborium::Value, form: fn(&TimeDelta) -> ciborium::Value) {
+    use ciborium::Value;
+
+    match value {
+        Value::Tag(tag, inner) => {
+            let tag = *tag;
+            if tag != crate::temporal::TAG_DURATION {
+                rewrite_durations(inner, form);
+            }
+            if let Some(length) = crate::temporal::as_duration(value) {
+                *value = form(&length);
+            }
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| rewrite_durations(item, form)),
+        Value::Map(entries) => entries
+            .iter_mut()
+            .for_each(|(_, item)| rewrite_durations(item, form)),
+        _ => {}
+    }
+}
+
+/// The only form a `TimeDelta` field reads. A `ciborium::Value` field holds it too, until the
+/// struct is written back.
+#[cfg(feature = "serde")]
+fn duration_pair(length: &TimeDelta) -> ciborium::Value {
+    use crate::temporal::duration::TAG_SURREAL_DURATION;
+    use ciborium::Value;
+
+    let (mut seconds, mut nanos) = (length.num_seconds(), length.subsec_nanos());
+    if nanos < 0 {
+        seconds -= 1;
+        nanos += 1_000_000_000;
+    }
+    let pair = vec![Value::Integer(seconds.into()), Value::Integer(nanos.into())];
+    Value::Tag(TAG_SURREAL_DURATION, Box::new(Value::Array(pair)))
+}
+
 #[cfg(feature = "serde")]
 impl<T> TryFromRecord<ciborium::Value> for T
 where
@@ -366,7 +410,10 @@ where
         let cbor_map: Vec<(ciborium::Value, ciborium::Value)> = record
             .inner
             .into_iter()
-            .map(|(k, v)| (ciborium::Value::Text(k), v))
+            .map(|(k, mut v)| {
+                rewrite_durations(&mut v, duration_pair);
+                (ciborium::Value::Text(k), v)
+            })
             .collect();
 
         let cbor_value = ciborium::Value::Map(cbor_map);

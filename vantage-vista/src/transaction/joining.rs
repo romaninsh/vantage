@@ -1,6 +1,6 @@
 //! What a shell's `rebind` joined. [`Transaction::wrap`] runs the rebind
 //! inside [`joining`], and the participants it joins
-//! ([`Transaction::participant`]) and a [`direct`](super::direct) shell it
+//! ([`Transaction::participant`]) and a [`direct`](super::direct()) shell it
 //! makes are noted on this thread meanwhile. `rebind` is synchronous, so
 //! they are all made on the thread that called it.
 

@@ -1,16 +1,114 @@
 //! Shell behaviour that needs no cluster: schema, narrowing refusals and
-//! relation targets. The client points at an unroutable address and no test
-//! here issues a request.
+//! relation targets. The client points at an unroutable address, or at a
+//! loopback stub where a test needs rows.
 
+use chrono::TimeDelta;
+use ciborium::Value as CborValue;
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use vantage_dataset::prelude::ReadableValueSet;
 use vantage_kubernetes::KubernetesCluster;
 use vantage_kubernetes::models::Factory;
 use vantage_kubernetes::models::core::pods;
-use vantage_vista::{FilterOp, Vista};
+use vantage_table::table::Table;
+use vantage_types::EmptyEntity;
+use vantage_types::temporal::duration;
+use vantage_vista::{FilterOp, SortDirection, Vista};
+
+fn cluster_at(url: &str) -> KubernetesCluster {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let config = kube::Config::new(url.parse().unwrap());
+    KubernetesCluster::new(kube::Client::try_from(config).unwrap())
+}
 
 fn offline_cluster() -> KubernetesCluster {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let config = kube::Config::new("http://127.0.0.1:9".parse().unwrap());
-    KubernetesCluster::new(kube::Client::try_from(config).unwrap())
+    cluster_at("http://127.0.0.1:9")
+}
+
+/// Namespaces whose phase is declared a duration, one for each of `phases`,
+/// from an API server on 127.0.0.1.
+async fn timed_namespaces(phases: &[&str]) -> Vista {
+    let items: Vec<_> = phases
+        .iter()
+        .enumerate()
+        .map(|(i, phase)| json!({ "metadata": { "name": format!("n{i}") }, "status": { "phase": phase } }))
+        .collect();
+    let body = json!({ "kind": "NamespaceList", "items": items }).to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap() > 0 && line != "\r\n" {
+                line.clear();
+            }
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = reader.get_mut().write_all(reply.as_bytes()).await;
+        }
+    });
+    let cluster = cluster_at(&url);
+    let table = Table::<_, EmptyEntity>::new("api/v1/namespaces", cluster.clone())
+        .with_id_column("name")
+        .with_column_of::<TimeDelta>("phase");
+    cluster.vista_factory().from_table(table).unwrap()
+}
+
+/// No resource the driver projects has a `metav1.Duration` field, so the
+/// shared contract, which reads a column `len`, has no table to run over.
+#[tokio::test]
+async fn a_declared_duration_reads_and_compares_by_length() {
+    let vista = timed_namespaces(&["1h30m0s", "2m0s", "1.5s", "250µs", ""]).await;
+    let lengths = [
+        duration(&TimeDelta::minutes(90)),
+        duration(&TimeDelta::minutes(2)),
+        duration(&TimeDelta::milliseconds(1500)),
+        duration(&TimeDelta::microseconds(250)),
+        CborValue::Null,
+    ];
+    let rows = vista.list_values().await.unwrap();
+    for (row, length) in rows.values().zip(&lengths) {
+        assert_eq!(&row["phase"], length);
+    }
+    let one = vista.get_value("n0").await.unwrap().unwrap();
+    assert_eq!(one["phase"], lengths[0]);
+
+    let sorted = vista
+        .clone()
+        .with_order("phase", SortDirection::Ascending)
+        .unwrap();
+    let sorted = sorted.list_values().await.unwrap();
+    let ids: Vec<&str> = sorted.keys().map(String::as_str).collect();
+    assert_eq!(ids, ["n3", "n2", "n1", "n0", "n4"]);
+
+    let equal = |value: CborValue| {
+        vista
+            .clone()
+            .with_condition("phase", FilterOp::Eq, value)
+            .unwrap()
+    };
+    let found = equal("PT90M".into()).list_values().await.unwrap();
+    assert_eq!(found.keys().collect::<Vec<_>>(), ["n0"]);
+    for none in [CborValue::Null, "".into()] {
+        let found = equal(none).list_values().await.unwrap();
+        assert_eq!(found.keys().collect::<Vec<_>>(), ["n4"]);
+    }
+    let refused = equal(90.into()).list_values().await.unwrap_err();
+    assert!(refused.to_string().contains("`phase`: `90`"), "{refused}");
+    assert!(refused.is_invalid_value(), "{refused}");
+
+    let unreadable = timed_namespaces(&["Active"]).await;
+    let refused = unreadable.list_values().await.unwrap_err();
+    assert!(
+        refused.to_string().contains("`phase`: `Active`"),
+        "{refused}"
+    );
+    assert!(!refused.is_invalid_value(), "{refused}");
 }
 
 fn pods_vista(cluster: &KubernetesCluster) -> Vista {

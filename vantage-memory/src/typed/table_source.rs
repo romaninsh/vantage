@@ -1,8 +1,6 @@
 mod deferred;
 mod writes;
 
-use std::cmp::Ordering;
-
 use async_trait::async_trait;
 use ciborium::Value as CborValue;
 use indexmap::IndexMap;
@@ -10,15 +8,17 @@ use vantage_core::Result;
 use vantage_dataset::Inserted;
 use vantage_expressions::{AssociatedExpression, ExprDataSource, Expression, ExpressiveEnum};
 use vantage_table::column::core::{Column, ColumnType};
-use vantage_table::table::Table;
+use vantage_table::table::{RollupOp, Table};
 use vantage_table::traits::column_like::ColumnLike;
 use vantage_table::traits::table_source::TableSource;
 use vantage_types::{Entity, Record};
 use vantage_vista::{FilterOp, Transaction};
 
+use super::aggregate::is_duration;
 use super::convert::{from_cbor_record, table_query};
 use super::{Fill, MemoryDB};
-use crate::eval::{MemoryCondition, matches_all};
+use crate::duration::canonical;
+use crate::eval::MemoryCondition;
 use crate::types::AnyMemoryType;
 
 #[async_trait]
@@ -128,6 +128,23 @@ impl TableSource for MemoryDB {
         true
     }
 
+    /// `Table` types the values its equality conditions fill and check on a
+    /// write by this too.
+    fn coerce_column_value<E>(
+        &self,
+        table: &Table<Self, E>,
+        column: &str,
+        value: Self::Value,
+    ) -> Result<Self::Value>
+    where
+        E: Entity<Self::Value>,
+    {
+        match table.columns().get(column).is_some_and(is_duration) {
+            true => canonical(column, value.value()).map(AnyMemoryType::untyped),
+            false => Ok(value),
+        }
+    }
+
     fn eq_value_condition(&self, field: &str, value: Self::Value) -> Result<Self::Condition> {
         Ok(MemoryCondition::cmp(
             field,
@@ -192,9 +209,8 @@ impl TableSource for MemoryDB {
                 let Some(row) = self.store_table(table).await?.get(id) else {
                     return Ok(None);
                 };
-                let q = table_query(self, table).await?;
-                let row = self.filled_row(table, &q, id, row).await?;
-                Ok(matches_all(&q, &row)?.then(|| from_cbor_record(&row)))
+                let row = self.fit(table, id, row).await?;
+                Ok(row.map(|row| from_cbor_record(&row)))
             }
             .await,
         )
@@ -242,7 +258,7 @@ impl TableSource for MemoryDB {
     where
         E: Entity<Self::Value>,
     {
-        self.settle(self.sum(table, column).await)
+        self.settle(self.aggregate(table, column, RollupOp::Sum).await)
     }
 
     async fn get_table_max<E>(
@@ -253,7 +269,7 @@ impl TableSource for MemoryDB {
     where
         E: Entity<Self::Value>,
     {
-        self.settle(self.extreme(table, column, Ordering::Greater).await)
+        self.settle(self.aggregate(table, column, RollupOp::Max).await)
     }
 
     async fn get_table_min<E>(
@@ -264,7 +280,7 @@ impl TableSource for MemoryDB {
     where
         E: Entity<Self::Value>,
     {
-        self.settle(self.extreme(table, column, Ordering::Less).await)
+        self.settle(self.aggregate(table, column, RollupOp::Min).await)
     }
 
     async fn insert_table_value<E>(

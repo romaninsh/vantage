@@ -97,6 +97,10 @@ pub(crate) mod sealed {
         /// one: the engine's [`Reads::Count`](super::Reads::Count) route.
         /// `None` means the engine reads no count at all.
         fn from_count() -> Option<fn(u64) -> Self>;
+
+        /// `self`, the output over no rows, as the answer when the rows
+        /// can't be told: every value in it is `reason`.
+        fn refused(self, reason: super::CborValue) -> Self;
     }
 }
 
@@ -109,6 +113,10 @@ pub(crate) trait DebugRowCount {
 impl sealed::Sealed for CborValue {
     fn from_count() -> Option<fn(u64) -> Self> {
         Some(|count| CborValue::Integer(count.into()))
+    }
+
+    fn refused(self, reason: CborValue) -> Self {
+        reason
     }
 }
 impl AggregateOutput for CborValue {}
@@ -166,6 +174,14 @@ impl PartialEq for DerivedRows {
 impl sealed::Sealed for DerivedRows {
     fn from_count() -> Option<fn(u64) -> Self> {
         None
+    }
+
+    /// One row, so the table isn't taken for an empty one.
+    fn refused(mut self, reason: CborValue) -> Self {
+        let cells = self.columns.iter();
+        let row = cells.map(|c| (c.name.clone(), reason.clone())).collect();
+        self.rows = vec![("refused".to_string(), row)];
+        self
     }
 }
 impl AggregateOutput for DerivedRows {}

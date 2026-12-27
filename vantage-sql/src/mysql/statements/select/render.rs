@@ -4,6 +4,10 @@ use crate::mysql::types::AnyMysqlType;
 
 use super::{Expr, MysqlSelect};
 
+/// A rendered select: the CTEs, the fields, then the other clauses.
+pub(crate) const SELECT: &str = "{}SELECT {}{}{}{}{}{}{}{}{}";
+pub(crate) const SELECT_DISTINCT: &str = "{}SELECT DISTINCT {}{}{}{}{}{}{}{}{}";
+
 fn render_condition_list(conditions: &[Expr], keyword: &str) -> Expr {
     if conditions.is_empty() {
         Expression::new("", vec![])
@@ -170,10 +174,11 @@ impl MysqlSelect {
 
     pub fn render(&self) -> Expr {
         Expression::new(
-            format!(
-                "{{}}SELECT{} {{}}{{}}{{}}{{}}{{}}{{}}{{}}{{}}{{}}",
-                if self.distinct { " DISTINCT" } else { "" }
-            ),
+            if self.distinct {
+                SELECT_DISTINCT
+            } else {
+                SELECT
+            },
             vec![
                 ExpressiveEnum::Nested(self.render_ctes()),
                 ExpressiveEnum::Nested(self.render_fields()),

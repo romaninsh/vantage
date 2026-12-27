@@ -10,9 +10,9 @@ use vantage_expressions::traits::datasource::ExprDataSource;
 use vantage_expressions::traits::expressive::ExpressiveEnum;
 use vantage_expressions::{Expression, Expressive, Selectable};
 use vantage_table::column::core::{Column, ColumnType};
-use vantage_table::table::{Aggregate, RelationQuery, Table};
+use vantage_table::table::{Aggregate, RelationQuery, RollupOp, Table};
 use vantage_table::traits::table_source::TableSource;
-use vantage_types::{Entity, Record};
+use vantage_types::{Entity, Record, temporal};
 use vantage_vista::Transaction;
 
 use super::set_writes;
@@ -24,6 +24,7 @@ use crate::surreal_expr;
 
 use crate::surrealdb::SurrealDB;
 use crate::surrealdb::declared::coerce_column;
+use crate::surrealdb::rollup::duration_total;
 use crate::thing::Thing;
 use crate::types::{AnySurrealType, SurrealType};
 
@@ -139,6 +140,21 @@ async fn ensure_row_affected<E: Entity<AnySurrealType>>(
         ));
     }
     Err(error!("Row not found", table = table.table_name(), id = id.clone()).mark_not_found())
+}
+
+/// The total of a duration column in the carrier form; over no rows a minimum
+/// or maximum is `NONE`, as SurrealDB gives it.
+fn read_total(column: &str, total: AnySurrealType) -> Result<AnySurrealType> {
+    if total.value().is_null() || matches!(total.value(), ciborium::Value::Tag(6, _)) {
+        return Ok(total);
+    }
+    match temporal::as_duration(total.value()) {
+        Some(length) => Ok(AnySurrealType::from(temporal::duration(&length))),
+        None => Err(error!(
+            format!("the total of `{column}` is {total}, too long for a duration"),
+            column = column
+        )),
+    }
 }
 
 /// `subject` NULL-safely equal to `value`, or not when `negate`. NULL
@@ -548,6 +564,9 @@ impl TableSource for SurrealDB {
     where
         E: Entity<Self::Value>,
     {
+        if let Some(total) = duration_total(table, RollupOp::Sum, column.name())? {
+            return read_total(column.name(), self.execute(&total).await?);
+        }
         let mut select = table.select_empty();
         select.order_by.clear();
         let sum_query = match table.try_expression_column(column.name())? {
@@ -565,6 +584,9 @@ impl TableSource for SurrealDB {
     where
         E: Entity<Self::Value>,
     {
+        if let Some(total) = duration_total(table, RollupOp::Max, column.name())? {
+            return read_total(column.name(), self.execute(&total).await?);
+        }
         let mut select = table.select_empty();
         select.order_by.clear();
         let max_query = match table.try_expression_column(column.name())? {
@@ -582,6 +604,9 @@ impl TableSource for SurrealDB {
     where
         E: Entity<Self::Value>,
     {
+        if let Some(total) = duration_total(table, RollupOp::Min, column.name())? {
+            return read_total(column.name(), self.execute(&total).await?);
+        }
         let mut select = table.select_empty();
         select.order_by.clear();
         let min_query = match table.try_expression_column(column.name())? {

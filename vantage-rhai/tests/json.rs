@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use chrono::{NaiveDate, TimeDelta};
 use serde_json::{Value, json};
 use vantage_rhai::rhai::{Array, Dynamic, Map};
 use vantage_rhai::{from_json, to_json};
@@ -115,6 +115,18 @@ fn a_datetime_becomes_rfc3339_text() {
     assert_eq!(
         to_json(&Dynamic::from(at)),
         json!("2026-01-31T00:00:00+00:00")
+    );
+}
+
+#[test]
+fn a_duration_becomes_iso_text_at_any_depth() {
+    let length = Dynamic::from(TimeDelta::minutes(165));
+    let mut map = Map::new();
+    map.insert("one".into(), length.clone());
+    map.insert("list".into(), Dynamic::from(vec![length]));
+    assert_eq!(
+        to_json(&Dynamic::from(map)),
+        json!({"one": "PT2H45M", "list": ["PT2H45M"]})
     );
 }
 

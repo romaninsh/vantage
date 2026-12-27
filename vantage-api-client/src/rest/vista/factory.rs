@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
+use chrono::TimeDelta;
 use ciborium::Value as CborValue;
 use indexmap::IndexMap;
 use vantage_core::{Result, error};
@@ -269,6 +270,7 @@ fn column_for_type(name: &str, ty: &str) -> Result<TableColumn<CborValue>> {
         "string" | "text" | "str" | "date" | "time" | "timestamp" | "bytes" => {
             TableColumn::from_column(TableColumn::<String>::new(name))
         }
+        "duration" => TableColumn::from_column(TableColumn::<TimeDelta>::new(name)),
         "json" | "any" => TableColumn::from_column(TableColumn::<CborValue>::new(name)),
         other => {
             return Err(error!(

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.0 — 2026-12-26
+
+- `type: duration` is a column type; it was refused as unknown. Cells can hold `2h45m`, `PT2H45M` or `02:45:00`, and conditions compare by length. A cell that isn't a duration fails the read and names its column.
+- Fix: a condition value that can't be converted to the column's type is reported as an invalid value.
+
 ## 0.9.1 — 2026-11-26
 
 - `build_from_spec_in(spec, cx)`: `lazy:` columns compile on the context's script host. Requires vantage-table 6.0.0.

@@ -8,16 +8,18 @@
 //! - a cell is read by [`cell_get`], for conditions and order alike: a flat
 //!   key, or a dotted path into nested maps;
 //! - values compare by [`cbor_cmp`]: integers and floats numerically, two
-//!   datetimes (`Tag(0, Text)`, `Tag(12)`, or a `Tag(100, Text)` date as
-//!   midnight UTC) by instant, a datetime against text as its text, and
-//!   `3 == 3.0`; equality and set membership follow the same rules;
+//!   datetimes (`Tag(0, Text)`, `Tag(12)`, or a `Tag(1004 | 100, Text)` date
+//!   as midnight UTC) by instant, a datetime against text as its text, two
+//!   durations (`Tag(1002)`) by length, and `3 == 3.0`; equality and set
+//!   membership follow the same rules;
 //! - a sort goes by the order column, then each tie-breaker column, puts
 //!   absent and null cells last in either direction, and breaks remaining
-//!   ties on id;
+//!   ties on id. In a column mixing kinds each kind sorts apart, so dates and
+//!   instants, by moment, come before all text;
 //! - search is a case-insensitive substring of the text of a column
 //!   [`VistaMetadata::search_columns`] names (every cell when the metadata
-//!   declares no columns): text, numbers, bools, tagged values such as
-//!   record ids, and the values nested in arrays and maps. An empty needle
+//!   declares no columns): text, numbers, bools, durations as `2h45m`, tagged
+//!   values such as record ids, and the values nested in arrays and maps. An empty needle
 //!   matches every row.
 
 use std::cmp::Ordering;
@@ -39,9 +41,9 @@ mod compare;
 mod path;
 mod search;
 
-use compare::{datetime_as_text, instant_cmp};
+use compare::{datetime_as_text, duration_cmp, instant_cmp, sort_cmp, unreadable_duration};
 use path::blocked_at;
-use search::matches_search;
+use search::{duration_contains, matches_search};
 
 pub use compare::cbor_cmp;
 pub use path::cell_get;
@@ -53,9 +55,11 @@ impl Condition {
     /// Whether `row` satisfies this condition, its cell read by
     /// [`cell_get`]. Equality and set membership take an integer and a float
     /// of the same number as equal (`3 == 3.0`); the ordered operators
-    /// compare by [`cbor_cmp`]. An absent cell reads as NULL. As in SQL, a
-    /// NULL cell matches no `Eq`, `Ne` or ordering against a value; `Is` and
-    /// `IsNot` are the NULL-safe equality and its negation.
+    /// compare by [`cbor_cmp`], and a duration that can't be read satisfies
+    /// none of them. An absent cell reads as NULL. As in SQL, a
+    /// NULL cell matches no `Eq`, `Ne` or ordering against a value, and no
+    /// cell matches an ordering against NULL; `Is` and `IsNot` are the
+    /// NULL-safe equality and its negation.
     pub fn matches(&self, row: &Rec, metadata: &VistaMetadata) -> bool {
         let cell = cell_get(row, &self.column, metadata);
         if cell.is_none()
@@ -74,11 +78,17 @@ impl Condition {
             FilterOp::InSet => in_set(cell, operand),
             FilterOp::NotInSet => !in_set(cell, operand),
             FilterOp::Like => cell.is_some_and(|c| {
-                operand_text(c)
-                    .to_lowercase()
-                    .contains(&operand_text(operand).to_lowercase())
+                let needle = operand_text(operand).to_lowercase();
+                duration_contains(c, &needle)
+                    .unwrap_or_else(|| operand_text(c).to_lowercase().contains(&needle))
             }),
-            op => cell.is_some_and(|c| op.matches_ordering(cbor_cmp(c, operand))),
+            op => cell.is_some_and(|c| {
+                !c.is_null()
+                    && !operand.is_null()
+                    && op.matches_ordering(cbor_cmp(c, operand))
+                    && !unreadable_duration(c)
+                    && !unreadable_duration(operand)
+            }),
         }
     }
 
@@ -165,8 +175,8 @@ impl VistaQuery {
             (None, Some(_)) => Ordering::Greater,
             (Some(_), None) => Ordering::Less,
             (Some(l), Some(r)) => match dir {
-                SortDirection::Ascending => cbor_cmp(l, r),
-                SortDirection::Descending => cbor_cmp(r, l),
+                SortDirection::Ascending => sort_cmp(l, r),
+                SortDirection::Descending => sort_cmp(r, l),
             },
         };
         self.orders()
@@ -185,9 +195,9 @@ impl VistaQuery {
 
 /// Equal values, an integer and a float of the same number, two datetimes
 /// at the same instant (a date being midnight UTC, as [`cbor_cmp`] orders
-/// it), or a datetime and the same text.
+/// it), a datetime and the same text, or two durations of the same length.
 fn same(a: &CborValue, b: &CborValue) -> bool {
-    if let Some(order) = instant_cmp(a, b) {
+    if let Some(order) = instant_cmp(a, b).or_else(|| duration_cmp(a, b)) {
         return order == Ordering::Equal;
     }
     let (a, b) = (datetime_as_text(a), datetime_as_text(b));

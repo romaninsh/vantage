@@ -8,8 +8,10 @@ mod support;
 mod catalog;
 mod conditions;
 mod derived;
+mod durations;
 mod values;
 
+use ciborium::Value as CborValue;
 use vantage_diorama::aggregate::{Aggregation, DerivedRows, GroupBy, Rows, Sum};
 use vantage_vista::VistaMetadata;
 
@@ -49,6 +51,48 @@ async fn compute_is_deterministic_across_input_orderings() {
         "grouping must not depend on input order",
     );
     assert_eq!(Sum::of("amount").compute(&forwards, &schema), int(15));
+}
+
+/// Pair by pair, a date equals both its text and its midnight instant, which differ, so an order
+/// made of pairs goes in circles, and a sort may even panic on it.
+#[test]
+fn groups_keyed_by_dates_text_and_nothing_are_ordered() {
+    let keys = (0..240u32).map(|i| {
+        let day = format!("2026-{:02}-{:02}", i / 28 + 1, i * 5 % 28 + 1);
+        match i % 4 {
+            0 => temporal(1004, &day),
+            1 => text(&day),
+            // The moment is a day off what the text says.
+            2 => temporal(0, &format!("{day}T23:30:00-14:00")),
+            _ if i == 239 => CborValue::Null,
+            _ => temporal(0, &format!("{day}T00:30:00+14:00")),
+        }
+    });
+    let rows: Rows = keys
+        .enumerate()
+        .map(|(i, key)| {
+            (
+                i.to_string(),
+                record(&[("status", key), ("amount", int(1))]),
+            )
+        })
+        .collect();
+    let out = GroupBy::column("status", revenue()).compute(&rows, &VistaMetadata::new());
+    let kinds: Vec<u8> = out
+        .rows
+        .iter()
+        .map(|(_, row)| match &row["status"] {
+            CborValue::Tag(..) => 0,
+            CborValue::Text(_) => 1,
+            _ => 2,
+        })
+        .collect();
+    assert!(kinds.is_sorted(), "{kinds:?}");
+    assert_eq!(kinds.last(), Some(&2), "a null key is last");
+}
+
+fn temporal(tag: u64, s: &str) -> CborValue {
+    CborValue::Tag(tag, Box::new(text(s)))
 }
 
 /// A row set with a stable schema but no rows still carries its columns, so a

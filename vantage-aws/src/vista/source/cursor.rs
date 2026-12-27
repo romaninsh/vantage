@@ -13,6 +13,7 @@ use vantage_vista::Page;
 
 use super::AwsTableShell;
 use crate::condition::AwsCondition;
+use crate::durations;
 use crate::impls::table_source::retain_eq_conditions;
 
 /// Whether the operation behind `table_name` takes `start-after` and
@@ -33,7 +34,7 @@ impl AwsTableShell {
     ) -> Result<(Page, Option<CborValue>)> {
         let account = self.table.data_source();
         let name = self.table.table_name();
-        let conditions: Vec<AwsCondition> = self.table.conditions().cloned().collect();
+        let conditions = durations::conditions(&self.table)?;
         let request = page_request(&conditions, token, limit)?;
         let resp = account.execute_rpc_page(name, &request).await?;
         let truncated = match resp.get("IsTruncated") {
@@ -42,6 +43,7 @@ impl AwsTableShell {
             _ => false,
         };
         let mut rows = account.parse_records(name, resp, self.metadata.id_column.as_deref())?;
+        durations::read_rows(&self.table, &mut rows)?;
         // The next page starts after the last key the API returned, before
         // record-field conditions drop any rows from this one.
         let next = truncated

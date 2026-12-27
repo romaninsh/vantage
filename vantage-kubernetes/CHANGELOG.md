@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.0 — 2026-12-26
+
+- A column declared `TimeDelta` reads the API server's durations (`metav1.Duration`, such as `1h30m0s`) as lengths of time. A number in such a column is an error: declare a field that holds seconds, such as `timeoutSeconds`, as an integer.
+
 ## 0.9.0 — 2026-11-27
 
 - **Breaking:** kube 5.2 (was 0.99) and k8s-openapi 0.29 (was 0.24). `KubernetesCluster::new`

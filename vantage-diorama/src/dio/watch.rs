@@ -13,7 +13,7 @@ use vantage_vista::VistaChangeStream;
 
 use super::{Dio, DioInner};
 use admit::Admit;
-use batch::Tail;
+use batch::{Pass, Tail};
 
 /// A subscription to the master's change stream, made but not yet followed.
 ///
@@ -72,6 +72,24 @@ impl Dio {
             cancel: self.inner.watch_cancel.subscribe(),
         }
     }
+
+    /// Re-read the set. A failure returns `false`; it is logged, and
+    /// published as [`DioEvent::RefreshFailed`](super::DioEvent::RefreshFailed)
+    /// so a view can show it.
+    async fn try_reread(&self) -> bool {
+        let Err(e) = self.refresh().await else {
+            return true;
+        };
+        tracing::error!(
+            table = %self.inner.master.name(),
+            error = %e,
+            "watch: re-reading the set failed; the cache may be out of step until a retry succeeds",
+        );
+        let _ = self.inner.event_bus.send(super::DioEvent::RefreshFailed {
+            error: e.to_string(),
+        });
+        false
+    }
 }
 
 impl Follower {
@@ -88,10 +106,13 @@ impl Follower {
     /// - a change that fails to apply triggers a full
     ///   [`refresh`](Dio::refresh), which re-reads the set, so the cache
     ///   can't drift out of step with the backend;
+    /// - a pushed row that can't be read re-reads the set too, but a failure,
+    ///   logged and published, doesn't hold later changes back: they apply
+    ///   while the re-read is retried with backoff between them;
     /// - if the subscription drops (a WebSocket close ends the stream), the
     ///   task backs off, **re-subscribes**, and refreshes to close the gap of
     ///   changes missed while disconnected;
-    /// - a re-read that fails is logged, published as `RefreshFailed`, and
+    /// - any other re-read that fails is logged, published as `RefreshFailed`, and
     ///   retried with backoff until one succeeds.
     ///
     /// Holds only a `Weak` to the Dio and returns as soon as the last `Dio`
@@ -112,11 +133,33 @@ impl Follower {
     }
 
     /// Apply the current subscription until it ends. `false` once the Dio
-    /// is gone.
+    /// is gone. A re-read still owed for a row that can't be read is retried
+    /// when it is due; with none owed there is no timer.
     async fn drain(&mut self, backoff: &mut Duration, base: Duration) -> bool {
+        let mut retry_at = None;
         loop {
-            let Some(next) = until_dio_drops(&mut self.cancel, self.stream.next()).await else {
+            let stream = &mut self.stream;
+            let next = async {
+                match retry_at {
+                    // The timer goes first, so a busy stream can't starve it.
+                    Some(at) => tokio::select! {
+                        biased;
+                        _ = tokio::time::sleep_until(at) => None,
+                        next = stream.next() => Some(next),
+                    },
+                    None => Some(stream.next().await),
+                }
+            };
+            let Some(next) = until_dio_drops(&mut self.cancel, next).await else {
                 return false;
+            };
+            let Some(next) = next else {
+                let Some(inner) = self.dio.upgrade() else {
+                    return false;
+                };
+                let worked = catch_up(Dio { inner }).await;
+                retry_at = (!worked).then(|| retry_after(backoff));
+                continue;
             };
             let Some(item) = next else { return true };
             let first = match item {
@@ -126,9 +169,23 @@ impl Follower {
                     return true;
                 }
             };
-            let (applied, tail) =
-                batch::apply_ready(&self.dio, first, &mut self.stream, &self.admit).await;
+            let Pass {
+                applied,
+                tail,
+                reread,
+            } = batch::apply_ready(&self.dio, first, &mut self.stream, &self.admit).await;
+            if let Some(worked) = reread {
+                // The followers missed what this Dio did while it owed one.
+                if worked
+                    && retry_at.is_some()
+                    && let Some(inner) = self.dio.upgrade()
+                {
+                    inner.publish(crate::lens::hub::TableChange::Invalidated);
+                }
+                retry_at = (!worked).then(|| retry_after(backoff));
+            }
             match applied {
+                Ok(()) if retry_at.is_some() => {}
                 Ok(()) => *backoff = base,
                 // A change failed to apply, so the cache may be out of step
                 // for its rows. Re-read the whole set so the view can't drift
@@ -143,6 +200,7 @@ impl Follower {
                     if tail.is_none() && !self.reread(backoff).await {
                         return false;
                     }
+                    retry_at = None;
                 }
             }
             match tail {
@@ -162,13 +220,10 @@ impl Follower {
     /// the gap. `false` once the Dio is gone.
     async fn resubscribe(&mut self, backoff: &mut Duration) -> bool {
         loop {
-            if until_dio_drops(&mut self.cancel, tokio::time::sleep(*backoff))
-                .await
-                .is_none()
-            {
+            let retry = tokio::time::sleep_until(retry_after(backoff));
+            if until_dio_drops(&mut self.cancel, retry).await.is_none() {
                 return false;
             }
-            *backoff = (*backoff * 2).min(Duration::from_secs(30));
             // Subscribe without holding the Dio, so it can still drop while
             // the backend is slow to answer.
             let Some(master) = self.dio.upgrade().map(|inner| inner.master.clone()) else {
@@ -202,47 +257,13 @@ impl Follower {
             let Some(inner) = self.dio.upgrade() else {
                 return false;
             };
-            let table = inner.master.name().to_string();
-            let published = inner.published.load(std::sync::atomic::Ordering::Relaxed);
-            let reread = Dio {
-                inner: inner.clone(),
+            if catch_up(Dio { inner }).await {
+                return true;
             }
-            .refresh()
-            .await;
-            match reread {
-                Ok(()) => {
-                    tracing::info!(table = %table, "watch: re-read the set");
-                    // The Dios following this one's changes through the hub
-                    // missed the gap too. A re-read publishes its diff only
-                    // when it reconciled over a whole copy; any other (an
-                    // augmentation pass, a paged or lazy cache, a refresher
-                    // writing the cache itself) tells them nothing, so they
-                    // re-read their own sets.
-                    if inner.published.load(std::sync::atomic::Ordering::Relaxed) == published {
-                        inner.publish(crate::lens::hub::TableChange::Invalidated);
-                    }
-                    return true;
-                }
-                Err(e) => {
-                    tracing::error!(
-                        table = %table,
-                        error = %e,
-                        retry_in = ?*backoff,
-                        "watch: re-reading the set failed; the cache may be out of step until a retry succeeds",
-                    );
-                    let _ = inner.event_bus.send(super::DioEvent::RefreshFailed {
-                        error: e.to_string(),
-                    });
-                }
-            }
-            drop(inner);
-            if until_dio_drops(&mut self.cancel, tokio::time::sleep(*backoff))
-                .await
-                .is_none()
-            {
+            let retry = tokio::time::sleep_until(retry_after(backoff));
+            if until_dio_drops(&mut self.cancel, retry).await.is_none() {
                 return false;
             }
-            *backoff = (*backoff * 2).min(Duration::from_secs(30));
         }
     }
 
@@ -253,6 +274,35 @@ impl Follower {
             .map(|inner| inner.master.name().to_string())
             .unwrap_or_default()
     }
+}
+
+/// Re-read the set after a gap, and tell the Dios following this one's
+/// changes through the hub, who missed it too. Returns whether it worked.
+async fn catch_up(dio: Dio) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let published = dio.inner.published.load(Relaxed);
+    if !dio.try_reread().await {
+        return false;
+    }
+    let inner = &dio.inner;
+    tracing::info!(table = %inner.master.name(), "watch: re-read the set");
+    // A re-read publishes its diff only when it reconciled over a whole copy;
+    // any other (an augmentation pass, a paged or lazy cache, a refresher
+    // writing the cache itself) tells them nothing, so they re-read their own
+    // sets.
+    if inner.published.load(Relaxed) == published {
+        inner.publish(crate::lens::hub::TableChange::Invalidated);
+    }
+    true
+}
+
+/// When to try again after a failure, `backoff` from now, which doubles for
+/// the next one, up to 30 s.
+fn retry_after(backoff: &mut Duration) -> tokio::time::Instant {
+    let at = tokio::time::Instant::now() + *backoff;
+    *backoff = (*backoff * 2).min(Duration::from_secs(30));
+    at
 }
 
 /// Run `fut` unless the Dio drops first. `None` means it dropped and `fut`

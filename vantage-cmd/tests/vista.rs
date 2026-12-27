@@ -1,6 +1,7 @@
 //! The cmd `TableShell` over local shell-script fixtures: narrowing,
 //! windows and traversal.
 
+use chrono::TimeDelta;
 use ciborium::Value as CborValue;
 use vantage_cmd::{Cmd, CmdSpec};
 use vantage_core::ErrorKind;
@@ -8,6 +9,7 @@ use vantage_dataset::prelude::ReadableValueSet;
 use vantage_table::column::core::Column;
 use vantage_table::column::flags::ColumnFlag;
 use vantage_table::table::Table;
+use vantage_types::temporal::duration;
 use vantage_types::{EmptyEntity, Record};
 use vantage_vista::{Capability, FilterOp, Vista};
 
@@ -59,6 +61,30 @@ async fn detail_get_stamps_a_single_id_less_row() {
 
     let several = two_pass(r#"[#{ "detail": "x" }, #{ "detail": "y" }]"#);
     assert!(several.get_value("a").await.unwrap().is_none());
+}
+
+/// A DETAIL script reads a length from the list row as ISO 8601.
+#[tokio::test]
+async fn detail_get_hands_the_script_a_duration_as_iso() {
+    let spec = CmdSpec::new(r#"[#{ "id": "a", "len": "2h45m" }]"#)
+        .with_detail(r#"[#{ "len": row.len, "seen": row.len }]"#);
+    let cmd = Cmd::new(fixture("echo_json.sh")).with_table("tasks", spec);
+    let table = Table::<Cmd, EmptyEntity>::new("tasks", cmd.clone())
+        .with_id_column("id")
+        .with_column_of::<TimeDelta>("len");
+    let row = table
+        .list_values()
+        .await
+        .unwrap()
+        .shift_remove("a")
+        .unwrap();
+    let length = duration(&TimeDelta::minutes(165));
+    assert_eq!(row.get("len"), Some(&length));
+
+    let detail = cmd.get_table_value_with_row(&table, "a", &row).await;
+    let detail = detail.unwrap().unwrap();
+    assert_eq!(detail.get("seen"), Some(&CborValue::from("PT2H45M")));
+    assert_eq!(detail.get("len"), Some(&length));
 }
 
 #[tokio::test]

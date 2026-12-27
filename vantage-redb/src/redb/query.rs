@@ -22,7 +22,9 @@ use vantage_table::table::Table;
 use vantage_types::{Entity, Record};
 
 use crate::condition::RedbCondition;
+use crate::redb::durations::Durations;
 use crate::redb::helpers::{indexed_columns, paginate};
+use crate::redb::scope::resolved_conditions;
 use crate::redb::{Redb, index_table_def, index_table_name, main_table_def};
 use crate::types::{AnyRedbType, decode_record, value_to_index_key};
 
@@ -37,9 +39,10 @@ where
     let id_col = table.id_field_name();
     let indexed = indexed_columns(table);
 
+    let durations = Durations::of(table);
+
     // Resolve any deferred conditions up front (they may need DB roundtrips).
-    let conditions: Vec<RedbCondition> =
-        futures_util::future::try_join_all(table.conditions().map(|c| c.clone().resolve())).await?;
+    let conditions = resolved_conditions(table).await?;
 
     let mut out: IndexMap<String, Record<AnyRedbType>> = IndexMap::new();
 
@@ -64,7 +67,8 @@ where
         for entry in iter {
             let (k, v) =
                 entry.map_err(|e| error!("Failed to read redb row", details = e.to_string()))?;
-            out.insert(k.value().to_string(), decode_record(v.value())?);
+            let record = durations.read(decode_record(v.value())?)?;
+            out.insert(k.value().to_string(), record);
         }
         return Ok(paginate(table, out));
     }
@@ -94,7 +98,7 @@ where
             Some(b) => b,
             None => continue, // dangling index entry — ignore
         };
-        let record = decode_record(row_bytes.value())?;
+        let record = durations.read(decode_record(row_bytes.value())?)?;
         if rest
             .iter()
             .all(|c| condition_matches(c, &record, &id_col, &id))

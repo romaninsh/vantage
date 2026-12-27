@@ -6,6 +6,7 @@ use ciborium::Value as CborValue;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Column, Row, TypeInfo};
 use vantage_types::Record;
+use vantage_types::temporal::{TAG_DURATION, as_duration, format_duration};
 
 use super::types::{AnySqliteType, SqliteTypeVariants};
 use crate::types::text_param;
@@ -20,6 +21,9 @@ pub(crate) fn bind_sqlite_value<'q>(
     value: &'q AnySqliteType,
 ) -> vantage_core::Result<SqliteQuery<'q>> {
     let cbor = value.value();
+    if let CborValue::Tag(TAG_DURATION, _) = cbor {
+        return Err(no_duration_type(cbor));
+    }
     let Some(variant) = value.type_variant() else {
         return bind_by_cbor(query, cbor);
     };
@@ -66,6 +70,16 @@ pub(crate) fn bind_sqlite_value<'q>(
             _ => return Err(refused()),
         },
     })
+}
+
+/// Text would sort `10h` before `2h`, and a number needs a unit only the app
+/// knows, so nothing is chosen for it.
+fn no_duration_type(value: &CborValue) -> vantage_core::VantageError {
+    let length = as_duration(value).map_or_else(|| describe_cbor(value), |d| format_duration(&d));
+    vantage_core::error!(format!(
+        "SQLite has no duration type, so `{length}` can't be a parameter; pass its `.seconds`"
+    ))
+    .mark_invalid_value()
 }
 
 /// Bind a CBOR value without type variant — infers from the value itself.

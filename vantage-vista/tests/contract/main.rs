@@ -11,6 +11,7 @@ use vantage_vista::{
 
 mod direct;
 mod dotted;
+mod duration;
 mod temporal;
 mod window;
 

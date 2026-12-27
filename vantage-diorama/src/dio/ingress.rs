@@ -11,6 +11,7 @@ use vantage_types::Record;
 
 use super::pending::SettleMark;
 use super::{Dio, DioEvent, DioInner, applying};
+use crate::duration::canonical_row;
 use crate::lens::CacheStatus;
 use crate::lens::hub::{HUB_CAPACITY, TableChange};
 use crate::ops::ChangeEvent;
@@ -34,8 +35,15 @@ impl Dio {
     /// each judging it against its own query: a row that leaves a derived
     /// Dio's set is removed there. A notify-only change makes each of them
     /// re-read the row, and `Invalidated` makes each re-read its set.
-    pub async fn apply_change(&self, evt: ChangeEvent) -> Result<()> {
+    ///
+    /// A duration given as text is cached as the duration. A row holding one
+    /// that can't be read is refused, naming the column and the row, and
+    /// nothing is applied.
+    pub async fn apply_change(&self, mut evt: ChangeEvent) -> Result<()> {
         let inner = &self.inner;
+        if let Some((id, row)) = evt.row_mut() {
+            *row = canonical_row(id, std::mem::take(row), &inner.metadata)?;
+        }
         let fact = match &evt {
             ChangeEvent::Inserted { id, new: Some(row) }
             | ChangeEvent::Updated { id, new: Some(row) } => {

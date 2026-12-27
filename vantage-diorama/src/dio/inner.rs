@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use tokio::sync::{Mutex, broadcast, mpsc};
 use tokio::task::JoinHandle;
-use vantage_vista::{Capability, Vista, VistaMetadata, VistaQuery};
+use vantage_vista::{Capability, Column, Vista, VistaMetadata, VistaQuery};
 
 use super::{
     AbortOnDrop, DetailStates, DioEvent, WriteCapabilities, augment_scheduler, pending,
@@ -67,6 +67,8 @@ pub(crate) struct DioInner {
     /// The union of every augmentation's merged columns: client-side columns
     /// the master has never heard of.
     pub(crate) augmented_columns: HashSet<String>,
+    /// What [`detail_column`](Self::detail_column) has found, by name.
+    pub(crate) detail_columns: std::sync::Mutex<HashMap<String, Option<Column>>>,
     /// The rows every live table view reads, keyed by
     /// [`shared_rows::shared_key`]: views of one query share one
     /// set of rows (one reactor, one fetch per window). `Weak`, so the rows

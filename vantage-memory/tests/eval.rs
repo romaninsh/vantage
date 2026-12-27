@@ -9,6 +9,7 @@ use vantage_memory::{
     MemoryCondition, MemoryDB, MemoryStore, MemoryTable, MemoryTableHandle, Query,
 };
 use vantage_types::Record;
+use vantage_types::temporal::{TAG_DATE, TAG_DURATION, TAG_INSTANT, TAG_SURREAL_INSTANT};
 use vantage_vista::{FilterOp, SortDirection};
 
 type Cells = Vec<(&'static str, CborValue)>;
@@ -471,6 +472,158 @@ fn comparison_helpers_follow_the_documented_rules() {
     assert!(like("a%c", "ABBBC"));
     assert!(like("a_c", "abc"));
     assert!(!like("a_c", "abbc"));
+}
+
+/// `Tag(1002)` over a map of these entries, canonical or not.
+fn length(entries: &[(i64, i64)]) -> CborValue {
+    let entries = entries.iter().map(|(k, v)| (int(*k), int(*v))).collect();
+    CborValue::Tag(TAG_DURATION, Box::new(CborValue::Map(entries)))
+}
+
+#[test]
+fn durations_compare_by_length_and_never_with_text() {
+    let (two_hours, ten_hours) = (length(&[(1, 7_200)]), length(&[(1, 36_000)]));
+    assert_eq!(cmp_values(&two_hours, &ten_hours), Some(Ordering::Less));
+    assert_eq!(cmp_values(&ten_hours, &text("2h")), None);
+    assert!(!values_eq(&ten_hours, &text("10h")));
+
+    let t = table(vec![
+        ("ten", vec![("len", ten_hours)]),
+        ("half", vec![("len", length(&[(1, 0), (-9, 500_000_000)]))]),
+        ("text", vec![("len", text("10h"))]),
+        ("unreadable", vec![("len", length(&[]))]),
+    ]);
+    let millis = length(&[(-3, 500), (1, 0)]);
+    assert_eq!(found(&t, cmp("len", FilterOp::Gt, two_hours)), ["ten"]);
+    assert_eq!(
+        found(&t, cmp("len", FilterOp::Eq, millis.clone())),
+        ["half"]
+    );
+    assert_eq!(
+        found(&t, cmp("len", FilterOp::InSet, array(vec![millis]))),
+        ["half"]
+    );
+    for op in [FilterOp::Gt, FilterOp::Gte, FilterOp::Lt, FilterOp::Lte] {
+        assert!(found(&t, cmp("len", op, length(&[]))).is_empty());
+    }
+}
+
+#[test]
+fn a_column_mixing_durations_with_other_values_has_one_order() {
+    let tagged = |tag, s| CborValue::Tag(tag, Box::new(text(s)));
+    let sorted = [
+        (0, CborValue::Null),
+        (1, int(3)),
+        (2, float(7_200.5)),
+        (3, tagged(TAG_DATE, "2026-01-01")),
+        (4, tagged(TAG_INSTANT, "2026-01-01T00:00:00.000000Z")),
+        (5, tagged(TAG_DATE, "2026-01-02")),
+        (6, text("10h")),
+        (7, text("2h")),
+        (8, length(&[(1, -300)])),
+        (9, length(&[(1, 7_200)])),
+        (10, length(&[(1, 36_000)])),
+        // Unreadable: its debug text falls between those of ten hours and two hours.
+        (11, length(&[(1, 5_000), (-9, -1)])),
+        (12, length(&[])),
+        // Values with no order of their own tie, and keep their insertion order.
+        (13, array(vec![int(1)])),
+        (13, CborValue::Map(vec![(text("k"), int(1))])),
+        (13, tagged(37, "0b6f")),
+    ];
+    let asc = Query::new().order_by("n", SortDirection::Ascending);
+    for (i, (a_place, a)) in sorted.iter().enumerate() {
+        for (j, (b_place, b)) in sorted.iter().enumerate() {
+            let expected = if a_place <= b_place {
+                ["r0", "r1"]
+            } else {
+                ["r1", "r0"]
+            };
+            let pair = numbers(vec![a.clone(), b.clone()]);
+            assert_eq!(ids(&pair, &asc), expected, "{a:?} vs {b:?}");
+            // A filter compares a date with text as text; the sort keeps them apart.
+            if a.is_text() == b.is_text()
+                && let Some(order) = cmp_values(a, b)
+            {
+                assert_eq!(order, a_place.cmp(b_place), "{a:?} vs {b:?}");
+            }
+            assert_eq!(values_eq(a, b), i == j, "{a:?} vs {b:?}");
+        }
+    }
+}
+
+#[test]
+fn a_sort_over_mixed_kinds_has_one_order_whatever_it_starts_from() {
+    let tagged = |tag, s: String| CborValue::Tag(tag, Box::new(CborValue::Text(s)));
+    let mut cells = vec![
+        CborValue::Null,
+        text("zebra"),
+        CborValue::Bool(true),
+        float(2.5),
+        float(f64::NAN),
+        // Both integers round to this float, and differ from each other.
+        float(9_007_199_254_740_992.0),
+        int(9_007_199_254_740_992),
+        int(9_007_199_254_740_993),
+        tagged(TAG_DATE, "soon".into()),
+        length(&[(1, 5_000), (-9, -1)]),
+        array(vec![int(1)]),
+    ];
+    for day in 1..=12 {
+        let date = format!("2026-01-{day:02}");
+        let midnight = 1_767_225_600 + (day - 1) * 86_400;
+        cells.extend([
+            CborValue::Text(date.clone()),
+            // As text this sorts before the next one, as an instant after it.
+            CborValue::Text(format!("{date} 05:00:00")),
+            CborValue::Text(format!("{date}T00:00:00Z")),
+            tagged(TAG_DATE, date.clone()),
+            tagged(TAG_INSTANT, format!("{date}T00:00:00.000000Z")),
+            tagged(TAG_INSTANT, format!("{date}T03:00:00.000000Z")),
+            CborValue::Tag(
+                TAG_SURREAL_INSTANT,
+                Box::new(array(vec![int(midnight), int(5)])),
+            ),
+            length(&[(1, day * 3_600)]),
+            int(day),
+        ]);
+    }
+    let len = cells.len();
+    assert!(len > 100);
+    for direction in [SortDirection::Ascending, SortDirection::Descending] {
+        let query = Query::new()
+            .order_by("v", direction)
+            .order_by("n", SortDirection::Ascending);
+        // Each step shares no factor with the 119 rows, so it visits every one.
+        let mut orders = [1, 2, 5, 11, 29, 47, 118].map(|step| {
+            let t = MemoryStore::new().table("t");
+            for n in (0..len).map(|n| n * step % len) {
+                let row = record(&[("v", cells[n].clone()), ("n", int(n as i64))]);
+                t.upsert(&format!("r{n}"), row);
+            }
+            ids(&t, &query)
+        });
+        let expected = std::mem::take(&mut orders[0]);
+        for order in &orders[1..] {
+            assert_eq!(order, &expected, "{direction:?}");
+        }
+    }
+}
+
+#[test]
+fn search_and_like_read_a_duration_as_people_see_it() {
+    let t = table(vec![("lap", vec![("len", length(&[(1, 9_900)]))])]);
+    let searched = |needle: &str| !ids(&t, &Query::new().search(needle)).is_empty();
+    let liked = |pattern: &str| !found(&t, cmp("len", FilterOp::Like, text(pattern))).is_empty();
+    for needle in ["2h45m", "2h 45m", "2H", "45m"] {
+        assert!(searched(needle), "{needle:?}");
+        assert!(liked(&format!("%{needle}%")), "{needle:?}");
+    }
+    for needle in ["9900", "3h", " "] {
+        assert!(!searched(needle), "{needle:?}");
+        assert!(!liked(&format!("%{needle}%")), "{needle:?}");
+    }
+    assert!(liked("2h 45m"));
 }
 
 #[test]

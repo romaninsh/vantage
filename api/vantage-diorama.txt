@@ -166,6 +166,7 @@ impl<R> core::panic::unwind_safe::UnwindSafe for vantage_diorama::aggregate::Gro
 pub struct vantage_diorama::aggregate::GroupReduction
 impl vantage_diorama::aggregate::GroupReducer for vantage_diorama::aggregate::GroupReduction
 pub fn vantage_diorama::aggregate::GroupReduction::columns(&self) -> alloc::vec::Vec<vantage_vista::column::Column>
+pub fn vantage_diorama::aggregate::GroupReduction::columns_in(&self, &vantage_vista::metadata::VistaMetadata) -> alloc::vec::Vec<vantage_vista::column::Column>
 pub fn vantage_diorama::aggregate::GroupReduction::reads(&self) -> vantage_diorama::aggregate::Reads
 pub fn vantage_diorama::aggregate::GroupReduction::reduce(&self, &ciborium::value::Value, &[&vantage_types::record::Record<ciborium::value::Value>], &vantage_vista::metadata::VistaMetadata) -> vantage_types::record::Record<ciborium::value::Value>
 impl core::marker::Freeze for vantage_diorama::aggregate::GroupReduction
@@ -208,6 +209,7 @@ impl<F> vantage_diorama::aggregate::Reduce<F> where F: core::ops::function::Fn(&
 pub fn vantage_diorama::aggregate::Reduce<F>::new(alloc::vec::Vec<vantage_vista::column::Column>, F) -> Self
 impl<F> vantage_diorama::aggregate::GroupReducer for vantage_diorama::aggregate::Reduce<F> where F: core::ops::function::Fn(&ciborium::value::Value, &[&vantage_types::record::Record<ciborium::value::Value>], &vantage_vista::metadata::VistaMetadata) -> vantage_types::record::Record<ciborium::value::Value> + core::marker::Send + core::marker::Sync + 'static
 pub fn vantage_diorama::aggregate::Reduce<F>::columns(&self) -> alloc::vec::Vec<vantage_vista::column::Column>
+pub fn vantage_diorama::aggregate::Reduce<F>::columns_in(&self, &vantage_vista::metadata::VistaMetadata) -> alloc::vec::Vec<vantage_vista::column::Column>
 pub fn vantage_diorama::aggregate::Reduce<F>::reads(&self) -> vantage_diorama::aggregate::Reads
 pub fn vantage_diorama::aggregate::Reduce<F>::reduce(&self, &ciborium::value::Value, &[&vantage_types::record::Record<ciborium::value::Value>], &vantage_vista::metadata::VistaMetadata) -> vantage_types::record::Record<ciborium::value::Value>
 impl<F> core::marker::Freeze for vantage_diorama::aggregate::Reduce<F> where F: core::marker::Freeze
@@ -294,14 +296,17 @@ pub fn vantage_diorama::aggregate::GroupBy<R>::compute(&self, &vantage_diorama::
 pub fn vantage_diorama::aggregate::GroupBy<R>::reads(&self) -> vantage_diorama::aggregate::Reads
 pub trait vantage_diorama::aggregate::GroupReducer: core::marker::Send + core::marker::Sync + 'static
 pub fn vantage_diorama::aggregate::GroupReducer::columns(&self) -> alloc::vec::Vec<vantage_vista::column::Column>
+pub fn vantage_diorama::aggregate::GroupReducer::columns_in(&self, &vantage_vista::metadata::VistaMetadata) -> alloc::vec::Vec<vantage_vista::column::Column>
 pub fn vantage_diorama::aggregate::GroupReducer::reads(&self) -> vantage_diorama::aggregate::Reads
 pub fn vantage_diorama::aggregate::GroupReducer::reduce(&self, &ciborium::value::Value, &[&vantage_types::record::Record<ciborium::value::Value>], &vantage_vista::metadata::VistaMetadata) -> vantage_types::record::Record<ciborium::value::Value>
 impl vantage_diorama::aggregate::GroupReducer for vantage_diorama::aggregate::GroupReduction
 pub fn vantage_diorama::aggregate::GroupReduction::columns(&self) -> alloc::vec::Vec<vantage_vista::column::Column>
+pub fn vantage_diorama::aggregate::GroupReduction::columns_in(&self, &vantage_vista::metadata::VistaMetadata) -> alloc::vec::Vec<vantage_vista::column::Column>
 pub fn vantage_diorama::aggregate::GroupReduction::reads(&self) -> vantage_diorama::aggregate::Reads
 pub fn vantage_diorama::aggregate::GroupReduction::reduce(&self, &ciborium::value::Value, &[&vantage_types::record::Record<ciborium::value::Value>], &vantage_vista::metadata::VistaMetadata) -> vantage_types::record::Record<ciborium::value::Value>
 impl<F> vantage_diorama::aggregate::GroupReducer for vantage_diorama::aggregate::Reduce<F> where F: core::ops::function::Fn(&ciborium::value::Value, &[&vantage_types::record::Record<ciborium::value::Value>], &vantage_vista::metadata::VistaMetadata) -> vantage_types::record::Record<ciborium::value::Value> + core::marker::Send + core::marker::Sync + 'static
 pub fn vantage_diorama::aggregate::Reduce<F>::columns(&self) -> alloc::vec::Vec<vantage_vista::column::Column>
+pub fn vantage_diorama::aggregate::Reduce<F>::columns_in(&self, &vantage_vista::metadata::VistaMetadata) -> alloc::vec::Vec<vantage_vista::column::Column>
 pub fn vantage_diorama::aggregate::Reduce<F>::reads(&self) -> vantage_diorama::aggregate::Reads
 pub fn vantage_diorama::aggregate::Reduce<F>::reduce(&self, &ciborium::value::Value, &[&vantage_types::record::Record<ciborium::value::Value>], &vantage_vista::metadata::VistaMetadata) -> vantage_types::record::Record<ciborium::value::Value>
 pub type vantage_diorama::aggregate::AggregationBuilder = alloc::rcs::arc::Arc<(dyn core::ops::function::Fn(&str, &vantage_diorama::aggregate::AggregationSpec) -> vantage_core::util::error::Result<vantage_diorama::aggregate::ScalarAggregation> + core::marker::Send + core::marker::Sync)>

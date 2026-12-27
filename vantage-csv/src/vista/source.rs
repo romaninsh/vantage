@@ -10,7 +10,7 @@
 use async_trait::async_trait;
 use ciborium::Value as CborValue;
 use indexmap::IndexMap;
-use vantage_core::Result;
+use vantage_core::{Result, VantageError};
 use vantage_dataset::traits::ReadableValueSet;
 use vantage_table::table::Table;
 use vantage_table::traits::column_like::ColumnLike;
@@ -55,10 +55,9 @@ impl CsvTableShell {
             .iter()
             .filter_map(|(name, col)| Some((name.as_str(), Temporal::of_type(col.get_type())?)))
             .collect();
-        Ok(raw
-            .into_iter()
-            .map(|(id, record)| (id, csv_record_to_cbor(record, &temporal)))
-            .collect())
+        raw.into_iter()
+            .map(|(id, record)| Ok((id, csv_record_to_cbor(record, &temporal)?)))
+            .collect()
     }
 }
 
@@ -66,16 +65,16 @@ impl CsvTableShell {
 fn csv_record_to_cbor(
     record: Record<AnyCsvType>,
     temporal: &IndexMap<&str, Temporal>,
-) -> Record<CborValue> {
+) -> Result<Record<CborValue>> {
     record
         .into_iter()
         .map(|(k, v)| {
             let value = match temporal.get(k.as_str()) {
                 Some(_) if v.type_variant().is_none() => CborValue::Null,
-                Some(kind) => kind.carrier(v.into_value()),
+                Some(kind) => kind.carrier(&k, v.into_value())?,
                 None => v.into(),
             };
-            (k, value)
+            Ok((k, value))
         })
         .collect()
 }
@@ -145,7 +144,10 @@ impl TableShell for CsvTableShell {
         }
         // A temporal cell reads as canonical text, so the value is compared in that form.
         let value: AnyCsvType = match Temporal::of_type(column.get_type()) {
-            Some(kind) => AnyCsvType::new(kind.value_text(field, &condition.value)?),
+            Some(kind) => AnyCsvType::new(
+                kind.value_text(field, &condition.value)
+                    .map_err(VantageError::mark_invalid_value)?,
+            ),
             None => condition.value.clone().into(),
         };
         self.table.add_condition(column.eq(value));

@@ -9,6 +9,7 @@
 
 use ciborium::Value as CborValue;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use vantage_types::temporal::{TAG_DURATION, as_duration, format_duration};
 use vantage_types::{RichText, Style, TerminalRender};
 
 use super::arn::Arn;
@@ -118,7 +119,7 @@ impl AnyAwsType {
                 }
             }
             CborValue::Float(f) => AnyAwsType::Float(f),
-            CborValue::Tag(_, inner) => Self::from_cbor_untyped(*inner),
+            CborValue::Tag(tag, inner) if tag != TAG_DURATION => Self::from_cbor_untyped(*inner),
             other => AnyAwsType::Other(other),
         }
     }
@@ -191,7 +192,10 @@ impl TerminalRender for AnyAwsType {
             AnyAwsType::Float(f) => RichText::plain(f.to_string()),
             AnyAwsType::Text(s) => RichText::plain(s.clone()),
             AnyAwsType::Null => RichText::styled("—", Style::Muted),
-            AnyAwsType::Other(v) => v.render(),
+            AnyAwsType::Other(v) => match as_duration(v) {
+                Some(d) => RichText::plain(format_duration(&d)),
+                None => v.render(),
+            },
         }
     }
 }
@@ -232,6 +236,14 @@ mod tests {
         matches!(t, AnyAwsType::Text(_))
             .then_some(())
             .expect("expected Text variant");
+    }
+
+    #[test]
+    fn a_duration_survives_and_shows_as_text() {
+        let value = vantage_types::temporal::duration(&chrono::TimeDelta::minutes(165));
+        let t = AnyAwsType::from_cbor_typed(value.clone(), "chrono::time_delta::TimeDelta");
+        assert_eq!(t.render().to_plain(), "2h45m");
+        assert_eq!(t.to_cbor(), value);
     }
 
     #[test]

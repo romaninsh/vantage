@@ -32,6 +32,12 @@ fn int(i: i64) -> CborValue {
     CborValue::Integer(i.into())
 }
 
+/// A SurrealDB record link, as the driver reads it.
+fn link(table: &str, key: impl Into<CborValue>) -> CborValue {
+    let parts = CborValue::Array(vec![text(table), key.into()]);
+    CborValue::Tag(8, Box::new(parts))
+}
+
 fn rec(pairs: &[(&str, CborValue)]) -> Record<CborValue> {
     let mut r = Record::new();
     for (k, v) in pairs {

@@ -214,6 +214,9 @@ search and order to the store, which evaluates them.
 - **Comparison.** Integers and floats compare numerically across the two types (`1` and `1.0` are
   equal); text compares by code point; booleans compare `false < true`. Values of different kinds
   never match `Gt`/`Gte`/`Lt`/`Lte`.
+- **Durations.** A column declared `duration` takes text (`2h45m`, `PT2H45M`, `02:45:00`) or a CBOR
+  duration, refuses a bare number, and compares, sorts and totals by length. A sum too long for a
+  duration is an error.
 - **Null.** A null cell matches `Eq null`, `Is null`, `IsNot <non-null value>`, and `NotInSet`
   against a set holding no null. It fails every other op, `Ne` included: `Ne` is SQL's `!=`.
 - **`Like`.** `%` (any run) and `_` (one character), case-insensitive, over the text form of the

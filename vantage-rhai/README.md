@@ -231,6 +231,11 @@ system clock. A test hands `Dates::register_with` a `Clock::manual(start)` and m
 `advance` or `advance_months`; clones share one time and `fork()` copies it to move alone. The
 clock lives on the engine, not in a global, so a test can run beside a live app in one process.
 
+`Dates` also makes durations: `hours(2) + minutes(30)`, `duration("2h30m")`,
+`now() - date(row.starts_at)`. Every host knows the `Duration` type itself, because a duration
+column reads as one. A sort comparator has to return a number, so sort by `(b - a).seconds`: Rhai
+ignores a comparator that returns a `Duration`.
+
 ## Discovery: learning what a script reads
 
 `discover` evaluates once with every resolver read recorded, then freezes the

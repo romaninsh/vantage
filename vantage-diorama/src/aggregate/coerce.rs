@@ -16,11 +16,14 @@ use ciborium::value::Integer;
 use vantage_vista::{Column, ColumnFamily};
 
 use crate::aggregate::cmp;
+use crate::duration::{canonical, unreadable};
 
 /// `value` converted to the family `column` declares: text parsed as an
 /// integer (or, failing that, a float), a float or a bool; a scalar rendered
 /// as text. An untyped column, a decimal or unknown family, or an operand that
-/// doesn't convert, stays as given.
+/// doesn't convert, stays as given. On a duration column every operand is a
+/// duration, and one that doesn't read is an [`unreadable`] one: as given it
+/// would match nothing without saying why.
 pub(crate) fn coerce_operand(value: &CborValue, column: Option<&Column>) -> CborValue {
     let Some((column, family)) = column.and_then(|c| Some((c, c.family()?))) else {
         return value.clone();
@@ -31,6 +34,9 @@ pub(crate) fn coerce_operand(value: &CborValue, column: Option<&Column>) -> Cbor
         }
         (ColumnFamily::Float, CborValue::Text(text)) => parse_float(text),
         (ColumnFamily::Bool, CborValue::Text(text)) => parse_bool(text),
+        (ColumnFamily::Duration, _) => {
+            return duration_operand(&column.name, value);
+        }
         (ColumnFamily::Text, CborValue::Text(_)) => return value.clone(),
         (ColumnFamily::Text, scalar) => cmp::scalar_text(scalar).map(CborValue::Text),
         _ => return value.clone(),
@@ -44,6 +50,11 @@ pub(crate) fn coerce_operand(value: &CborValue, column: Option<&Column>) -> Cbor
         );
         value.clone()
     })
+}
+
+/// `value` as the duration it gives for `column`, or an [`unreadable`] one.
+pub(crate) fn duration_operand(column: &str, value: &CborValue) -> CborValue {
+    canonical(column, value).unwrap_or_else(|e| unreadable(&e))
 }
 
 fn parse_integer(text: &str) -> Option<CborValue> {

@@ -2,14 +2,17 @@
 
 use std::time::Duration;
 
+use chrono::TimeDelta;
 use ciborium::Value as CborValue;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tempfile::{TempDir, tempdir};
 use tokio::time::sleep;
-use vantage_dataset::traits::{InsertableValueSet, ReadableValueSet};
+use vantage_dataset::traits::{InsertableValueSet, ReadableValueSet, WritableValueSet};
 use vantage_log_writer::LogWriter;
 use vantage_table::table::Table;
 use vantage_types::Record;
+use vantage_types::temporal::duration;
 use vantage_vista::{Capability, FilterOp, Transaction, Vista, VistaFactory, contract};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -103,6 +106,52 @@ columns:
     assert_eq!(rows[0]["starts"], "09:30:00");
     assert_eq!(rows[0]["at"], "2026-12-10T09:30:00Z");
     assert_eq!(rows[0]["size"], "1536");
+}
+
+/// The duration contract reads back what it writes, which a sink can't, so
+/// this checks what reaches the file.
+#[tokio::test]
+async fn a_duration_is_written_as_iso_and_a_number_refused() {
+    let dir = tempdir().unwrap();
+    let writer = LogWriter::new(dir.path());
+    let yaml = r#"
+name: runs
+columns:
+  id: { type: string, flags: [id] }
+  took: { type: duration }
+"#;
+    let vista = writer.vista_factory().from_yaml(yaml).unwrap();
+    let took = |v: CborValue| Record::from_iter([("took".to_string(), v)]);
+    let pair = CborValue::Array(vec![9900.into(), 500_000_000.into()]);
+    for value in [
+        duration(&TimeDelta::minutes(165)),
+        "2h 45m".into(),
+        "-00:05:00".into(),
+        CborValue::Tag(14, Box::new(pair)),
+        "".into(),
+        CborValue::Null,
+    ] {
+        vista.insert_return_id_value(&took(value)).await.unwrap();
+    }
+    for (value, shown) in [(CborValue::from(90), "90"), ("soon".into(), "soon")] {
+        let row = took(value);
+        for err in [
+            vista.insert_return_id_value(&row).await.unwrap_err(),
+            vista.insert_value("r", &row).await.unwrap_err(),
+        ] {
+            assert!(err.is_invalid_value(), "{err}");
+            let err = err.to_string();
+            assert!(err.contains("`took`") && err.contains(shown), "{err}");
+        }
+    }
+    sleep(Duration::from_millis(100)).await;
+
+    let rows = read_lines(&dir.path().join("runs.jsonl")).await;
+    let written: Vec<_> = rows.iter().map(|row| row["took"].clone()).collect();
+    assert_eq!(
+        json!(written),
+        json!(["PT2H45M", "PT2H45M", "-PT5M", "PT2H45M0.5S", null, null])
+    );
 }
 
 #[tokio::test]

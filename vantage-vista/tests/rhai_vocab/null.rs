@@ -64,6 +64,8 @@ fn unit_value_is_refused_with_column_name() {
         r#"table("t").where("t", ())"#,
         r#"table("t").where("t", "is", ())"#,
         r#"let session = #{}; table("t").where("t", session.uid)"#,
+        r#"let session = #{}; table("t").where("t", "in", [session.uid])"#,
+        r#"table("t").where("t", "not_in", [true, ()])"#,
     ] {
         let err = run(&host, script).unwrap_err();
         assert!(
@@ -87,6 +89,7 @@ fn ordering_null_is_refused() {
         r#"table("t").where("t", null())"#,
         r#"table("t").where("t", "ne", null())"#,
         r#"table("t").where("t", "!", null())"#,
+        r#"table("t").where("t", "in", [true, null()])"#,
     ] {
         let err = run(&host, script).unwrap_err();
         assert!(

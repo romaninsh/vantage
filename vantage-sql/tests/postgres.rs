@@ -12,6 +12,10 @@ mod expression_ids_contract;
 mod relation_aggregates_contract;
 
 #[macro_use]
+#[path = "common/durations.rs"]
+mod durations_contract;
+
+#[macro_use]
 #[path = "common/relation_rules_or.rs"]
 mod relation_rules_or_contract;
 

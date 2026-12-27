@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.3.0 — 2026-12-26
+- A `duration` column gets generated values: whole minutes, under a day. The column's type decides before its name does.
+- A duration column's value list and weights take text such as `90m`.
+- In a simulation script, `sleep` and `wall_in` take a `Duration`, such as `sleep(minutes(5))`, as well as what they took before.
+
 ## 4.2.0 — 2026-11-23
 - `json` columns get a short list of small ids; a picked `json` value is parsed.
 

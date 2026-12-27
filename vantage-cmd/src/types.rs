@@ -9,7 +9,9 @@
 
 use ciborium::Value as CborValue;
 use serde_json::Value as JsonValue;
+use vantage_types::temporal::TAG_DURATION;
 use vantage_types::{PlainDialect, RichText, Style, TerminalRender, cbor_json};
+use vantage_vista::operand_text;
 
 /// CBOR → JSON via the shared walker. Total — tagged values render their
 /// payload instead of collapsing the whole value to `null` (the failure
@@ -83,6 +85,7 @@ impl AnyCmdType {
                 }
             }
             CborValue::Float(f) => AnyCmdType::Float(f),
+            CborValue::Tag(TAG_DURATION, _) => AnyCmdType::Text(operand_text(&value)),
             CborValue::Tag(_, inner) => Self::from_cbor_untyped(*inner),
             other => AnyCmdType::Other(other),
         }
@@ -129,6 +132,15 @@ impl TerminalRender for AnyCmdType {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_duration_shows_as_text() {
+        let length = vantage_types::temporal::duration(&chrono::TimeDelta::minutes(165));
+        assert_eq!(
+            AnyCmdType::from_cbor_untyped(length),
+            AnyCmdType::Text("2h45m".into())
+        );
+    }
 
     #[test]
     fn tagged_value_survives_json_conversion() {

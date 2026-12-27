@@ -1,11 +1,13 @@
 //! The request a read would send, rendered without sending it.
 
 use ciborium::Value as CborValue;
+use vantage_core::Result;
 use vantage_expressions::Expression;
 use vantage_vista::Preview;
 
 use super::request::join_query;
 use super::{Order, RestApi};
+use crate::rest::with_carrier_operand;
 
 impl RestApi {
     /// Render the request a read would issue, without issuing it.
@@ -21,12 +23,21 @@ impl RestApi {
     pub(crate) fn preview_request<'a>(
         &self,
         table_name: &str,
+        durations: &[String],
         window: Option<(i64, i64)>,
         order: Order<'_>,
         conditions: impl IntoIterator<Item = &'a Expression<CborValue>>,
     ) -> Preview {
-        let conds: Vec<&Expression<CborValue>> = conditions.into_iter().collect();
         let preview = Preview::new();
+        let conds: Result<Vec<_>> = conditions
+            .into_iter()
+            .map(|c| with_carrier_operand(c, durations))
+            .collect();
+        let conds = match conds {
+            Ok(conds) => conds,
+            Err(e) => return preview.with_note(format!("the request can't be built: {e}")),
+        };
+        let conds: Vec<&Expression<CborValue>> = conds.iter().collect();
 
         // Conditions the query-param lowering cannot peel into an eq pair —
         // deferred foreign keys, and anything else not shaped `field = value`.

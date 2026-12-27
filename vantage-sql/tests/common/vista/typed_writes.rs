@@ -424,21 +424,6 @@ columns:
                 assert_eq!(written.to_string(), compared.to_string());
                 Ok(())
             }
-
-            /// SQL has no duration type: the column is refused at load, not
-            /// quietly stored as text.
-            #[tokio::test]
-            async fn typed_yaml_refuses_duration() -> TestResult {
-                let (db, name) = typed_events("duration").await;
-                let block = $block;
-                let yaml = format!(
-                    "name: {name}\ncolumns:\n  id: {{ type: string, flags: [id] }}\n  \
-                     wait: {{ type: duration }}\n{block}:\n  table: {name}\n"
-                );
-                let err = db.vista_factory().from_yaml(&yaml).expect_err("refused");
-                assert!(err.to_string().contains("not supported"), "{err}");
-                Ok(())
-            }
         }
     };
 }
