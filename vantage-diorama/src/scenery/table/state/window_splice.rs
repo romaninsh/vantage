@@ -74,6 +74,11 @@ impl SharedRows {
         let Some(admitted) = self.read_admitted(&dio_inner, &query, id).await? else {
             return Ok(true);
         };
+        // An insert announced without its row leaves the cache without it:
+        // only a re-read can tell where it goes.
+        if admitted.is_none() && self.reader(&dio_inner).get_value(id).await?.is_none() {
+            return Ok(false);
+        }
         let total = *self.total.read().unwrap();
         let kept_until = self.kept_until();
         let placement = {
