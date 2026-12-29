@@ -51,8 +51,10 @@ impl VistaChange {
     /// reads again.
     ///
     /// Nothing runs between polls, so a feed that acknowledges what it reads
-    /// acknowledges only what the consumer took, and dropping the stream
-    /// drops `state` and whatever connection it holds.
+    /// acknowledges only the batches the consumer started taking, and
+    /// dropping the stream drops `state` and whatever connection it holds.
+    /// The rest of a batch is lost with the stream: a feed that acknowledges
+    /// each change returns one per batch.
     pub fn unfold<S, F, Fut>(state: S, mut next: F) -> VistaChangeStream
     where
         S: Send + 'static,
