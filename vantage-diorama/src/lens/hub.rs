@@ -19,7 +19,7 @@ use ciborium::Value as CborValue;
 use tokio::sync::broadcast;
 use vantage_types::Record;
 
-use super::Lens;
+use super::{CacheBackend, Lens};
 use crate::dio::{Dio, WeakDio};
 
 /// Facts a hub holds before a slow follower lags. A lagging follower
@@ -55,9 +55,9 @@ pub(crate) struct HubFact {
     /// The publisher's cache table. A receiver over the same table already
     /// holds the bytes, and only needs the event.
     pub(crate) store: String,
-    /// The publisher's Lens. A Lens that shares the hub keeps its own cache,
-    /// so a table of the same name there doesn't hold the bytes.
-    pub(crate) lens: Weak<Lens>,
+    /// The publisher's cache store. A Lens that shares the hub may keep
+    /// another, where a table of the same name doesn't hold the bytes.
+    pub(crate) backend: Weak<dyn CacheBackend>,
     /// The publisher's row shape. To a receiver of another shape the fact
     /// only names a row to re-read: the row holds the publisher's columns,
     /// and a delete may only mean it left the publisher's definition.

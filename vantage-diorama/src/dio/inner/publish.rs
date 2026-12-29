@@ -48,7 +48,7 @@ impl DioInner {
             hub.send(HubFact {
                 origin: self.serial,
                 store: self.cache_table_name.clone(),
-                lens: Arc::downgrade(&self.lens),
+                backend: Arc::downgrade(&self.lens.cache),
                 shape: self.row_shape.clone(),
                 change,
             });
