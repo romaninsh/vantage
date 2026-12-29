@@ -2,7 +2,7 @@
 
 ## 3.8.0 — 2026-12-29
 
-- `VistaChange::unfold(state, next)` makes a `VistaChangeStream` from a step that reads the next batch of changes, for a driver whose feed arrives in batches. The stream ends when the step returns `None`.
+- `VistaChange::unfold(state, next)` makes a `VistaChangeStream` for a driver whose feed arrives in batches: `next` returns a batch of changes and the state for the following call. An empty batch reads again, and `None` ends the stream. Nothing is read between polls.
 
 ## 3.7.0 — 2026-12-26
 

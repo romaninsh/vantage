@@ -1,7 +1,7 @@
 # Changelog
 
 ## 0.2.1 — 2026-12-29
-- No API or behaviour change: the topic feed is built with `VistaChange::unfold`.
+- Fix: `watch()` acknowledges a message only when the stream's consumer takes it. It used to read and acknowledge ahead, so messages still buffered when the stream was dropped were acknowledged but never delivered.
 
 ## 0.2.0 — 2026-12-26
 - A column can be a `duration`. Consumed text in any accepted form (`2h45m`, `PT2H45M`, `02:45:00`) arrives as a duration, and conditions compare by length. A number, or text that can't be read, is an error naming the column.

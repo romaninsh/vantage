@@ -2,9 +2,9 @@
 
 ## 2.6.0 — 2026-12-29
 
-- A row a live source pushes into a view that loads windows takes its place among the loaded rows, by the view's order, without the windows being read again, when its place is certain: next to loaded rows, with an unbroken run of loaded rows after it. A view read at the top of a log tail no longer sends one query per line. A row that lands above a scrolled-away window still reads the windows again.
+- A row a live source pushes into an ordered view that loads windows takes its place among the loaded rows without the windows being read again, when that place can be told from memory. A view read at the top of a log tail no longer sends one query per line. A row whose place can't be told, such as one above a scrolled-away window or past a gap, still reads the windows again.
 - Rows that pushes move more than a page past every open view's viewport leave memory, and are read again when a view scrolls to them. A tail read at the top no longer grows memory one line at a time.
-- `LensBuilder::share_hubs(&other)` builds a lens that hears each table from `other`'s live feed instead of opening its own, so several lenses (one per signed-in user, say) share one feed per table.
+- `LensBuilder::share_hubs(&other)` builds a lens whose Dios exchange changes with `other`'s Dios over the same table. A narrowed live Dio on it, built while `other`'s live Dio over the whole table is up, follows that feed instead of subscribing itself, so per-user views can share one feed. Each lens keeps its rows in its own cache, and each Dio judges what it hears by its own conditions.
 - `Dio::lens()` gives the lens a Dio was built on.
 
 ## 2.5.1 — 2026-12-27
