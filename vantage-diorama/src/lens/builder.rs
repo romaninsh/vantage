@@ -2,11 +2,13 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
 use tokio::runtime::Handle;
 use vantage_core::{Result, error};
 
 use super::callbacks::{LensCallbacks, WriteFn, boxed_writer};
+use super::hub::HubRegistry;
 use super::registry::DioRegistry;
 use super::{Cache, Lens, Loader, LoaderCx, Refresher, Tuning};
 use crate::ops::{ChangeFlash, FlashOutcome};
@@ -21,6 +23,7 @@ pub struct LensBuilder {
     tuning: Tuning,
     runtime: Option<Handle>,
     debug: crate::debug::DebugTap,
+    hubs: Option<(Arc<HubRegistry>, Arc<AtomicU64>)>,
 }
 
 impl LensBuilder {
@@ -33,6 +36,7 @@ impl LensBuilder {
             tuning: Tuning::default(),
             runtime: None,
             debug: crate::debug::DebugTap::off(),
+            hubs: None,
         }
     }
 
@@ -95,6 +99,16 @@ impl LensBuilder {
         self
     }
 
+    /// Join `other`'s table hubs: a Dio built on this Lens hears what the
+    /// Dios over its table on `other` settle, and they hear it, while its
+    /// rows stay in this Lens's cache. For a host's short-lived narrowed
+    /// copies of a table, kept out of the shared cache: they follow the
+    /// table without a change stream of their own.
+    pub fn share_hubs(mut self, other: &Lens) -> Self {
+        self.hubs = Some((other.hubs.clone(), other.serials.clone()));
+        self
+    }
+
     /// Carry another Lens's debug stream, for a Lens that serves Dios on its
     /// behalf.
     pub(crate) fn tap(mut self, tap: crate::debug::DebugTap) -> Self {
@@ -125,6 +139,7 @@ impl LensBuilder {
         }
         self.tuning.validate()?;
         let cache = cache.open()?;
+        let (hubs, serials) = self.hubs.unwrap_or_default();
 
         Ok(Arc::new(Lens {
             cache,
@@ -137,8 +152,8 @@ impl LensBuilder {
             runtime,
             debug: self.debug,
             dios: DioRegistry::default(),
-            hubs: Default::default(),
-            serials: Default::default(),
+            hubs,
+            serials,
         }))
     }
 }

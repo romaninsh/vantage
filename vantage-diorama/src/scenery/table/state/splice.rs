@@ -10,6 +10,7 @@ use ciborium::Value as CborValue;
 use vantage_types::Record;
 use vantage_vista::{VistaMetadata, VistaQuery};
 
+use crate::dio::DioInner;
 use crate::lens::CacheStatus;
 use crate::scenery::enriched_record::EnrichedRecord;
 
@@ -42,16 +43,10 @@ impl SharedRows {
         let Some(dio_inner) = self.dio_weak.upgrade() else {
             return Ok(true);
         };
-        let began = self.serving();
-        let fetched = self.reader(&dio_inner).get_value_with_status(id).await?;
-        let unconfirmed = matches!(fetched, Some((_, CacheStatus::Unconfirmed)));
         let query = dio_inner.comparable(&self.view_query());
-        let admitted = fetched
-            .map(|(rec, _)| rec)
-            .filter(|rec| admitted_by_view(&dio_inner, &query, rec));
-        if !self.still_serving(&began) {
+        let Some(admitted) = self.read_admitted(&dio_inner, &query, id).await? else {
             return Ok(true);
-        }
+        };
         {
             let mut rows = self.rows.write().unwrap();
             let mut id_to_idx = self.id_to_idx.write().unwrap();
@@ -64,7 +59,7 @@ impl SharedRows {
                 &query,
                 &dio_inner.metadata,
                 id,
-                admitted.as_ref(),
+                admitted.as_ref().map(|row| &row.record),
             ) else {
                 return Ok(false);
             };
@@ -72,11 +67,7 @@ impl SharedRows {
             if let Some(old) = old {
                 rows.remove_shift(old);
             }
-            if let (Some(at), Some(rec)) = (placed, admitted) {
-                let row = match unconfirmed {
-                    true => EnrichedRecord::unconfirmed(rec),
-                    false => EnrichedRecord::fresh(rec),
-                };
+            if let (Some(at), Some(row)) = (placed, admitted) {
                 rows.insert_shift(at, Arc::new(row));
             }
             reindex(&mut id_to_idx, old, placed);
@@ -87,6 +78,27 @@ impl SharedRows {
         }
         self.bump_generation();
         Ok(true)
+    }
+
+    /// Row `id` read again for a splice, as the view's `query` admits it,
+    /// marked as the cache holds it. `None` when the view moved to other rows
+    /// while it read, which leaves the splice nothing to do.
+    pub(super) async fn read_admitted(
+        &self,
+        dio_inner: &DioInner,
+        query: &VistaQuery,
+        id: &str,
+    ) -> vantage_core::Result<Option<Option<EnrichedRecord>>> {
+        let began = self.serving();
+        let fetched = self.reader(dio_inner).get_value_with_status(id).await?;
+        if !self.still_serving(&began) {
+            return Ok(None);
+        }
+        let admitted = fetched.filter(|(rec, _)| admitted_by_view(dio_inner, query, rec));
+        Ok(Some(admitted.map(|(rec, status)| match status {
+            CacheStatus::Unconfirmed => EnrichedRecord::unconfirmed(rec),
+            _ => EnrichedRecord::fresh(rec),
+        })))
     }
 
     /// Change `id_to_idx` and forget [`idx_to_id`](Self::idx_to_id) under the

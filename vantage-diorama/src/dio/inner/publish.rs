@@ -6,6 +6,7 @@
 //! nothing.
 
 use std::future::Future;
+use std::sync::Arc;
 
 use ciborium::Value as CborValue;
 use vantage_types::Record;
@@ -47,6 +48,7 @@ impl DioInner {
             hub.send(HubFact {
                 origin: self.serial,
                 store: self.cache_table_name.clone(),
+                backend: Arc::downgrade(&self.lens.cache),
                 shape: self.row_shape.clone(),
                 change,
             });

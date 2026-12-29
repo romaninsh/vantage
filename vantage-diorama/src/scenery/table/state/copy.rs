@@ -97,6 +97,8 @@ impl SharedRows {
             viewport_tx,
             viewport_queue_depth: AtomicUsize::new(0),
             load_in_flight: Mutex::new(None),
+            held_pushes: Mutex::new(Vec::new()),
+            pushes_released: Arc::new(Notify::new()),
             load_dirty: AtomicBool::new(false),
             load_push_count: AtomicUsize::new(0),
             load_total_reported: AtomicBool::new(false),
@@ -150,7 +152,12 @@ impl SharedRows {
         viewport_rx: mpsc::UnboundedReceiver<ViewportRequest>,
     ) {
         let bus = dio.event_bus.subscribe();
-        let reactor = reload_loop(Arc::downgrade(self), self.reload_notify.clone(), bus);
+        let reactor = reload_loop(
+            Arc::downgrade(self),
+            self.reload_notify.clone(),
+            self.pushes_released.clone(),
+            bus,
+        );
         self.tasks.hold(dio.lens.runtime.spawn(reactor));
         let debounce = dio.lens.tuning().viewport_debounce;
         if self.two_pass {

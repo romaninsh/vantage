@@ -44,6 +44,33 @@ impl VistaChange {
             VistaChange::Invalidated => None,
         }
     }
+
+    /// A [`VistaChangeStream`] read from `state` a batch at a time: `next`
+    /// takes the state and hands back the changes it read with the state
+    /// for the next call, or `None` when the feed has ended. An empty batch
+    /// reads again.
+    ///
+    /// Nothing runs between polls, so a feed that acknowledges what it reads
+    /// acknowledges only the batches the consumer started taking, and
+    /// dropping the stream drops `state` and whatever connection it holds.
+    /// The rest of a batch is lost with the stream: a feed that acknowledges
+    /// each change returns one per batch.
+    pub fn unfold<S, F, Fut>(state: S, mut next: F) -> VistaChangeStream
+    where
+        S: Send + 'static,
+        F: FnMut(S) -> Fut + Send + 'static,
+        Fut: Future<Output = Option<(Vec<Result<VistaChange>>, S)>> + Send,
+    {
+        Box::pin(async_stream::stream! {
+            let mut state = state;
+            while let Some((batch, after)) = next(state).await {
+                for change in batch {
+                    yield change;
+                }
+                state = after;
+            }
+        })
+    }
 }
 
 /// A stream of [`VistaChange`]s from a live subscription. `'static` and `Send`

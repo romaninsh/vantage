@@ -426,6 +426,7 @@ pub fn vantage_diorama::Dio::table_scenery(&self) -> vantage_diorama::TableScene
 impl vantage_diorama::Dio
 pub fn vantage_diorama::Dio::debug_tap(&self) -> vantage_diorama::debug::DebugTap
 pub fn vantage_diorama::Dio::id_column(&self) -> &str
+pub fn vantage_diorama::Dio::lens(&self) -> &alloc::rcs::arc::Arc<vantage_diorama::Lens>
 pub fn vantage_diorama::Dio::master(&self) -> &vantage_vista::vista::Vista
 pub fn vantage_diorama::Dio::residual(&self) -> &vantage_vista::query::VistaQuery
 pub fn vantage_diorama::Dio::subscribe_events(&self) -> tokio::sync::broadcast::Receiver<vantage_diorama::DioEvent>
@@ -1120,6 +1121,7 @@ pub fn vantage_diorama::Dio::table_scenery(&self) -> vantage_diorama::TableScene
 impl vantage_diorama::Dio
 pub fn vantage_diorama::Dio::debug_tap(&self) -> vantage_diorama::debug::DebugTap
 pub fn vantage_diorama::Dio::id_column(&self) -> &str
+pub fn vantage_diorama::Dio::lens(&self) -> &alloc::rcs::arc::Arc<vantage_diorama::Lens>
 pub fn vantage_diorama::Dio::master(&self) -> &vantage_vista::vista::Vista
 pub fn vantage_diorama::Dio::residual(&self) -> &vantage_vista::query::VistaQuery
 pub fn vantage_diorama::Dio::subscribe_events(&self) -> tokio::sync::broadcast::Receiver<vantage_diorama::DioEvent>
@@ -1339,6 +1341,7 @@ pub fn vantage_diorama::LensBuilder::debug_datasource(self, impl core::convert::
 pub fn vantage_diorama::LensBuilder::loader(self, vantage_diorama::Loader) -> Self
 pub fn vantage_diorama::LensBuilder::refresher(self, vantage_diorama::Refresher) -> Self
 pub fn vantage_diorama::LensBuilder::runtime(self, tokio::runtime::handle::Handle) -> Self
+pub fn vantage_diorama::LensBuilder::share_hubs(self, &vantage_diorama::Lens) -> Self
 pub fn vantage_diorama::LensBuilder::tuning(self, vantage_diorama::Tuning) -> Self
 pub fn vantage_diorama::LensBuilder::writer<F, Fut>(self, F) -> Self where F: core::ops::function::Fn(vantage_diorama::LoaderCx, vantage_diorama::ChangeFlash) -> Fut + core::marker::Send + core::marker::Sync + 'static, Fut: core::future::future::Future<Output = vantage_core::util::error::Result<vantage_diorama::FlashOutcome>> + core::marker::Send + 'static
 impl core::marker::Freeze for vantage_diorama::LensBuilder

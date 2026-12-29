@@ -22,6 +22,7 @@ mod reseed;
 mod rows;
 mod splice;
 mod totals;
+mod window_splice;
 
 pub(crate) use copy::Init;
 pub(crate) use guards::{InFlightMarker, TaskGuard};
@@ -93,6 +94,13 @@ pub(crate) struct SharedRows {
     /// True while a chunk load is currently dispatched — prevents
     /// `request_load_more` from queueing the same range twice in a row.
     pub(crate) load_in_flight: Mutex<Option<Range<usize>>>,
+    /// Rows pushed into the set while a window load was in flight, placed
+    /// once it lands: its rows are slots in the source as it read them, so
+    /// moving slots under it would put them a place off. See
+    /// [`place_pushed`](Self::place_pushed).
+    pub(crate) held_pushes: Mutex<Vec<String>>,
+    /// Pinged when a load ends with pushed rows held.
+    pub(crate) pushes_released: Arc<Notify>,
 
     /// Set by [`write_chunk_row`](crate::lens::chunk_sink::SceneryChunkTarget::write_chunk_row) whenever a chunk load
     /// actually changes a row's visible content (new slot, status change, or a

@@ -33,6 +33,8 @@ use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 use vantage_vista::{Capability, Vista, VistaQuery};
 
+use crate::Lens;
+
 pub(crate) use abort_on_drop::AbortOnDrop;
 pub(crate) use augmented::AugmentedClause;
 pub use builder::DioBuilder;
@@ -144,6 +146,13 @@ impl WriteCapabilities {
 }
 
 impl Dio {
+    /// The Lens this Dio was built on: a Lens that
+    /// [shares its hubs](crate::LensBuilder::share_hubs) hears this Dio's
+    /// table.
+    pub fn lens(&self) -> &Arc<Lens> {
+        &self.inner.lens
+    }
+
     /// The master Vista, narrowed by every clause it accepted.
     pub fn master(&self) -> &Vista {
         &self.inner.master
