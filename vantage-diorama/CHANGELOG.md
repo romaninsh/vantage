@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.0 — 2026-12-29
+
+- A row a live source pushes into a view that loads windows takes its place among the loaded rows, by the view's order, without the windows being read again, when its place is certain: next to loaded rows, with an unbroken run of loaded rows after it. A view read at the top of a log tail no longer sends one query per line. A row that lands above a scrolled-away window still reads the windows again.
+- Rows that pushes move more than a page past every open view's viewport leave memory, and are read again when a view scrolls to them. A tail read at the top no longer grows memory one line at a time.
+- `LensBuilder::share_hubs(&other)` builds a lens that hears each table from `other`'s live feed instead of opening its own, so several lenses (one per signed-in user, say) share one feed per table.
+- `Dio::lens()` gives the lens a Dio was built on.
+
 ## 2.5.1 — 2026-12-27
 
 - Fix: rows that fail to load no longer look as if they were still loading. A view whose viewport misses rows because their window, list page or whole copy failed reads `LoadState::Failed` and `ViewState::Failed`. It keeps the rows it holds and still scrolls. `subscribe_view_stats` signals the failure; `subscribe` doesn't, since no row moved. Declaring the viewport again, or a refresh, asks for the rows once more. Before, the view read as loaded with those rows missing.

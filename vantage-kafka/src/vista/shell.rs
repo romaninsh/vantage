@@ -2,6 +2,8 @@
 //! has nothing to list, since a topic is read message by message. Its
 //! conditions are kept and evaluated in memory on each consumed message.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use ciborium::Value as CborValue;
 use indexmap::IndexMap;
@@ -137,63 +139,49 @@ impl TableShell for KafkaShell {
     /// is handed out. A workflow consumes through its own group instead
     /// ([`Topic::subscribe`]).
     async fn watch(&self) -> Result<VistaChangeStream> {
-        let mut subscription = self
+        let subscription = self
             .topic
             .subscribe(WATCH_CONSUMER, SubscribeOptions::default())
             .await?;
         let (conditions, metadata) = (self.conditions.clone(), self.metadata.clone());
-        let durations = durations::columns(&metadata);
-        let (tx, rx) = tokio::sync::mpsc::channel(16);
-        tokio::spawn(async move {
-            // A dropped stream ends the tail before another message is
-            // acked; dropping the subscription releases what it holds.
-            loop {
-                let delivery = tokio::select! {
-                    _ = tx.closed() => break,
-                    delivery = subscription.next() => delivery,
-                };
-                let Some(delivery) = delivery else { break };
-                let change = match delivery {
-                    Err(e) => Err(e),
-                    Ok(delivery) => {
-                        delivery.ack.ack();
-                        let Ok(row) = delivery.row else { continue };
-                        match durations::row(&durations, row) {
-                            Ok(row) if conditions.iter().all(|c| c.matches(&row, &metadata)) => {
-                                Ok(VistaChange::Inserted {
-                                    id: delivery.id,
-                                    value: row,
-                                })
+        let durations = Arc::new(durations::columns(&metadata));
+        let (conditions, metadata) = (Arc::new(conditions), Arc::new(metadata));
+        // A message is acked as the consumer takes it, so a dropped stream
+        // acks nothing more; dropping the subscription releases what it holds.
+        Ok(VistaChange::unfold(
+            subscription,
+            move |mut subscription| {
+                let (conditions, metadata) = (conditions.clone(), metadata.clone());
+                let durations = durations.clone();
+                async move {
+                    let change = match subscription.next().await? {
+                        Err(e) => Some(Err(e)),
+                        Ok(delivery) => {
+                            delivery.ack.ack();
+                            let row = delivery.row.ok();
+                            match row.map(|row| durations::row(&durations, row)) {
+                                Some(Ok(row))
+                                    if conditions.iter().all(|c| c.matches(&row, &metadata)) =>
+                                {
+                                    Some(Ok(VistaChange::Inserted {
+                                        id: delivery.id,
+                                        value: row,
+                                    }))
+                                }
+                                Some(Err(e)) => Some(Err(e)),
+                                _ => None,
                             }
-                            Ok(_) => continue,
-                            Err(e) => Err(e),
                         }
-                    }
-                };
-                if tx.send(change).await.is_err() {
-                    break;
+                    };
+                    Some((change.into_iter().collect(), subscription))
                 }
-            }
-        });
-        Ok(Box::pin(ReceiverStream(rx)))
+            },
+        ))
     }
 
     /// A topic takes no part in a transaction: inside one it produces as it
     /// does outside.
     fn rebind(&self, _tx: &Transaction) -> Result<Box<dyn TableShell>> {
         Ok(direct(Box::new(self.clone())))
-    }
-}
-
-struct ReceiverStream<T>(tokio::sync::mpsc::Receiver<T>);
-
-impl<T> futures_core::Stream for ReceiverStream<T> {
-    type Item = T;
-
-    fn poll_next(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<T>> {
-        self.0.poll_recv(cx)
     }
 }

@@ -49,9 +49,11 @@ pub struct Lens {
     pub(crate) dios: registry::DioRegistry,
     /// One hub per table, over which its Dios tell each other what settled.
     /// See [`hub`].
-    pub(crate) hubs: hub::HubRegistry,
-    /// The source of [`Lens::next_serial`].
-    pub(crate) serials: std::sync::atomic::AtomicU64,
+    /// Shared with the Lenses built with [`LensBuilder::share_hubs`].
+    pub(crate) hubs: Arc<hub::HubRegistry>,
+    /// The source of [`Lens::next_serial`], shared along with the hubs so
+    /// that no two Dios in one hub have one serial.
+    pub(crate) serials: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Lens {

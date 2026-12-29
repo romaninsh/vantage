@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tokio::sync::{Semaphore, broadcast};
 use vantage_core::Result;
 use vantage_dataset::prelude::ReadableValueSet;
-use vantage_diorama::{ChangeEvent, ChangeFlash, DioEvent};
+use vantage_diorama::{Cache, ChangeEvent, ChangeFlash, DioEvent, Lens};
 use vantage_vista::mocks::MockShell;
 use vantage_vista::{FilterOp, Vista};
 
@@ -85,6 +85,44 @@ async fn case8_separate_lenses_share_nothing() -> Result<()> {
         cached_cell(&other.b, "x", "client_id").await.as_deref(),
         Some("7")
     );
+    Ok(())
+}
+
+/// A Lens built to share another's hubs hears its table, and is heard,
+/// while keeping its rows in a cache of its own: a host's narrowed copy of a
+/// table follows it without a change stream of its own.
+#[tokio::test]
+async fn a_lens_that_shares_hubs_hears_the_table_from_its_own_cache() -> Result<()> {
+    let shell = invoice_master();
+    let shared = memory_lens(copy_master());
+    let a = shared
+        .dio(Vista::new("invoice", shell.clone()))
+        .hub("invoice")
+        .build()
+        .await?;
+    let own = Lens::builder()
+        .cache(Cache::memory())
+        .loader(copy_master())
+        .share_hubs(&shared)
+        .build()?;
+    let b = own
+        .dio(Vista::new("invoice", shell).with_condition("client_id", FilterOp::Eq, "7")?)
+        .hub("invoice")
+        .build()
+        .await?;
+    until("B holds x", async || holds(&b, "x").await).await;
+
+    a.flash(patch("x", &[("amount", "11")])).await?;
+    until("B repaints x", async || {
+        cached_cell(&b, "x", "amount").await.as_deref() == Some("11")
+    })
+    .await;
+    // B's narrowing still judges what it hears.
+    a.flash(patch("x", &[("client_id", "8")])).await?;
+    until("x leaves B", async || !holds(&b, "x").await).await;
+    // And A hears B.
+    b.flash(sentinel_insert()).await?;
+    until("A holds y", async || holds(&a, "y").await).await;
     Ok(())
 }
 

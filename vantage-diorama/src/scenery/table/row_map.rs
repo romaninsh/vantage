@@ -59,9 +59,13 @@ impl RowMap {
 
     /// Put `row` at `idx`, moving every row at `idx` or past it up by one.
     pub(crate) fn insert_shift(&mut self, idx: usize, row: Row) {
+        self.shift_up(idx);
+        self.insert(idx, row);
+    }
+
+    /// Move every row at `idx` or past it up by one, leaving `idx` empty.
+    pub(crate) fn shift_up(&mut self, idx: usize) {
         let moved = self.rows.split_off(&idx);
-        tally(&mut self.summary, &row.status, 1);
-        self.rows.insert(idx, row);
         self.rows
             .extend(moved.into_iter().map(|(at, row)| (at + 1, row)));
     }

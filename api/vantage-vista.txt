@@ -1031,6 +1031,7 @@ pub vantage_vista::VistaChange::Updated::id: alloc::string::String
 pub vantage_vista::VistaChange::Updated::value: vantage_types::record::Record<ciborium::value::Value>
 impl vantage_vista::VistaChange
 pub fn vantage_vista::VistaChange::id(&self) -> core::option::Option<&str>
+pub fn vantage_vista::VistaChange::unfold<S, F, Fut>(S, F) -> vantage_vista::VistaChangeStream where S: core::marker::Send + 'static, F: core::ops::function::FnMut(S) -> Fut + core::marker::Send + 'static, Fut: core::future::future::Future<Output = core::option::Option<(alloc::vec::Vec<vantage_core::util::error::Result<vantage_vista::VistaChange>>, S)>> + core::marker::Send
 impl core::clone::Clone for vantage_vista::VistaChange
 pub fn vantage_vista::VistaChange::clone(&self) -> Self
 impl core::fmt::Debug for vantage_vista::VistaChange

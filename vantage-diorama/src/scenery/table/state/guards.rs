@@ -57,5 +57,8 @@ impl Drop for InFlightMarker {
     fn drop(&mut self) {
         *self.0.load_in_flight.lock().unwrap() = None;
         self.0.publish_view_stats();
+        if !self.0.held_pushes.lock().unwrap().is_empty() {
+            self.0.pushes_released.notify_one();
+        }
     }
 }

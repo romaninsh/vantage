@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.1 — 2026-12-29
+- No API or behaviour change: the topic feed is built with `VistaChange::unfold`.
+
 ## 0.2.0 — 2026-12-26
 - A column can be a `duration`. Consumed text in any accepted form (`2h45m`, `PT2H45M`, `02:45:00`) arrives as a duration, and conditions compare by length. A number, or text that can't be read, is an error naming the column.
 - A duration used as a message key or header is sent as plain ISO text, `PT2H45M`.

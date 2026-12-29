@@ -22,10 +22,19 @@ use super::state::SharedRows;
 pub(crate) async fn reload_loop(
     rows: Weak<SharedRows>,
     reload: Arc<Notify>,
+    pushes_released: Arc<Notify>,
     mut bus: broadcast::Receiver<DioEvent>,
 ) {
     loop {
         tokio::select! {
+            // A window load landed while pushed rows waited for it.
+            _ = pushes_released.notified() => {
+                let Some(state) = live(&rows) else {
+                    return;
+                };
+                let placed = state.place_held_pushes().await;
+                refresh_unless_placed(&state, "held", placed).await;
+            }
             // A re-pointed view pings `reload_notify` on its fresh copy. Two-
             // pass rows must re-point their ordered index and restart
             // hydration (single-pass `reseed_from_cache` re-sorts in memory
@@ -69,9 +78,13 @@ pub(crate) async fn reload_loop(
                     // One row joined or left: a two-pass scenery splices its
                     // index in place rather than re-listing it, and an
                     // ordered set held whole splices its rows.
+                    // Rows that load windows place it among the windows.
                     Ok(DioEvent::RecordInserted { id }) => {
                         if state.two_pass {
                             super::two_pass::splice_inserted(&state, &id).await;
+                        } else if state.splices_into_windows() {
+                            let placed = state.splice_pushed(&id).await;
+                            refresh_unless_placed(&state, &id, placed).await;
                         } else {
                             splice_or_refresh(&state, &id).await;
                         }
@@ -209,11 +222,23 @@ async fn refresh(state: &Arc<SharedRows>, changed: bool) {
 /// [`refresh`] the rest, and any rows the splice can't place.
 async fn splice_or_refresh(state: &Arc<SharedRows>, id: &str) {
     if state.splices_in_place() {
-        match state.splice_one(id).await {
-            Ok(true) => return,
-            Ok(false) => {}
-            Err(e) => tracing::warn!(error = %e, id, "TableScenery splice failed; reseeding"),
-        }
+        let placed = state.splice_one(id).await;
+        refresh_unless_placed(state, id, placed).await;
+    } else {
+        refresh(state, true).await;
+    }
+}
+
+/// [`refresh`] after a splice of row `id` that couldn't place it.
+async fn refresh_unless_placed(
+    state: &Arc<SharedRows>,
+    id: &str,
+    placed: vantage_core::Result<bool>,
+) {
+    match placed {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(e) => tracing::warn!(error = %e, id, "TableScenery splice failed; re-reading"),
     }
     refresh(state, true).await;
 }

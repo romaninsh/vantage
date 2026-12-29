@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.8.0 — 2026-12-29
+
+- `VistaChange::unfold(state, next)` makes a `VistaChangeStream` from a step that reads the next batch of changes, for a driver whose feed arrives in batches. The stream ends when the step returns `None`.
+
 ## 3.7.0 — 2026-12-26
 
 - `ColumnFamily::Duration` is the family of `duration`, `interval` and `TimeDelta` columns.
