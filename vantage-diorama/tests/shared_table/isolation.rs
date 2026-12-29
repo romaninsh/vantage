@@ -105,8 +105,20 @@ async fn a_lens_that_shares_hubs_hears_the_table_from_its_own_cache() -> Result<
         .loader(copy_master())
         .share_hubs(&shared)
         .build()?;
+    let shell_c = shell.clone();
     let b = own
         .dio(Vista::new("invoice", shell).with_condition("client_id", FilterOp::Eq, "7")?)
+        .hub("invoice")
+        .build()
+        .await?;
+    // C narrows as B does, on a Lens and cache of its own.
+    let other = Lens::builder()
+        .cache(Cache::memory())
+        .loader(copy_master())
+        .share_hubs(&shared)
+        .build()?;
+    let c = other
+        .dio(Vista::new("invoice", shell_c).with_condition("client_id", FilterOp::Eq, "7")?)
         .hub("invoice")
         .build()
         .await?;
@@ -123,6 +135,8 @@ async fn a_lens_that_shares_hubs_hears_the_table_from_its_own_cache() -> Result<
     // And A hears B.
     b.flash(sentinel_insert()).await?;
     until("A holds y", async || holds(&a, "y").await).await;
+    // C's cache table has B's name but not B's bytes.
+    until("C holds y", async || holds(&c, "y").await).await;
     Ok(())
 }
 

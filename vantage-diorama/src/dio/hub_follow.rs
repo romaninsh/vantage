@@ -139,11 +139,13 @@ impl Batch {
         for fact in self.facts {
             let HubFact {
                 store,
+                lens,
                 shape,
                 change,
                 ..
             } = fact;
-            if store == inner.cache_table_name {
+            if store == inner.cache_table_name && Weak::ptr_eq(&lens, &Arc::downgrade(&inner.lens))
+            {
                 // The publisher shares this Dio's cache table and query: the
                 // bytes are already here, only the event is missing. A Dio
                 // that judges every fact through its master still does, and

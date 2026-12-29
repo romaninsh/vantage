@@ -55,6 +55,9 @@ pub(crate) struct HubFact {
     /// The publisher's cache table. A receiver over the same table already
     /// holds the bytes, and only needs the event.
     pub(crate) store: String,
+    /// The publisher's Lens. A Lens that shares the hub keeps its own cache,
+    /// so a table of the same name there doesn't hold the bytes.
+    pub(crate) lens: Weak<Lens>,
     /// The publisher's row shape. To a receiver of another shape the fact
     /// only names a row to re-read: the row holds the publisher's columns,
     /// and a delete may only mean it left the publisher's definition.
