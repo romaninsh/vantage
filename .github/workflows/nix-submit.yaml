@@ -1,0 +1,189 @@
+# A branch build on our builders (vantage-nix), for the line sources' own CI: the calling repo at
+# the commit that triggered it, with every other repo at the line's pins, running one vbuild
+# command (clippy, test, check, fmt or build). It submits with the job's GitHub ID token, posts a
+# comment on the pull request, follows the build (its log lands in this job's log), then updates
+# the comment and passes or fails with the build. Nothing is built on the GitHub runner.
+#
+#   jobs:
+#     clippy:
+#       uses: romaninsh/vantage/.github/workflows/nix-submit.yaml@main
+#       permissions: { contents: read, id-token: write, pull-requests: write }
+#       with: { command: clippy }
+#
+# The builders take tokens from the line sources' repositories only (vantage-nix ci_resolve), and
+# build only the token's repository at the token's commit, on Linux.
+name: nix-submit
+
+on:
+  workflow_call:
+    inputs:
+      command:
+        description: "check, clippy, fmt, test or build"
+        type: string
+        required: true
+      target:
+        description: "A package; empty: the repo's workspace"
+        type: string
+        default: ""
+      line:
+        description: "A line (major.minor); empty: the newest open line"
+        type: string
+        default: ""
+      platform:
+        type: string
+        default: linux-arm64
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: write
+
+jobs:
+  build:
+    name: vbuild ${{ inputs.command }}${{ inputs.target && format(' {0}', inputs.target) || '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # Pull requests from forks and Dependabot get no ID token; the builders can't take them.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+    env:
+      API: https://nix.pri.vantage-ui.com/api/ci
+      AUDIENCE: https://nix.pri.vantage-ui.com/api/ci
+      COMMAND: ${{ inputs.command }}
+      TARGET: ${{ inputs.target }}
+      LINE: ${{ inputs.line }}
+      PLATFORM: ${{ inputs.platform }}
+      PR: ${{ github.event.pull_request.number }}
+      GH_TOKEN: ${{ github.token }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      # The Linux builder stops itself after 30 idle minutes; start it before the build is queued.
+      # This workflow's Google account may only read and start that machine (vantage-terraform,
+      # vbuild-worker.tf). It boots in about half a minute and claims the job once its runner is up.
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        if: startsWith(inputs.platform, 'linux-')
+        with:
+          workload_identity_provider: projects/129027965449/locations/global/workloadIdentityPools/golf/providers/vbuild-waker
+          service_account: github-vbuild-waker@inlaid-agility-461020-e4.iam.gserviceaccount.com
+      - name: Wake the builder
+        if: startsWith(inputs.platform, 'linux-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          vm=(vbuild-worker --project inlaid-agility-461020-e4 --zone europe-west2-b)
+          status=$(gcloud compute instances describe "${vm[@]}" --format='value(status)')
+          echo "vbuild-worker is $status"
+          case "$status" in
+            TERMINATED|STOPPED) gcloud compute instances start "${vm[@]}" --async ;;
+            # Stopping after its idle time: start it again once it's down.
+            STOPPING)
+              for _ in $(seq 1 60); do
+                sleep 5
+                status=$(gcloud compute instances describe "${vm[@]}" --format='value(status)')
+                [ "$status" = STOPPING ] || break
+              done
+              [ "$status" = RUNNING ] || gcloud compute instances start "${vm[@]}" --async ;;
+          esac
+
+      - name: Submit, follow and report
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          marker="<!-- nix-submit:${COMMAND}:${TARGET} -->"
+          what="vbuild ${COMMAND}${TARGET:+ $TARGET}"
+
+          # A fresh ID token for every call: GitHub's expire after a few minutes.
+          call() {
+            local route=$1 body=$2 token out code
+            token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -r .value)
+            out=$(mktemp)
+            code=$(curl -sS -o "$out" -w '%{http_code}' -X POST "$API/$route" \
+              -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data "$body" || echo 000)
+            if [ "${code:0:1}" != 2 ]; then
+              echo "::error::$route: HTTP $code: $(jq -r '.detail // .title // .' "$out" 2>/dev/null | head -c 500)" >&2
+              rm -f "$out"; return 1
+            fi
+            cat "$out"; rm -f "$out"
+          }
+
+          # The pull request's comment for this command: one per command and target, edited.
+          comment() {
+            [ -n "$PR" ] || return 0
+            local body="$marker"$'\n'"$1" id
+            # A comment that can't be written only warns: the check follows the build, not GitHub.
+            id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+              --jq ".[] | select(.body | startswith(\"$marker\")) | .id" 2>/dev/null | tail -1) || id=""
+            if [ -n "$id" ]; then
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$body" > /dev/null \
+                || echo "::warning::couldn't update the pull request comment"
+            else
+              gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -f body="$body" > /dev/null \
+                || echo "::warning::couldn't comment on the pull request"
+            fi
+          }
+
+          req=$(jq -nc --arg c "$COMMAND" --arg t "$TARGET" --arg l "$LINE" --arg p "$PLATFORM" \
+            '{command: $c, platform: $p} + (if $t != "" then {target: $t} else {} end)
+             + (if $l != "" then {line: $l} else {} end)')
+          sub=$(call submit "$req")
+          build=$(jq -r .build <<<"$sub")
+          version=$(jq -r .version <<<"$sub")
+          line=$(jq -r .line <<<"$sub")
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "Submitted $what: $version on line $line ($build)"
+          comment "⏳ **$what** on line $line: queued as \`$version\` ([GitHub job]($RUN_URL))"
+
+          job=""; after=0; last=""; phase=""; fails=0
+          while :; do
+            if ! f=$(call follow "$(jq -nc --arg b "$build" --arg j "$job" --argjson a "$after" \
+                '{build: $b, after: $a} + (if $j != "" then {job: $j} else {} end)')"); then
+              fails=$((fails + 1))
+              [ $fails -lt 12 ] || { echo "::error::the builders stopped answering"; exit 1; }
+              sleep 10; continue
+            fi
+            fails=0
+            if [ "$(jq -r .job <<<"$f")" != "$job" ]; then job=$(jq -r .job <<<"$f"); after=0; fi
+            jq -r '.logs[].text' <<<"$f"
+            after=$(jq -r --argjson a "$after" '[.logs[].seq, $a] | max' <<<"$f")
+            status=$(jq -r '[.jobs[] | "\(.mode) \(.status)\(if .queue_position then " (#\(.queue_position) in the queue)" else "" end)\(if .builder then " on \(.builder)" else "" end)"] | join(", ")' <<<"$f")
+            [ "$status" = "$last" ] || { echo "$status"; last=$status; }
+            # The comment changes with the jobs' states only, not with each move in the queue.
+            now=$(jq -r '[.jobs[] | "\(.mode) \(.status)"] | join(", ")' <<<"$f")
+            if [ "$now" != "$phase" ]; then
+              phase=$now
+              comment "⏳ **$what** on line $line, \`$version\`: $status ([GitHub job]($RUN_URL))"
+            fi
+            # Done, with the log read to its end (a full page means more is waiting).
+            if [ "$(jq -r .done <<<"$f")" = true ] && [ "$(jq '.logs | length' <<<"$f")" -lt 200 ]; then break; fi
+            [ "$(jq '.logs | length' <<<"$f")" -ge 200 ] || sleep 5
+          done
+
+          state=$(jq -r .state <<<"$f")
+          notes=$(jq -r '[.jobs[] | select(.note != null) | "\(.mode): \(.note)"] | join("\n")' <<<"$f")
+          tail=$(jq -r '[.jobs[] | select(.tail != null) | .tail] | last // ""' <<<"$f" | tail -n 40)
+          if [ "$state" = succeeded ]; then
+            comment "✅ **$what** on line $line passed: \`$version\` ([GitHub job]($RUN_URL))"
+            echo "### ✅ $what passed ($version, line $line)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            details=$'\n\n'"<details><summary>Last lines</summary>"$'\n\n```\n'"${notes}"$'\n'"${tail}"$'\n```\n'"</details>"
+            comment "❌ **$what** on line $line failed: \`$version\` ([GitHub job]($RUN_URL))$details"
+            echo "### ❌ $what failed ($version, line $line)$details" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::$what failed on the builders"
+            exit 1
+          fi
+
+      # A newer push cancels this run (the caller's concurrency group), or following it failed:
+      # the build stops too. (After a failed build there is nothing left to cancel.)
+      - name: Cancel the build
+        if: (cancelled() || failure()) && steps.build.outputs.build != ''
+        shell: bash
+        env:
+          BUILD: ${{ steps.build.outputs.build }}
+        run: |
+          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -r .value)
+          curl -fsS -X POST "$API/cancel" -H "Authorization: Bearer $token" \
+            -H 'Content-Type: application/json' --data "$(jq -nc --arg b "$BUILD" '{build: $b}')"
